@@ -55,7 +55,8 @@ a **versioned snapshot**, so an idle guest is not re-encoded or re-uploaded.
   socket on Unix, loopback TCP elsewhere. This makes `printf 'status\n' | nc -U /tmp/aemu-demo.sock` work.
 - **VNC** (`vnc.rs`): RFB 3.8 handshake, security type None, ServerInit with 32 bpp true colour little endian,
   `SetPixelFormat`/`SetEncodings` accepted, raw full-frame updates on `FramebufferUpdateRequest` (zero rectangles when
-  nothing changed), `KeyEvent`, `PointerEvent` and `ClientCutText` forwarded to the machine's input channel.
+  nothing changed), `KeyEvent`, `PointerEvent` and `ClientCutText` forwarded to the machine's input channel. TCP reads
+  and writes have a 30-second timeout so an abandoned client cannot leave a handler blocked forever.
 - **Web** (`web.rs`): HTTP for the page and `/status`, then `/ws` upgrades to WebSocket. Binary frames carry the same
   RFB byte stream, so `vnc::handle_client` is reused unchanged over `WsStream`. Masked client frames are unmasked,
   ping is answered with pong, close ends the stream.

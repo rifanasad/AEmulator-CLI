@@ -15,6 +15,7 @@ use sha1::{Digest, Sha1};
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -174,6 +175,9 @@ pub fn serve(addr: SocketAddr, machine: Arc<Machine>, fps: u32) -> io::Result<()
         let Ok(mut stream) = stream else { continue };
         let machine = machine.clone();
         std::thread::spawn(move || {
+            let _ = stream.set_nodelay(true);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
             let _ = handle_http(&mut stream, &machine, fps);
         });
     }

@@ -14,6 +14,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+const IO_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Listens for VNC clients until the process ends. One thread per client; the framebuffer is shared.
 pub fn serve(addr: SocketAddr, machine: Arc<Machine>, fps: u32) -> io::Result<()> {
     let listener = std::net::TcpListener::bind(addr)?;
@@ -22,6 +24,8 @@ pub fn serve(addr: SocketAddr, machine: Arc<Machine>, fps: u32) -> io::Result<()
         let machine = machine.clone();
         std::thread::spawn(move || {
             let _ = stream.set_nodelay(true);
+            let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
             let _ = handle_client(&mut stream, &machine, fps);
         });
     }
@@ -48,12 +52,14 @@ fn be32(out: &mut Vec<u8>, value: i32) {
 
 /// Serves one client, over any `Read + Write` transport (a TCP socket, or a WebSocket from `vnc.web`).
 pub fn handle_client(stream: &mut (impl Read + Write), machine: &Arc<Machine>, fps: u32) -> io::Result<()> {
+    // RFB starts with the server's version. Sending it first also lets a standard client and this server make
+    // progress without relying on the client to violate the handshake by speaking first.
+    stream.write_all(b"RFB 003.008\n")?;
+    stream.flush()?;
     let mut version = [0u8; 12];
     if !fill(stream, &mut version)? {
         return Ok(());
     }
-    // any 3.x client is answered with 3.8: the features used here exist in all of them
-    stream.write_all(b"RFB 003.008\n")?;
     stream.write_all(&[1, 1])?; // one security type: None (no password, see the module docs)
     let mut choice = [0u8; 1];
     if !fill(stream, &mut choice)? {
@@ -186,15 +192,19 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let serving = machine.clone();
-        std::thread::spawn(move || {
+        let serving_thread = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let _ = handle_client(&mut stream, &serving, 60);
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+            handle_client(&mut stream, &serving, 60).unwrap();
         });
         let mut client = std::net::TcpStream::connect(addr).unwrap();
-        client.write_all(b"RFB 003.008\n").unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        client.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut version = [0u8; 12];
         client.read_exact(&mut version).unwrap();
         assert_eq!(b"RFB 003.008\n", &version);
+        client.write_all(b"RFB 003.008\n").unwrap();
 
         let mut security = [0u8; 2];
         client.read_exact(&mut security).unwrap();
@@ -205,7 +215,9 @@ mod tests {
         assert_eq!([0, 0, 0, 0], result);
         client.write_all(&[1]).unwrap(); // ClientInit: shared
 
-        let mut fixed = [0u8; 24];
+        // ServerInit's fixed portion is width + height + pixel format (4 + 16 bytes). The following four bytes
+        // are the name length; including them here would mistake the first four name bytes for another length.
+        let mut fixed = [0u8; 20];
         client.read_exact(&mut fixed).unwrap();
         assert_eq!(32, u16::from_be_bytes([fixed[0], fixed[1]]));
         assert_eq!(16, u16::from_be_bytes([fixed[2], fixed[3]]));
@@ -238,6 +250,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(machine.recorded_inputs().contains(&"key 103 down".to_string()));
+        drop(client);
+        serving_thread.join().unwrap();
+        machine.stop().unwrap();
+    }
+
+    #[test]
+    fn an_idle_client_does_not_block_the_server_forever() {
+        let machine = Machine::start_pattern("vnc-timeout", 16, 16, 30);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serving = machine.clone();
+        let serving_thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+            handle_client(&mut stream, &serving, 30)
+        });
+        let mut client = std::net::TcpStream::connect(addr).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut version = [0u8; 12];
+        client.read_exact(&mut version).unwrap();
+        let result = serving_thread.join().unwrap();
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut));
         drop(client);
         machine.stop().unwrap();
     }
