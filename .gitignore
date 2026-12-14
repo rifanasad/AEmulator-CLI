@@ -4,3 +4,4 @@ Cargo.lock.bak
 *.ppm
 *.log
 .DS_Store
+.slim/deepwork/
