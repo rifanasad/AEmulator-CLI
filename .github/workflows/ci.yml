@@ -56,7 +56,8 @@ jobs:
       - name: Unit, protocol and CLI end-to-end tests
         run: |
           set -o pipefail
-          cargo test --all-targets 2>&1 | tee tests.log
+          # sequential + nocapture: if a test ever hangs, the log names it (and the timeout still fails the job)
+          timeout 600 cargo test --all-targets -- --test-threads=1 --nocapture 2>&1 | tee tests.log
 
       - name: Release build
         run: |
