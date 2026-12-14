@@ -1,0 +1,5 @@
+# One style for the whole crate; CI checks it with `cargo fmt --all -- --check`.
+edition = "2021"
+max_width = 140
+comment_width = 120
+wrap_comments = true
