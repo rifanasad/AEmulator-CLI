@@ -69,7 +69,12 @@ pub struct Framebuffer {
 
 impl Framebuffer {
     pub fn new(width: u32, height: u32) -> Self {
-        Framebuffer { inner: Mutex::new(Inner { frame: Frame::solid(width, height, [0, 0, 0]), version: 0 }) }
+        Framebuffer {
+            inner: Mutex::new(Inner {
+                frame: Frame::solid(width, height, [0, 0, 0]),
+                version: 0,
+            }),
+        }
     }
 
     /// The current frame and its version, in one lock.
@@ -169,7 +174,11 @@ mod tests {
         fb.update(|f| f.set(0, 0, [1, 2, 3]));
         assert_eq!(1, fb.version());
         assert_eq!(Some([1, 2, 3]), fb.snapshot().1.pixel(0, 0));
-        fb.replace(Frame { width: 8, height: 8, pixels: vec![0; 3] });
+        fb.replace(Frame {
+            width: 8,
+            height: 8,
+            pixels: vec![0; 3],
+        });
         assert_eq!(1, fb.version());
         assert_eq!((4, 4), fb.size());
     }

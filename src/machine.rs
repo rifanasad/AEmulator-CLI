@@ -77,7 +77,9 @@ impl InputSink {
             }
             InputSink::Channel(path) => {
                 use std::io::Write;
-                let mut file = std::fs::OpenOptions::new().write(true).open(path)
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(path)
                     .map_err(|e| crate::error::Error::Message(format!("cannot write to the engine input {}: {e}", path.display())))?;
                 file.write_all(line.as_bytes())?;
                 file.write_all(b"\n")?;
@@ -112,7 +114,12 @@ impl Machine {
             name,
             kind,
             fb: Framebuffer::new(width, height).into(),
-            shared: Arc::new(Mutex::new(Shared { phase: Phase::Running, frames: 0, inputs: 0, started: Instant::now() })),
+            shared: Arc::new(Mutex::new(Shared {
+                phase: Phase::Running,
+                frames: 0,
+                inputs: 0,
+                started: Instant::now(),
+            })),
             stop: Arc::new(AtomicBool::new(false)),
             child: Arc::new(Mutex::new(None)),
             pid,
@@ -122,48 +129,75 @@ impl Machine {
 
     /// Starts the diagnostic guest: no engine, no image, a screen that actually changes.
     pub fn start_pattern(name: &str, width: u32, height: u32, fps: u32) -> Arc<Self> {
-        let machine = Arc::new(Machine::new(name.to_string(), BackendKind::Pattern, width, height, None,
-            Some(InputSink::Queue(Arc::new(Mutex::new(Vec::new()))))));
+        let machine = Arc::new(Machine::new(
+            name.to_string(),
+            BackendKind::Pattern,
+            width,
+            height,
+            None,
+            Some(InputSink::Queue(Arc::new(Mutex::new(Vec::new())))),
+        ));
         let fb = machine.fb.clone();
         let shared = machine.shared.clone();
         let stop = machine.stop.clone();
         let tick_ms = (1000 / fps.max(1)) as u64;
-        std::thread::Builder::new().name("aemu-pattern".into()).spawn(move || {
-            let mut tick = 0u64;
-            while !stop.load(Ordering::Relaxed) {
-                let phase = shared.lock().unwrap_or_else(|e| e.into_inner()).phase;
-                if phase == Phase::Running {
-                    fb.update(|frame| draw_pattern(frame, tick, false));
-                    shared.lock().unwrap_or_else(|e| e.into_inner()).frames += 1;
-                    tick += 1;
-                    std::thread::sleep(Duration::from_millis(tick_ms));
-                } else if phase == Phase::Paused {
-                    // one static blue-tinted frame: a paused guest must look paused, not merely stop changing
-                    fb.update(|frame| draw_pattern(frame, tick, true));
-                    std::thread::sleep(Duration::from_millis(100));
-                } else {
-                    break;
+        std::thread::Builder::new()
+            .name("aemu-pattern".into())
+            .spawn(move || {
+                let mut tick = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    let phase = shared.lock().unwrap_or_else(|e| e.into_inner()).phase;
+                    if phase == Phase::Running {
+                        fb.update(|frame| draw_pattern(frame, tick, false));
+                        shared.lock().unwrap_or_else(|e| e.into_inner()).frames += 1;
+                        tick += 1;
+                        std::thread::sleep(Duration::from_millis(tick_ms));
+                    } else if phase == Phase::Paused {
+                        // one static blue-tinted frame: a paused guest must look paused, not merely stop changing
+                        fb.update(|frame| draw_pattern(frame, tick, true));
+                        std::thread::sleep(Duration::from_millis(100));
+                    } else {
+                        break;
+                    }
                 }
-            }
-        }).expect("spawn the pattern renderer");
+            })
+            .expect("spawn the pattern renderer");
         machine
     }
 
     /// Starts a real engine. `command_line` is split on whitespace (use `--exec` with a script for complex cases);
     /// `fb_path` is the raw RGBX file it draws into, `input_path` the channel it reads input lines from.
     #[cfg(unix)]
-    pub fn start_process(name: &str, command_line: &str, width: u32, height: u32, fb_path: Option<PathBuf>, input_path: Option<PathBuf>, fps: u32) -> Result<Arc<Self>> {
+    pub fn start_process(
+        name: &str,
+        command_line: &str,
+        width: u32,
+        height: u32,
+        fb_path: Option<PathBuf>,
+        input_path: Option<PathBuf>,
+        fps: u32,
+    ) -> Result<Arc<Self>> {
         let mut parts = command_line.split_whitespace();
-        let program = parts.next().ok_or_else(|| crate::error::Error::Message("--exec needs a program to run".into()))?;
+        let program = parts
+            .next()
+            .ok_or_else(|| crate::error::Error::Message("--exec needs a program to run".into()))?;
         let mut command = Command::new(program);
         command.args(parts).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         // its own process group: pause/resume/stop then reach the engine *and* everything it forks
         use std::os::unix::process::CommandExt;
         command.process_group(0);
-        let child = command.spawn().map_err(|e| crate::error::Error::Message(format!("cannot start '{program}': {e}")))?;
+        let child = command
+            .spawn()
+            .map_err(|e| crate::error::Error::Message(format!("cannot start '{program}': {e}")))?;
         let pid = child.id();
-        let machine = Arc::new(Machine::new(name.to_string(), BackendKind::Process, width, height, Some(pid),
-            input_path.map(InputSink::Channel)));
+        let machine = Arc::new(Machine::new(
+            name.to_string(),
+            BackendKind::Process,
+            width,
+            height,
+            Some(pid),
+            input_path.map(InputSink::Channel),
+        ));
         *machine.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
         machine.watch_engine(fb_path, fps);
         Ok(machine)
@@ -171,15 +205,33 @@ impl Machine {
 
     /// Windows has no `SIGSTOP`. The rest of the process backend (framebuffer, input, stop) works there too.
     #[cfg(windows)]
-    pub fn start_process(name: &str, command_line: &str, width: u32, height: u32, fb_path: Option<PathBuf>, input_path: Option<PathBuf>, fps: u32) -> Result<Arc<Self>> {
+    pub fn start_process(
+        name: &str,
+        command_line: &str,
+        width: u32,
+        height: u32,
+        fb_path: Option<PathBuf>,
+        input_path: Option<PathBuf>,
+        fps: u32,
+    ) -> Result<Arc<Self>> {
         let mut parts = command_line.split_whitespace();
-        let program = parts.next().ok_or_else(|| crate::error::Error::Message("--exec needs a program to run".into()))?;
+        let program = parts
+            .next()
+            .ok_or_else(|| crate::error::Error::Message("--exec needs a program to run".into()))?;
         let mut command = Command::new(program);
         command.args(parts).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let child = command.spawn().map_err(|e| crate::error::Error::Message(format!("cannot start '{program}': {e}")))?;
+        let child = command
+            .spawn()
+            .map_err(|e| crate::error::Error::Message(format!("cannot start '{program}': {e}")))?;
         let pid = child.id();
-        let machine = Arc::new(Machine::new(name.to_string(), BackendKind::Process, width, height, Some(pid),
-            input_path.map(InputSink::Channel)));
+        let machine = Arc::new(Machine::new(
+            name.to_string(),
+            BackendKind::Process,
+            width,
+            height,
+            Some(pid),
+            input_path.map(InputSink::Channel),
+        ));
         *machine.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
         machine.watch_engine(fb_path, fps);
         Ok(machine)
@@ -189,42 +241,49 @@ impl Machine {
     fn watch_engine(self: &Arc<Self>, fb_path: Option<PathBuf>, fps: u32) {
         let machine = self.clone();
         let tick_ms = (1000 / fps.max(1)) as u64;
-        std::thread::Builder::new().name("aemu-engine-watch".into()).spawn(move || {
-            let (width, height) = machine.fb.size();
-            let mut no_signal = false;
-            loop {
-                if machine.stop.load(Ordering::Relaxed) {
-                    return;
-                }
-                if let Some(path) = &fb_path {
-                    match std::fs::read(path) {
-                        Ok(bytes) if bytes.len() == (width * height * 4) as usize => {
-                            machine.fb.replace(Frame { width, height, pixels: bytes });
-                            machine.shared.lock().unwrap_or_else(|e| e.into_inner()).frames += 1;
-                        }
-                        _ => {
-                            // the engine has not drawn yet (or wrote a partial frame): show "no signal", not garbage
-                            if !no_signal {
-                                machine.fb.replace(Frame::solid(width, height, [24, 24, 32]));
-                                no_signal = true;
+        std::thread::Builder::new()
+            .name("aemu-engine-watch".into())
+            .spawn(move || {
+                let (width, height) = machine.fb.size();
+                let mut no_signal = false;
+                loop {
+                    if machine.stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Some(path) = &fb_path {
+                        match std::fs::read(path) {
+                            Ok(bytes) if bytes.len() == (width * height * 4) as usize => {
+                                machine.fb.replace(Frame {
+                                    width,
+                                    height,
+                                    pixels: bytes,
+                                });
+                                machine.shared.lock().unwrap_or_else(|e| e.into_inner()).frames += 1;
+                            }
+                            _ => {
+                                // the engine has not drawn yet (or wrote a partial frame): show "no signal", not garbage
+                                if !no_signal {
+                                    machine.fb.replace(Frame::solid(width, height, [24, 24, 32]));
+                                    no_signal = true;
+                                }
                             }
                         }
                     }
-                }
-                let exited = {
-                    let mut slot = machine.child.lock().unwrap_or_else(|e| e.into_inner());
-                    match slot.as_mut() {
-                        Some(child) => child.try_wait().ok().flatten(),
-                        None => None,
+                    let exited = {
+                        let mut slot = machine.child.lock().unwrap_or_else(|e| e.into_inner());
+                        match slot.as_mut() {
+                            Some(child) => child.try_wait().ok().flatten(),
+                            None => None,
+                        }
+                    };
+                    if exited.is_some() {
+                        machine.shared.lock().unwrap_or_else(|e| e.into_inner()).phase = Phase::Exited;
+                        return;
                     }
-                };
-                if exited.is_some() {
-                    machine.shared.lock().unwrap_or_else(|e| e.into_inner()).phase = Phase::Exited;
-                    return;
+                    std::thread::sleep(Duration::from_millis(tick_ms));
                 }
-                std::thread::sleep(Duration::from_millis(tick_ms));
-            }
-        }).expect("spawn the engine watcher");
+            })
+            .expect("spawn the engine watcher");
     }
 
     pub fn framebuffer(&self) -> Arc<Framebuffer> {
@@ -435,7 +494,10 @@ mod tests {
 
         machine.resume().unwrap();
         std::thread::sleep(Duration::from_millis(60));
-        assert!(machine.status().frames > paused_at, "resume carries on where it stopped (started at {running})");
+        assert!(
+            machine.status().frames > paused_at,
+            "resume carries on where it stopped (started at {running})"
+        );
 
         machine.stop().unwrap();
         assert_eq!(Phase::Stopped, machine.phase());
@@ -450,7 +512,10 @@ mod tests {
         machine.key(103, false).unwrap();
         machine.text("hello").unwrap();
         machine.mouse(10, 20, 1).unwrap();
-        assert_eq!(vec!["key 103 down", "key 103 up", "text hello", "mouse 10 20 1"], machine.recorded_inputs());
+        assert_eq!(
+            vec!["key 103 down", "key 103 up", "text hello", "mouse 10 20 1"],
+            machine.recorded_inputs()
+        );
         assert_eq!(4, machine.status().inputs);
         machine.stop().unwrap();
     }

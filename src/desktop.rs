@@ -20,8 +20,11 @@ use std::time::Duration;
 /// presented, so the caller (and the CI smoke test) can prove pixels actually reached a window.
 pub fn run(machine: &Arc<Machine>, title: &str, fps: u32) -> Result<u64> {
     let (width, height) = machine.framebuffer().size();
-    let mut window = Window::new(title, width as usize, height as usize, WindowOptions::default())
-        .map_err(|e| crate::error::Error::Message(format!("cannot open a display window: {e} (is a desktop/X11 available? Try 'aemu vnc' or 'aemu vnc.web')")))?;
+    let mut window = Window::new(title, width as usize, height as usize, WindowOptions::default()).map_err(|e| {
+        crate::error::Error::Message(format!(
+            "cannot open a display window: {e} (is a desktop/X11 available? Try 'aemu vnc' or 'aemu vnc.web')"
+        ))
+    })?;
     let tick = Duration::from_millis((1000 / fps.max(1)) as u64);
     let mut presented = 0u64;
     let mut last_version = u64::MAX;
@@ -56,7 +59,9 @@ pub fn run(machine: &Arc<Machine>, title: &str, fps: u32) -> Result<u64> {
 /// A desktop window needs a desktop. A clear error beats a silent failure over SSH.
 pub fn available() -> Result<()> {
     if std::env::var_os("DISPLAY").is_none() && cfg!(target_os = "linux") {
-        return msg("no DISPLAY is set, so there is no desktop window to draw into. Use 'aemu vnc' or 'aemu vnc.web', or run inside X11/Xvfb");
+        return msg(
+            "no DISPLAY is set, so there is no desktop window to draw into. Use 'aemu vnc' or 'aemu vnc.web', or run inside X11/Xvfb",
+        );
     }
     Ok(())
 }

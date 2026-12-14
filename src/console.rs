@@ -17,11 +17,17 @@ pub struct Reply {
 
 impl Reply {
     fn ok(text: impl Into<String>) -> Self {
-        Reply { text: text.into(), quit: false }
+        Reply {
+            text: text.into(),
+            quit: false,
+        }
     }
 
     fn error(text: impl Into<String>) -> Self {
-        Reply { text: format!("error: {}", text.into()), quit: false }
+        Reply {
+            text: format!("error: {}", text.into()),
+            quit: false,
+        }
     }
 }
 
@@ -68,7 +74,10 @@ pub fn execute(machine: &Arc<Machine>, line: &str) -> Reply {
         "pause" => reply_of(machine.pause().map(|_| "paused".to_string())),
         "resume" => reply_of(machine.resume().map(|_| "running".to_string())),
         "stop" => match machine.stop() {
-            Ok(()) => Reply { text: "stopped".into(), quit: true },
+            Ok(()) => Reply {
+                text: "stopped".into(),
+                quit: true,
+            },
             Err(e) => Reply::error(e.to_string()),
         },
         "key" => {
@@ -118,7 +127,10 @@ pub fn execute(machine: &Arc<Machine>, line: &str) -> Reply {
                 Reply::ok(lines.join("\n"))
             }
         }
-        "quit" | "exit" => Reply { text: "bye".into(), quit: true },
+        "quit" | "exit" => Reply {
+            text: "bye".into(),
+            quit: true,
+        },
         other => Reply::error(format!("unknown command '{other}' (try 'help')")),
     }
 }

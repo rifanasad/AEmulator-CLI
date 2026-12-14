@@ -11,20 +11,20 @@
 //! work, not a virtual Android start-up.
 
 pub mod boot;
+pub mod cli;
 pub mod console;
 pub mod desktop;
 pub mod display;
-pub mod machine;
-pub mod monitor;
-pub mod vnc;
-pub mod web;
-pub mod cli;
 pub mod error;
 pub mod host;
 pub mod image;
+pub mod machine;
+pub mod monitor;
 pub mod output;
 pub mod profile;
 pub mod props;
 pub mod search;
+pub mod vnc;
+pub mod web;
 
 pub use error::{Error, Result};

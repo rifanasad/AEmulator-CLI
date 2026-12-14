@@ -203,7 +203,10 @@ mod tests {
         apply(&mut settings, Mode::Turbo);
         assert_eq!(Some("home"), settings.get("wifiSsid").and_then(Value::as_str));
         assert_eq!(Some(42), settings.get("custom").and_then(Value::as_i64).map(|v| v as i32));
-        assert_eq!(Some(HOST_REFRESH_RATE), settings.get("fbHz").and_then(Value::as_i64).map(|v| v as i32));
+        assert_eq!(
+            Some(HOST_REFRESH_RATE),
+            settings.get("fbHz").and_then(Value::as_i64).map(|v| v as i32)
+        );
     }
 
     #[test]

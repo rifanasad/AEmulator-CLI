@@ -45,19 +45,6 @@ jobs:
             cargo generate-lockfile
           fi
 
-      # Temporary bootstrap step: the repo was scaffolded without a local Rust toolchain, so rustfmt is applied here
-      # once and the formatted sources are uploaded for review and commit. Removed again once the tree is formatted.
-      - name: Apply rustfmt
-        run: cargo fmt --all
-
-      - name: Upload formatted sources
-        uses: actions/upload-artifact@v4
-        with:
-          name: formatted-sources
-          path: |
-            src/
-            tests/
-
       - name: Formatting
         run: cargo fmt --all -- --check
 
@@ -143,8 +130,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, artifact: aemu-linux-x86_64 }
-          - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, artifact: aemu-linux-aarch64 }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, artifact: aemu-linux-x86_64 }
+          - { os: ubuntu-latest, target: aarch64-unknown-linux-gnu, artifact: aemu-linux-aarch64 }
           - { os: macos-13, target: x86_64-apple-darwin, artifact: aemu-macos-x86_64 }
           - { os: macos-latest, target: aarch64-apple-darwin, artifact: aemu-macos-aarch64 }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, artifact: aemu-windows-x86_64.exe }
@@ -187,6 +174,14 @@ jobs:
         with:
           name: build-log-android
           path: build.log
+
+      # aarch64 Linux needs its cross C toolchain (minifb has C sources); the other targets have one already
+      - name: Install the aarch64 cross compiler
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
+          echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
       - name: Build (desktop and server targets)
         if: "!matrix.android"

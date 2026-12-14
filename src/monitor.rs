@@ -55,7 +55,10 @@ pub fn parse_addr(text: &str) -> Result<MonitorAddr> {
 pub fn default_addr(machine_name: &str) -> MonitorAddr {
     #[cfg(unix)]
     {
-        let safe: String = machine_name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        let safe: String = machine_name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
         MonitorAddr::Unix(std::env::temp_dir().join(format!("aemu-{safe}.sock")))
     }
     #[cfg(not(unix))]
@@ -166,7 +169,10 @@ pub fn serve(addr: &MonitorAddr, machine: Arc<Machine>) -> std::io::Result<()> {
             #[cfg(not(unix))]
             {
                 let _ = path;
-                Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Unix sockets are not available on this platform"))
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "Unix sockets are not available on this platform",
+                ))
             }
         }
     }
@@ -236,7 +242,9 @@ mod tests {
     fn a_monitor_answers_scripts_and_the_console() {
         let machine = Machine::start_pattern("monitor-test", 32, 32, 60);
         let addr = default_addr("monitor-test");
-        let MonitorAddr::Unix(path) = addr.clone() else { panic!("unix expected") };
+        let MonitorAddr::Unix(path) = addr.clone() else {
+            panic!("unix expected")
+        };
         let serving = machine.clone();
         let addr_for_thread = addr.clone();
         std::thread::spawn(move || {

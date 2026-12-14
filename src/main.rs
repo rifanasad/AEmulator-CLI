@@ -60,42 +60,70 @@ fn dispatch(command: Command) -> Result<()> {
             }
             Ok(())
         }
-        Command::Inspect { image: reference, dir, json } => {
+        Command::Inspect {
+            image: reference,
+            dir,
+            json,
+        } => {
             let doc = image::resolve(&reference, &dir)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&doc.doc)?);
                 return Ok(());
             }
             let s = doc.summary();
-            let profile = profile::detect(&doc.settings()).map(|m| m.id().to_string()).unwrap_or_else(|| "custom".into());
+            // computed before the fields are moved into the rows (display_version borrows the whole summary)
+            let version = s.display_version();
+            let device = format!("{} {}", s.brand, s.model);
+            let profile = profile::detect(&doc.settings())
+                .map(|m| m.id().to_string())
+                .unwrap_or_else(|| "custom".into());
             println!(
                 "{}",
                 output::key_values(&[
                     ("id".into(), s.id),
                     ("name".into(), s.name),
-                    ("version".into(), s.display_version()),
+                    ("version".into(), version),
                     ("skin".into(), s.skin),
-                    ("device".into(), format!("{} {}", s.brand, s.model)),
+                    ("device".into(), device),
                     ("size".into(), output::human_bytes(s.size_bytes)),
                     ("profile".into(), profile),
                     ("last boot".into(), format!("{} s", s.last_boot_ms / 1000)),
-                    ("boot stages".into(), if s.boot_stages.is_empty() { "(none recorded)".into() } else { s.boot_stages }),
+                    (
+                        "boot stages".into(),
+                        if s.boot_stages.is_empty() {
+                            "(none recorded)".into()
+                        } else {
+                            s.boot_stages
+                        }
+                    ),
                     ("file".into(), doc.path.display().to_string()),
                 ])
             );
             Ok(())
         }
         Command::Props(args) => print_props(args),
-        Command::Profile { mode, image: reference, dir, write } => {
+        Command::Profile {
+            mode,
+            image: reference,
+            dir,
+            write,
+        } => {
             let Some(mode) = profile::Mode::parse(&mode) else {
                 return Err(Error::Message(format!("unknown profile '{mode}' (use eco, balanced or turbo)")));
             };
             let mut doc = image::resolve(&reference, &dir)?;
-            let before = profile::detect(&doc.settings()).map(|m| m.id().to_string()).unwrap_or_else(|| "custom".into());
+            let before = profile::detect(&doc.settings())
+                .map(|m| m.id().to_string())
+                .unwrap_or_else(|| "custom".into());
             profile::apply(doc.settings_mut(), mode);
             if write {
                 image::save_atomic(&doc)?;
-                println!("{}: {before} -> {} (written to {})", doc.summary().name, mode.id(), doc.path.display());
+                println!(
+                    "{}: {before} -> {} (written to {})",
+                    doc.summary().name,
+                    mode.id(),
+                    doc.path.display()
+                );
             } else {
                 println!("{}: {before} -> {} (dry run, use --write to save)", doc.summary().name, mode.id());
             }
@@ -103,11 +131,18 @@ fn dispatch(command: Command) -> Result<()> {
             Ok(())
         }
         Command::Recommend(args) => recommend(args),
-        Command::Boot { image: reference, dir, write } => {
+        Command::Boot {
+            image: reference,
+            dir,
+            write,
+        } => {
             let mut doc = image::resolve(&reference, &dir)?;
             let changes = boot::plan(&doc.settings());
             if changes.is_empty() {
-                println!("{} is already set up for a fast boot: no animation, JIT, no full AOT", doc.summary().name);
+                println!(
+                    "{} is already set up for a fast boot: no animation, JIT, no full AOT",
+                    doc.summary().name
+                );
                 return Ok(());
             }
             for change in &changes {
@@ -142,16 +177,26 @@ fn dispatch(command: Command) -> Result<()> {
 fn print_machines(machines: &[image::ImageSummary]) {
     let rows: Vec<Vec<String>> = machines
         .iter()
-        .map(|m| vec![m.id.clone(), m.name.clone(), m.display_version(), m.skin.clone(), output::human_bytes(m.size_bytes)])
+        .map(|m| {
+            vec![
+                m.id.clone(),
+                m.name.clone(),
+                m.display_version(),
+                m.skin.clone(),
+                output::human_bytes(m.size_bytes),
+            ]
+        })
         .collect();
     println!("{}", output::table(&["ID", "NAME", "ANDROID", "SKIN", "SIZE"], &rows));
     println!("{} machine(s)", machines.len());
 }
 
 fn print_props(args: PropsArgs) -> Result<()> {
-    let zone = args.zone.clone().or_else(|| std::env::var("TZ").ok()).or_else(|| {
-        std::fs::read_to_string("/etc/timezone").ok().map(|z| z.trim().to_string())
-    });
+    let zone = args
+        .zone
+        .clone()
+        .or_else(|| std::env::var("TZ").ok())
+        .or_else(|| std::fs::read_to_string("/etc/timezone").ok().map(|z| z.trim().to_string()));
     let options = props::BootProps {
         zone_id: zone.unwrap_or_else(|| "Etc/GMT".into()),
         offset_ms: args.offset_minutes * 60_000,
@@ -178,15 +223,22 @@ fn recommend(args: RecommendArgs) -> Result<()> {
     let base = profile::recommend(mb, cores);
     let (mode, reason) = profile::recommend_with_power(base, args.battery, args.charging, args.thermal);
     if args.json {
-        println!("{}", serde_json::json!({"profile": mode.id(), "reason": format!("{reason:?}"), "base": base.id(), "memoryMb": mb, "cores": cores}));
+        println!(
+            "{}",
+            serde_json::json!({"profile": mode.id(), "reason": format!("{reason:?}"), "base": base.id(), "memoryMb": mb, "cores": cores})
+        );
     } else {
-        println!("recommended: {base} (hardware)");
+        println!("recommended: {} (hardware)", base.id());
         if reason != profile::Reason::None {
-            println!("recommended now: {} ({})", mode.id(), match reason {
-                profile::Reason::Hot => "the device is hot: Eco reduces throttling",
-                profile::Reason::LowBattery => "low battery off charger: Eco saves power",
-                profile::Reason::None => unreachable!(),
-            });
+            println!(
+                "recommended now: {} ({})",
+                mode.id(),
+                match reason {
+                    profile::Reason::Hot => "the device is hot: Eco reduces throttling",
+                    profile::Reason::LowBattery => "low battery off charger: Eco saves power",
+                    profile::Reason::None => unreachable!(),
+                }
+            );
         } else {
             println!("recommended now: {}", mode.id());
         }
@@ -216,11 +268,12 @@ fn parse_size(text: &str) -> Result<(u32, u32)> {
 }
 
 fn listen(args: &MachineArgs, default: &str) -> Result<SocketAddr> {
-    args.listen
-        .as_deref()
-        .unwrap_or(default)
-        .parse()
-        .map_err(|e| Error::Message(format!("invalid listen address '{}': {e}", args.listen.as_deref().unwrap_or(default))))
+    args.listen.as_deref().unwrap_or(default).parse().map_err(|e| {
+        Error::Message(format!(
+            "invalid listen address '{}': {e}",
+            args.listen.as_deref().unwrap_or(default)
+        ))
+    })
 }
 
 /// Starts a machine, its monitor and its displays, then waits for the session to end.
@@ -244,11 +297,14 @@ fn run_session(args: MachineArgs, mode: SessionMode) -> Result<()> {
     {
         let serving = machine.clone();
         let addr = monitor_addr.clone();
-        std::thread::Builder::new().name("aemu-monitor".into()).spawn(move || {
-            if let Err(e) = monitor::serve(&addr, serving) {
-                eprintln!("aemu: monitor stopped: {e}");
-            }
-        }).map_err(|e| Error::Message(format!("cannot start the monitor: {e}")))?;
+        std::thread::Builder::new()
+            .name("aemu-monitor".into())
+            .spawn(move || {
+                if let Err(e) = monitor::serve(&addr, serving) {
+                    eprintln!("aemu: monitor stopped: {e}");
+                }
+            })
+            .map_err(|e| Error::Message(format!("cannot start the monitor: {e}")))?;
     }
     println!("monitor: {monitor_addr}  (control it with: aemu ctl {monitor_addr} status)");
 
@@ -311,7 +367,10 @@ fn run_session(args: MachineArgs, mode: SessionMode) -> Result<()> {
     }
     machine.stop()?;
     let status = machine.status();
-    println!("session ended: {} ({} frames, {} inputs, {}s)", status.phase, status.frames, status.inputs, status.uptime_s);
+    println!(
+        "session ended: {} ({} frames, {} inputs, {}s)",
+        status.phase, status.frames, status.inputs, status.uptime_s
+    );
     Ok(())
 }
 

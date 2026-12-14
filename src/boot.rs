@@ -26,9 +26,21 @@ pub struct BootChange {
 /// The settings a fast boot wants, as a list of changes. Already-correct settings are not listed.
 pub fn plan(settings: &Value) -> Vec<BootChange> {
     let wanted = [
-        ("skipBootAnimation", Value::from(true), "no full-screen renderer competes with the zygote for the boot CPU"),
-        ("jit", Value::from(true), "JIT starts apps immediately; no ahead-of-time pass at boot"),
-        ("fullDexopt", Value::from(false), "full AOT makes the first boot and every install slower"),
+        (
+            "skipBootAnimation",
+            Value::from(true),
+            "no full-screen renderer competes with the zygote for the boot CPU",
+        ),
+        (
+            "jit",
+            Value::from(true),
+            "JIT starts apps immediately; no ahead-of-time pass at boot",
+        ),
+        (
+            "fullDexopt",
+            Value::from(false),
+            "full AOT makes the first boot and every install slower",
+        ),
     ];
     let mut out = Vec::new();
     for (key, after, why) in wanted {

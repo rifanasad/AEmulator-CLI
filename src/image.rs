@@ -90,10 +90,12 @@ impl ImageDoc {
 
 /// Reads and parses one profile. A path to a directory means its `image.json`.
 pub fn load(path: &Path) -> Result<ImageDoc> {
-    let file = if path.is_dir() { path.join("image.json") } else { path.to_path_buf() };
-    let text = std::fs::read_to_string(&file).map_err(|e| {
-        Error::Message(format!("cannot read {}: {e}", file.display()))
-    })?;
+    let file = if path.is_dir() {
+        path.join("image.json")
+    } else {
+        path.to_path_buf()
+    };
+    let text = std::fs::read_to_string(&file).map_err(|e| Error::Message(format!("cannot read {}: {e}", file.display())))?;
     let doc: Value = serde_json::from_str(&text)?;
     Ok(ImageDoc { path: file, doc })
 }
@@ -144,7 +146,10 @@ pub fn resolve(reference: &str, dir: &Path) -> Result<ImageDoc> {
             return Ok(doc);
         }
     }
-    msg(format!("no machine called '{reference}' (not a file, and not an id in {})", dir.display()))
+    msg(format!(
+        "no machine called '{reference}' (not a file, and not an id in {})",
+        dir.display()
+    ))
 }
 
 #[cfg(test)]

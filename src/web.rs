@@ -52,7 +52,11 @@ pub struct WsStream<S> {
 
 impl<S: Read + Write> WsStream<S> {
     pub fn new(inner: S) -> Self {
-        WsStream { inner, buffered: std::collections::VecDeque::new(), closed: false }
+        WsStream {
+            inner,
+            buffered: std::collections::VecDeque::new(),
+            closed: false,
+        }
     }
 
     /// Reads the next complete data frame, unmasking it. Control frames are answered inline.
@@ -98,7 +102,7 @@ impl<S: Read + Write> WsStream<S> {
                     self.inner.flush()?;
                 }
                 0xA => {} // pong: nothing to do
-                0x0 | 0x1 | 0x2 => {
+                0x0..=0x2 => {
                     assembled.extend_from_slice(&payload);
                     if head[0] & 0x80 != 0 {
                         return Ok(Some(assembled));
@@ -197,7 +201,7 @@ fn handle_http(stream: &mut (impl Read + Write), machine: &Arc<Machine>, fps: u3
     let websocket = text.to_lowercase().contains("upgrade: websocket");
     let key = lines
         .find(|l| l.to_lowercase().starts_with("sec-websocket-key:"))
-        .and_then(|l| l.splitn(2, ':').nth(1))
+        .and_then(|l| l.split_once(':').map(|x| x.1))
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
@@ -210,7 +214,11 @@ fn handle_http(stream: &mut (impl Read + Write), machine: &Arc<Machine>, fps: u3
         stream.write_all(response.as_bytes())?;
         stream.flush()?;
         // from here on it is a plain RFB conversation, wrapped in WebSocket frames
-        let mut ws = WsStream { inner: stream, buffered: std::collections::VecDeque::new(), closed: false };
+        let mut ws = WsStream {
+            inner: stream,
+            buffered: std::collections::VecDeque::new(),
+            closed: false,
+        };
         return crate::vnc::handle_client(&mut ws, machine, fps);
     }
 
@@ -218,7 +226,11 @@ fn handle_http(stream: &mut (impl Read + Write), machine: &Arc<Machine>, fps: u3
         "/" => ("200 OK", "text/html; charset=utf-8", INDEX_HTML.to_string()),
         "/status" => {
             let status = machine.status();
-            ("200 OK", "application/json", serde_json::to_string(&status).unwrap_or_else(|_| "{}".into()))
+            (
+                "200 OK",
+                "application/json",
+                serde_json::to_string(&status).unwrap_or_else(|_| "{}".into()),
+            )
         }
         _ => ("404 Not Found", "text/plain; charset=utf-8", "not found\n".to_string()),
     };
@@ -254,7 +266,7 @@ mod tests {
     #[test]
     fn a_masked_client_frame_is_read_back() {
         // "hi" as a masked binary client frame
-        let payload = [b'h', b'i'];
+        let payload = *b"hi";
         let mask = [1u8, 2, 3, 4];
         let mut raw = vec![0x82, 0x80 | 2];
         raw.extend_from_slice(&mask);
@@ -271,7 +283,10 @@ mod tests {
         raw.extend_from_slice(&encode_frame(0x8, &[]));
         let mut client = Cursor::new(raw);
         let mut written = Vec::new();
-        let mut ws = WsStream::new(Duplex { read: &mut client, write: &mut written });
+        let mut ws = WsStream::new(Duplex {
+            read: &mut client,
+            write: &mut written,
+        });
         let mut buf = [0u8; 8];
         assert_eq!(0, ws.read(&mut buf).unwrap(), "close means EOF");
         assert!(written.windows(2).any(|w| w == [0x8A, 2]), "a pong went out: {written:?}");
@@ -283,7 +298,10 @@ mod tests {
         let mut client = Cursor::new(b"GET /status HTTP/1.1\r\nHost: x\r\n\r\n".to_vec());
         let mut response = Vec::new();
         {
-            let mut duplex = Duplex { read: &mut client, write: &mut response };
+            let mut duplex = Duplex {
+                read: &mut client,
+                write: &mut response,
+            };
             handle_http(&mut duplex, &machine, 30).unwrap();
         }
         let text = String::from_utf8(response).unwrap();

@@ -70,7 +70,10 @@ mod tests {
 
     #[test]
     fn tables_pad_columns_and_keep_order() {
-        let text = table(&["NAME", "API"], &[vec!["KitKat".into(), "19".into()], vec!["A".into(), "8".into()]]);
+        let text = table(
+            &["NAME", "API"],
+            &[vec!["KitKat".into(), "19".into()], vec!["A".into(), "8".into()]],
+        );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!("NAME    API", lines[0]);
         assert_eq!("KitKat  19", lines[2]);

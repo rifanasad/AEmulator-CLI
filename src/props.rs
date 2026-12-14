@@ -40,7 +40,8 @@ pub fn is_region_id(id: &str) -> bool {
     if area.eq_ignore_ascii_case("GMT") || area.eq_ignore_ascii_case("UT") || area.eq_ignore_ascii_case("UTC") {
         return false;
     }
-    id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b'_' || b == b'-' || b == b'+')
+    id.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'/' || b == b'_' || b == b'-' || b == b'+')
 }
 
 /// A fixed-offset zone. Whole hours keep the POSIX `Etc/GMT±h` form (sign inverted, `Etc/GMT-7` = UTC+7);
@@ -55,7 +56,11 @@ pub fn fixed_offset(offset_ms: i64) -> String {
     }
     let hours = minutes / 60;
     if minutes % 60 == 0 {
-        return if hours > 0 { format!("Etc/GMT-{hours}") } else { format!("Etc/GMT+{}", -hours) };
+        return if hours > 0 {
+            format!("Etc/GMT-{hours}")
+        } else {
+            format!("Etc/GMT+{}", -hours)
+        };
     }
     let sign = if minutes < 0 { '-' } else { '+' };
     let abs = minutes.abs();
@@ -134,7 +139,10 @@ impl Default for BootProps {
 /// The `key=value` set: time zone, locale, and optionally SurfaceFlinger's "no boot animation" switch.
 pub fn boot_properties(options: &BootProps) -> BTreeMap<String, String> {
     let mut out = locale_properties(&options.language, &options.country, &options.script, options.api);
-    out.insert("persist.sys.timezone".to_string(), time_zone_for(&options.zone_id, options.offset_ms));
+    out.insert(
+        "persist.sys.timezone".to_string(),
+        time_zone_for(&options.zone_id, options.offset_ms),
+    );
     if options.skip_boot_animation {
         out.insert("debug.sf.nobootanimation".to_string(), "1".to_string());
     }
@@ -176,17 +184,39 @@ mod tests {
 
     #[test]
     fn unusable_zone_ids_fall_back_to_the_offset() {
-        for id in ["", "  ", "GMT", "UTC", "UT", "GMT+05:30", "Etc/GMT-5", "SystemV/AST4", "NoSlash", "/Jakarta", "Asia/", "Asia/Jakarta extra"] {
+        for id in [
+            "",
+            "  ",
+            "GMT",
+            "UTC",
+            "UT",
+            "GMT+05:30",
+            "Etc/GMT-5",
+            "SystemV/AST4",
+            "NoSlash",
+            "/Jakarta",
+            "Asia/",
+            "Asia/Jakarta extra",
+        ] {
             assert_eq!("Etc/GMT-7", time_zone_for(id, 7 * H), "id {id:?}");
         }
     }
 
     #[test]
     fn locale_depends_on_the_guest_api() {
-        assert_eq!(Some(&"in-ID".to_string()), locale_properties("in", "ID", "", 21).get("persist.sys.locale"));
-        assert_eq!(Some(&"sr-Latn-RS".to_string()), locale_properties("sr", "RS", "Latn", 24).get("persist.sys.locale"));
+        assert_eq!(
+            Some(&"in-ID".to_string()),
+            locale_properties("in", "ID", "", 21).get("persist.sys.locale")
+        );
+        assert_eq!(
+            Some(&"sr-Latn-RS".to_string()),
+            locale_properties("sr", "RS", "Latn", 24).get("persist.sys.locale")
+        );
         // scripts are dropped where the framework cannot parse them
-        assert_eq!(Some(&"sr-RS".to_string()), locale_properties("sr", "RS", "Latn", 21).get("persist.sys.locale"));
+        assert_eq!(
+            Some(&"sr-RS".to_string()),
+            locale_properties("sr", "RS", "Latn", 21).get("persist.sys.locale")
+        );
         let old = locale_properties("in", "ID", "", 19);
         assert_eq!(Some(&"in".to_string()), old.get("persist.sys.language"));
         assert_eq!(Some(&"ID".to_string()), old.get("persist.sys.country"));
@@ -205,7 +235,12 @@ mod tests {
 
     #[test]
     fn boot_properties_are_complete_and_ordered() {
-        let options = BootProps { zone_id: "Asia/Jakarta".into(), api: 30, skip_boot_animation: true, ..Default::default() };
+        let options = BootProps {
+            zone_id: "Asia/Jakarta".into(),
+            api: 30,
+            skip_boot_animation: true,
+            ..Default::default()
+        };
         let props = boot_properties(&options);
         assert_eq!(Some(&"Asia/Jakarta".to_string()), props.get("persist.sys.timezone"));
         assert_eq!(Some(&"en-US".to_string()), props.get("persist.sys.locale"));

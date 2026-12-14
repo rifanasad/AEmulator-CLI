@@ -27,7 +27,11 @@ fn write_image(dir: &Path, file: &str, id: &str, name: &str, api: i32) {
 
 fn stdout(command: &mut Command) -> String {
     let output = command.output().unwrap();
-    assert!(output.status.success(), "command failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8(output.stdout).unwrap()
 }
 
@@ -65,7 +69,17 @@ fn list_inspect_and_search_read_profiles() {
 
 #[test]
 fn props_cover_fractional_zones_and_old_guests() {
-    let out = stdout(aemu().args(["props", "--zone", "Asia/Kolkata", "--language", "in", "--country", "ID", "--api", "30"]));
+    let out = stdout(aemu().args([
+        "props",
+        "--zone",
+        "Asia/Kolkata",
+        "--language",
+        "in",
+        "--country",
+        "ID",
+        "--api",
+        "30",
+    ]));
     assert!(out.contains("persist.sys.timezone=Asia/Kolkata"), "{out}");
     assert!(out.contains("persist.sys.locale=in-ID"), "{out}");
 
@@ -112,7 +126,17 @@ fn recommendation_is_battery_and_heat_aware() {
     assert!(base.contains("turbo"), "{base}");
     let hot = stdout(aemu().args(["recommend", "--mb", "12288", "--cores", "8", "--thermal", "3"]));
     assert!(hot.contains("eco"), "{hot}");
-    let battery = stdout(aemu().args(["recommend", "--mb", "12288", "--cores", "8", "--battery", "12", "--charging", "false"]));
+    let battery = stdout(aemu().args([
+        "recommend",
+        "--mb",
+        "12288",
+        "--cores",
+        "8",
+        "--battery",
+        "12",
+        "--charging",
+        "false",
+    ]));
     assert!(battery.contains("eco"), "{battery}");
 }
 
@@ -145,7 +169,12 @@ fn a_headless_session_runs_and_answers_the_monitor() {
     let resumed = stdout(aemu().arg("ctl").arg(&monitor).arg("resume"));
     assert!(resumed.contains("running"), "{resumed}");
     let screenshot_path = dir.join("shot.ppm");
-    let shot = stdout(aemu().arg("ctl").arg(&monitor).arg(format!("screenshot {}", screenshot_path.display())));
+    let shot = stdout(
+        aemu()
+            .arg("ctl")
+            .arg(&monitor)
+            .arg(format!("screenshot {}", screenshot_path.display())),
+    );
     assert!(shot.contains("saved"), "{shot}");
     assert!(screenshot_path.exists());
 
