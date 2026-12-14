@@ -16,10 +16,10 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn write_image(dir: &Path, file: &str, id: &str, name: &str, api: i32) {
+fn write_image(dir: &Path, file: &str, id: &str, name: &str, api: i32, skin: &str) {
     let doc = serde_json::json!({
         "id": id, "name": name, "release": "4.4.4", "api": api, "brand": "Xiaomi",
-        "model": "MI 2", "skin": "MIUI 5", "buildId": "KOT49H", "sizeBytes": 2048,
+        "model": "MI 2", "skin": skin, "buildId": "KOT49H", "sizeBytes": 2048,
         "settings": {"fbHz": 60, "touchHz": 60, "wifiSsid": "home"}
     });
     std::fs::write(dir.join(file), doc.to_string()).unwrap();
@@ -48,8 +48,8 @@ fn info_reports_the_host() {
 #[test]
 fn list_inspect_and_search_read_profiles() {
     let dir = scratch("library");
-    write_image(&dir, "a.json", "abc123", "Xiaomi MI 2", 19);
-    write_image(&dir, "b.json", "def456", "Nexus 5", 23);
+    write_image(&dir, "a.json", "abc123", "Xiaomi MI 2", 19, "MIUI 5");
+    write_image(&dir, "b.json", "def456", "Nexus 5", 23, "AOSP");
 
     let list = stdout(aemu().arg("list").arg(&dir));
     assert!(list.contains("abc123") && list.contains("def456"), "{list}");
@@ -99,7 +99,7 @@ fn props_cover_fractional_zones_and_old_guests() {
 #[test]
 fn profile_and_fast_boot_write_atomically_and_keep_unknown_keys() {
     let dir = scratch("write");
-    write_image(&dir, "image.json", "abc123", "Xiaomi MI 2", 19);
+    write_image(&dir, "image.json", "abc123", "Xiaomi MI 2", 19, "MIUI 5");
     let path = dir.join("image.json");
 
     let dry = stdout(aemu().args(["profile", "eco"]).arg(&path));
@@ -188,7 +188,7 @@ fn a_headless_session_runs_and_answers_the_monitor() {
 #[test]
 fn an_invalid_profile_is_an_explained_error() {
     let dir = scratch("errors");
-    write_image(&dir, "image.json", "abc123", "Xiaomi MI 2", 19);
+    write_image(&dir, "image.json", "abc123", "Xiaomi MI 2", 19, "MIUI 5");
     let output = aemu().args(["profile", "nonsense"]).arg(dir.join("image.json")).output().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("unknown profile"));
