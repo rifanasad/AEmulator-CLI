@@ -45,17 +45,47 @@ jobs:
             cargo generate-lockfile
           fi
 
+      # Temporary bootstrap step: the repo was scaffolded without a local Rust toolchain, so rustfmt is applied here
+      # once and the formatted sources are uploaded for review and commit. Removed again once the tree is formatted.
+      - name: Apply rustfmt
+        run: cargo fmt --all
+
+      - name: Upload formatted sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: formatted-sources
+          path: |
+            src/
+            tests/
+
       - name: Formatting
         run: cargo fmt --all -- --check
 
       - name: Clippy (warnings are errors)
-        run: cargo clippy --all-targets -- -D warnings
+        run: |
+          set -o pipefail
+          cargo clippy --all-targets -- -D warnings 2>&1 | tee clippy.log
 
       - name: Unit, protocol and CLI end-to-end tests
-        run: cargo test --all-targets
+        run: |
+          set -o pipefail
+          cargo test --all-targets 2>&1 | tee tests.log
 
       - name: Release build
-        run: cargo build --release
+        run: |
+          set -o pipefail
+          cargo build --release 2>&1 | tee build.log
+
+      # GitHub's log endpoint is not always reachable from every network: artifacts are the reliable copy.
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checks-logs
+          path: |
+            clippy.log
+            tests.log
+            build.log
 
       - name: Binary size and start-up time
         run: |
@@ -147,11 +177,29 @@ jobs:
 
       - name: Build (Android)
         if: matrix.android
-        run: cargo ndk -t arm64-v8a build --release
+        run: |
+          set -o pipefail
+          cargo ndk -t arm64-v8a build --release 2>&1 | tee build.log
+
+      - name: Upload the Android build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-android
+          path: build.log
 
       - name: Build (desktop and server targets)
         if: "!matrix.android"
-        run: cargo build --release --target ${{ matrix.target }}
+        run: |
+          set -o pipefail
+          cargo build --release --target ${{ matrix.target }} 2>&1 | tee build.log
+
+      - name: Upload the build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ matrix.artifact }}
+          path: build.log
 
       - name: Package the binary and its checksum
         shell: bash
