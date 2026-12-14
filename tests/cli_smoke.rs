@@ -145,7 +145,7 @@ fn a_headless_session_runs_and_answers_the_monitor() {
     let dir = scratch("session");
     let socket = dir.join("session.sock");
     let monitor = format!("unix:{}", socket.display());
-    let mut child = aemu()
+    let child = aemu()
         .args(["headless", "--name", "ci", "--size", "64x48", "--seconds", "8", "--monitor"])
         .arg(&monitor)
         .stdout(std::process::Stdio::piped())
