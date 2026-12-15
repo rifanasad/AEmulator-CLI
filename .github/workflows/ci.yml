@@ -3,29 +3,19 @@ name: Rust CI
 on:
   push:
     branches:
-      - main
-      - "feat/**"
-      - "fix/**"
+      - feat/rust-android-port
     paths-ignore:
       - "**.md"
       - "docs/**"
   pull_request:
     branches:
-      - main
+      - feat/rust-android-port
   workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: rust-ci-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   checks:
-    name: fmt, clippy, unit + CLI tests
+    name: fmt, clippy, unit + guest tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,33 +28,35 @@ jobs:
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
 
-      # The lockfile is committed. If it is missing (first ever run), resolve it and upload it so it can be committed.
-      - name: Resolve dependencies if there is no lockfile yet
-        run: |
-          if [ ! -f Cargo.lock ]; then
-            cargo generate-lockfile
-          fi
-
       - name: Formatting
         run: cargo fmt --all -- --check
 
       - name: Clippy (warnings are errors)
+        shell: bash
         run: |
           set -o pipefail
           cargo clippy --all-targets -- -D warnings 2>&1 | tee clippy.log
 
-      - name: Unit, protocol and CLI end-to-end tests
+      - name: Unit and guest-program tests
+        shell: bash
         run: |
           set -o pipefail
-          # sequential + nocapture: if a test ever hangs, the log names it (and the timeout still fails the job)
           timeout 600 cargo test --all-targets -- --test-threads=1 --nocapture 2>&1 | tee tests.log
 
       - name: Release build
+        shell: bash
         run: |
           set -o pipefail
           cargo build --release 2>&1 | tee build.log
 
-      # GitHub's log endpoint is not always reachable from every network: artifacts are the reliable copy.
+      - name: Binary size and start-up time
+        shell: bash
+        run: |
+          bytes=$(stat -c %s target/release/aemu)
+          echo "release binary: $bytes bytes"
+          test "$bytes" -lt 12000000
+          /usr/bin/time -f 'aemu info took %e s' target/release/aemu info
+
       - name: Upload logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -75,150 +67,8 @@ jobs:
             tests.log
             build.log
 
-      - name: Binary size and start-up time
-        run: |
-          ls -lh target/release/aemu
-          bytes=$(stat -c %s target/release/aemu)
-          echo "release binary: $bytes bytes"
-          # "light" is a requirement, so it is checked rather than claimed
-          test "$bytes" -lt 12000000
-          /usr/bin/time -f 'aemu info took %e s' target/release/aemu info
-
-      - name: Upload the lockfile (first run only)
-        if: hashFiles('Cargo.lock') == ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: cargo-lockfile
-          path: Cargo.lock
-
       - name: Upload the Linux binary
         uses: actions/upload-artifact@v4
         with:
-          name: aemu-linux-x86_64-gnu
+          name: aemu-linux-x86_64
           path: target/release/aemu
-
-  desktop-smoke:
-    name: Desktop window smoke test (Xvfb)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cargo cache
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install Xvfb
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb
-
-      - name: Build
-        run: cargo build --release
-
-      # A real window on a virtual X server: proves the desktop display opens and presents frames.
-      - name: Open a window and present frames
-        run: |
-          xvfb-run -a -s "-screen 0 800x600x24" target/release/aemu desktop --name ci --size 64x48 --seconds 3 | tee desktop.log
-          grep -E "desktop: [1-9][0-9]* frames presented" desktop.log
-
-  build:
-    name: release · ${{ matrix.artifact }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, artifact: aemu-linux-x86_64 }
-          - { os: ubuntu-latest, target: aarch64-unknown-linux-gnu, artifact: aemu-linux-aarch64 }
-          - { os: macos-latest, target: x86_64-apple-darwin, artifact: aemu-macos-x86_64 }
-          - { os: macos-latest, target: aarch64-apple-darwin, artifact: aemu-macos-aarch64 }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, artifact: aemu-windows-x86_64.exe }
-          - { os: ubuntu-latest, target: aarch64-linux-android, artifact: aemu-android-aarch64, android: true }
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Rust stable (${{ matrix.target }})
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Cargo cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-
-      - name: Install the Android NDK
-        if: matrix.android
-        uses: android-actions/setup-android@v4
-
-      - name: Install the Android NDK packages
-        if: matrix.android
-        run: sdkmanager "ndk;27.0.12077973"
-
-      - name: Install cargo-ndk
-        if: matrix.android
-        run: cargo install cargo-ndk --locked
-
-      - name: Build (Android)
-        if: matrix.android
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo ndk -t arm64-v8a build --release 2>&1 | tee build.log
-
-      - name: Upload the Android build log on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log-android
-          path: build.log
-
-      # aarch64 Linux needs its cross C toolchain (minifb has C sources); the other targets have one already
-      - name: Install the aarch64 cross compiler
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
-          echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
-
-      - name: Build (desktop and server targets)
-        if: "!matrix.android"
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo build --release --target ${{ matrix.target }} 2>&1 | tee build.log
-
-      - name: Upload the build log on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log-${{ matrix.artifact }}
-          path: build.log
-
-      - name: Package the binary and its checksum
-        shell: bash
-        run: |
-          set -e
-          if [ "${{ matrix.android }}" = "true" ]; then
-            bin="target/aarch64-linux-android/release/aemu"
-          else
-            bin="target/${{ matrix.target }}/release/${{ matrix.artifact }}"
-            if [ -f "target/${{ matrix.target }}/release/aemu" ]; then bin="target/${{ matrix.target }}/release/aemu"; fi
-            if [ -f "target/${{ matrix.target }}/release/aemu.exe" ]; then bin="target/${{ matrix.target }}/release/aemu.exe"; fi
-          fi
-          ls -lh "$bin"
-          mkdir -p dist
-          cp "$bin" "dist/${{ matrix.artifact }}"
-          cd dist
-          sha256sum "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
-          cat "${{ matrix.artifact }}.sha256"
-
-      - name: Upload
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: dist/

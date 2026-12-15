@@ -1,0 +1,65 @@
+# Roadmap emulator dari nol (tanpa QEMU)
+
+Keputusan user: mesin 100% dari nol, termasuk CPU. Dokumen ini adalah tangga milestone; setiap anak tangga punya
+bukti penerimaan yang bisa dicek. Semua build/test di GitHub Actions. Jangan melompat anak tangga: decoder yang
+belum teruji tidak akan menjadi kernel yang benar.
+
+## Prinsip
+
+1. **Core murni, shell tipis.** CPU/memory/bus/ELF/syscall adalah fungsi dan struktur data murni dengan unit test;
+   efek (file, soket, proses) hanya di tepi. Ini aturan AGENTS.md yang sama, diterapkan pada mesin.
+2. **Test dulu pada instruksi.** Setiap instruksi/ekstensi baru datang dengan test encoding dan test perilaku
+   (register, flag NZCV, memori, exception). Vektor dihitung manual/dari ARM ARM, bukan dari emulator lain.
+3. **Bounded dan fail-closed.** Loop eksekusi punya batas instruksi/tick; akses memori di luar mapping adalah
+   fault yang dilaporkan, bukan panic; decoder menolak encoding yang belum dikenal dengan pesan jelas.
+4. **Biner guest uji tanpa toolchain khusus.** Program uji AArch64 kecil ditulis sebagai byte yang di-assemble
+   tangan (atau hex dengan komentar assembly) di dalam test, sehingga CI tidak butuh cross-assembler. Bila nanti
+   perlu program lebih besar, CI membangunnya dengan `clang --target=aarch64-linux-musl` (tersedia di runner).
+5. **Jangan klaim tanpa bukti.** "Menjalankan X" berarti test CI yang menjalankan X lolos; boot Android baru
+   diklaim ketika kriteria E7 benar-benar terpenuhi.
+
+## Tangga milestone
+
+- **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
+  fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
+  little-endian), error sentences. Bukti: run CI hijau pada branch.
+- **E1 — inti AArch64 pertama.** Subset instruksi integer: MOV/MOVZ/MOVK, ADD/SUB (imm, shifted register),
+  AND/ORR/EOR, B/BL/B.cond/RET, LDR/STR (unsigned offset, literal), CMP, NOP, SVC. Fetch-decode-execute loop
+  dengan batas langkah. Bukti: test unit per instruksi + program kecil "tulis angka fibonacci ke buffer" yang
+  hasil memorinya cocok dengan perhitungan manual.
+- **E2 — syscall Linux minimum.** `write`, `exit`, `read`, `openat`, `close`, `brk`, `mmap`/`munmap`, `fstat`,
+  `getpid`. ABI: x8 = nomor syscall, x0–x5 = argumen, x0 = hasil (negatif = -errno). Bukti: binary statis kecil
+  (hand-assembled) yang `write("hello")` ke fd 1 lalu `exit(42)`; host menangkap output persis dan exit code 42.
+- **E3 — program nyata statis.** Mulai dukung instruksi yang dipakai compiler: ADRP/ADD, LDR/STR register
+  offset, LDP/STP (pair, pre/post-index), CSEL/CSINC, UBFX/SBFIZ, MUL/SDIV, atomics dasar nanti. Bukti: binary
+  musl statis `hello` + `printf` sederhana yang dibangun CI dengan clang --target=aarch64-linux-musl berjalan
+  sampai exit dengan output benar.
+- **E4 — memori & proses lebih hidup.** `clone` (thread), `futex`, `set_tid_address`, `rt_sigaction`,
+  `prlimit64`, `getrandom`, `clock_gettime`; TLS (TPIDR_EL0). Bukti: program dua thread yang berbagi futex
+  menyelesaikan perhitungan dengan hasil deterministik.
+- **E5 — linker dinamis & VFP/NEON.** Interpret relocasi lewat dynamic linker guest (bukan men-linksendiri):
+  jalankan `/lib/ld-musl-aarch64.so.1 --library-path ... ./prog`. NEON sesuai kebutuhan binary nyata (memcpy
+  vectorized lebih dulu). Bukti: `hello` dinamis berjalan; test NEON per instruksi.
+- **E6 — devices & image Android.** Bus device: console/UART virtual, fb0 virtual (RGBX/RGB565 -> Framebuffer
+  yang sudah ada), input device, property store, ashmem. Loader firmware/rootfs dari image JSON yang sudah
+  dipakai CLI. Bukti: init userspace kecil (bukan Android) memakai devices lewat syscall; framebuffer menampilkan
+  pola yang ditulis guest; `aemu console` pause/resume/stop bekerja pada mesin.
+- **E7 — Android userland (horizon panjang).** Syscall/ABI yang dibutuhkan bionic (bukan musl): `prctl`,
+  `sigaltstack`, `mmap` flags Android, `binder` via broker userspace kita sendiri, `ashmem`, `eventfd`,
+  `epoll`, `inotify`, `memfd_create`. Broker binder diuji dulu terpisah: dua proses guest register/lookup/
+  transaksi/death-notification (gate go/no-go, sama seperti rekomendasi oracle). Lalu supervisor pengganti init
+  dengan subset init.rc: servicemanager -> service native -> SurfaceFlinger (fb0 software) -> zygote/
+  system_server -> launcher. Kriteria "Android sungguhan": `getprop sys.boot_completed=1` dari framework guest,
+  package manager menjawab, dan launcher terlihat di display — semuanya dieksekusi CPU kita, tanpa QEMU.
+
+## Pembagian kerja saat ini
+
+- freehand (sesi interaktif user): inti `src/emu/**` (CPU, memory, bus, ELF, linux, snapshot).
+- OpenCode: roadmap/dokumentasi, CI untuk struktur baru begitu tree bisa dikompilasi, harness test guest, dan
+  verifikasi klaim via GitHub API. Tidak mengedit `src/emu/**` selama freehand aktif di sana.
+
+## Yang tidak boleh
+
+- QEMU/Unicorn/RSEmu/prebuilt engine sebagai dependensi, alat test, maupun oracle perbandingan.
+- Fallback ke pattern guest saat mesin nyata gagal: kegagalan harus terlihat sebagai kegagalan.
+- Klaim "Android berjalan" sebelum E7 terpenuhi dengan bukti CI/perangkat.

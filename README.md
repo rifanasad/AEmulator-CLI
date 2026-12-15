@@ -1,122 +1,65 @@
 # AEmulator CLI (`aemu`)
 
-One small **Rust** binary for AEmulator machines: inspect and tune image profiles in milliseconds, and run a guest
-with **headless**, **VNC**, **web-VNC** or a **desktop window** display, controlled by a **QEMU-style console**.
+A **from-scratch AArch64 emulator written in Rust**, developed in the open on the `feat/rust-android-port` branch.
+The final goal is to run Android userland without QEMU, Unicorn, RSEmu or any prebuilt emulator. **Android does not
+run yet.** The project proves progress with executable milestones rather than claiming compatibility early.
 
-- **No boot needed to manage machines.** `list`, `inspect`, `search`, `profile`, `props`, `recommend` and `boot` are
-  plain file operations — there is no JVM, no Android start-up, nothing to wait for.
-- **Real displays, not a demo stream.** The VNC server speaks RFB 3.8, the web display wraps the same stream in
-  WebSockets for noVNC, and the desktop display opens a native window (`minifb`: X11, Windows, macOS).
-- **One control surface.** The interactive console, the monitor socket (`aemu ctl`) and VNC input all drive the same
-  machine: `pause`, `resume`, `stop`, `key`, `text`, `mouse`, `screenshot`, `status`.
-- **Light on purpose.** No async runtime, no GUI framework, no image crate. `clap` + `serde_json` + `libc` +
-  `sha1`/`base64` + `minifb`, release builds with LTO and symbols stripped.
+The released `main` branch remains the separate machine-control CLI. This branch is the new engine.
 
-## Build & test
+## What works now
 
-Everything is built and tested in **GitHub Actions** (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+- Sparse, page-granular guest memory with read/write/execute permissions and checked faults.
+- Checked ELF64 little-endian AArch64 parsing and static PT_LOAD loading.
+- A bounded AArch64 integer interpreter: move-wide, logic, arithmetic, flags, branches, link/return, literal and
+  unsigned-offset loads/stores, NOP and SVC. Unsupported encodings fail with their address and instruction word.
+- A small Linux syscall layer: `write`, `read`, `openat`, `close`, `fstat`, `brk`, anonymous `mmap`, `munmap`,
+  `getpid`, `exit`/`exit_group`; unknown syscalls return `-ENOSYS`.
+- Hand-assembled guest tests for Fibonacci, subroutines, literal loads, exact stdout/exit status and file I/O.
 
-| Job | What it proves |
-| --- | --- |
-| `checks` | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all unit/protocol/CLI tests, release build, binary-size budget, start-up time |
-| `desktop-smoke` | a real window on Xvfb opens and presents frames |
-| `build` | release binaries for Linux (x86_64/aarch64 musl), macOS (x86_64/arm64), Windows (x86_64), Android (aarch64) |
+See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
+[docs/engine-direction.md](docs/engine-direction.md) for the architectural decision.
 
-Local commands, if you have Rust stable installed:
+## Build and run
+
+All official builds and tests run in **GitHub Actions**. Do not use a local device as the build farm.
 
 ```bash
-cargo fmt --all
-cargo clippy --all-targets -- -D warnings
+cargo build --release
 cargo test --all-targets
-cargo build --release        # produces target/release/aemu
+
+target/release/aemu info
+target/release/aemu elf ./program
+target/release/aemu exec ./program --max-steps 10000000
 ```
 
-## Quick start
+`aemu exec` runs a static AArch64 ELF and forwards its file/console syscalls to the host. It is not a Linux
+distribution or an Android system yet; dynamically linked programs and most syscalls are still ahead on the roadmap.
 
-```bash
-aemu info                              # host info + the profile this machine suggests
-aemu list /path/to/profiles            # every machine profile in a directory
-aemu inspect abc123 --dir /path/to/profiles
-aemu search /path/to/profiles "miui 4.4"
-aemu props --zone Asia/Jakarta --language in --country ID --api 30
-aemu recommend --mb 12288 --cores 8 --battery 12 --charging false
-aemu profile eco /path/to/image.json --write
-aemu boot /path/to/image.json --write  # fast-boot prep: no animation, JIT, no full AOT
+## Repository layout
+
+```text
+src/
+  main.rs                 command-line shell
+  error.rs                user-readable error type
+  emu/
+    memory.rs             sparse guest pages and permissions
+    elf.rs                checked ELF64 parser
+    machine.rs            ELF loader and bounded AArch64 interpreter
+    linux.rs              syscall ABI plus real and in-memory hosts
+    cpu/aarch64.rs        architectural register state
+tests/
+  guest_programs.rs       end-to-end E1/E2 checks
+  guest/programs.rs       hand-assembled programs and expected results
+docs/                     architecture decision and milestone evidence
+.github/workflows/ci.yml  formatting, clippy, tests, release build
 ```
 
-Every command that reads profiles also has a scriptable form: `aemu info --json`, `aemu list --json`,
-`aemu inspect --json`, `aemu props --json`, `aemu recommend --json`.
+For contributors and AI agents, read [AGENTS.md](AGENTS.md) first. The short rules: no local builds, no external
+emulator even as a test oracle, no unbounded execution, no silently accepting unknown instructions, and no Android
+compatibility claim without the E7 evidence.
 
-## Running a machine
+## CI evidence
 
-All modes take the same options (`--name`, `--size WxH`, `--fps`, `--monitor`, `--seconds`, `--console`).
-Without `--exec` they run the **built-in diagnostic guest**: a moving pattern with pause/resume/input working, which
-is the fastest way to check a display setup — no engine or image required.
-
-```bash
-aemu headless --name demo                       # no display, monitor socket only
-aemu vnc --name demo                            # VNC on 127.0.0.1:5900
-aemu vnc.web --name demo                        # browser display on http://127.0.0.1:6080/
-aemu desktop --name demo                        # native window (Linux/X11, Windows, macOS)
-aemu headless --name demo --console             # headless + interactive console on this terminal
-```
-
-### Desktop keyboard and mouse
-
-The native `desktop` window sends input through the same machine channel as VNC and the console. An external engine
-therefore needs `--input`; with the diagnostic guest, use `aemu ctl MONITOR inputs` to inspect delivered events.
-
-| Desktop input | Behaviour |
-| --- | --- |
-| Keyboard | Press/release events use RFB keysyms (letters, digits, modifiers, arrows, function keys, editing keys) |
-| Mouse motion | Absolute position, scaled from the current window size to the guest framebuffer |
-| Left / middle / right mouse buttons | VNC-compatible button mask bits 0 / 1 / 2 |
-| Escape or close window | Stop the machine and close the session |
-
-With a real engine (see [docs/engine-protocol.md](docs/engine-protocol.md)):
-
-```bash
-aemu vnc --name miui --exec "/opt/aemu/engine --image /roms/miui" \
-        --size 720x1280 --fb /tmp/miui.rgbx --input /tmp/miui.in
-```
-
-### Controlling it
-
-```bash
-aemu ctl unix:/tmp/aemu-demo.sock status        # one-shot commands for scripts
-aemu ctl unix:/tmp/aemu-demo.sock pause
-aemu ctl unix:/tmp/aemu-demo.sock "screenshot /tmp/demo.ppm"
-aemu console --monitor unix:/tmp/aemu-demo.sock # interactive prompt (aemu>)
-```
-
-| Command | Effect |
-| --- | --- |
-| `status` / `info` | state, backend, size, frames, inputs, uptime |
-| `pause` | freeze the guest (`SIGSTOP` for an engine process group on Unix) |
-| `resume` | let it run again |
-| `stop` | stop the machine and end the session |
-| `key <code> [down\|up]` | key event |
-| `text <string>` | type text |
-| `mouse <x> <y> [buttons]` | pointer event |
-| `screenshot <file.ppm>` | save the current frame (binary PPM) |
-| `inputs` | input lines the diagnostic guest received |
-| `quit` | detach / end the session |
-
-## Documentation
-
-- [docs/architecture.md](docs/architecture.md) — modules, threads, protocols, state machine, test strategy
-- [docs/engine-protocol.md](docs/engine-protocol.md) — how a real engine plugs in (framebuffer + input + signals)
-- [docs/compatibility.md](docs/compatibility.md) — what works on each OS, and the current limitations
-- [AGENTS.md](AGENTS.md) — how to work on this repository (for AI agents and contributors)
-- [NOTICE.md](NOTICE.md) — what was ported from AEmulator Plus
-
-## Honest limitations
-
-- The CLI does **not** emulate Android itself. It manages profiles and drives an engine (or the built-in diagnostic
-  guest). `aemu boot` prepares a *faster next boot* of the app; it never boots a guest.
-- VNC uses RFB "security type None" = **no password**. Keep the listen address on `127.0.0.1`.
-- The noVNC page loads its JavaScript from a CDN, so that page needs internet; the VNC stream itself is local.
-- Pausing an *external engine process* is implemented for Unix. On Windows the diagnostic guest pauses fine, but
-  suspending another process is not implemented yet ([details](docs/compatibility.md)).
-
-GPL-3.0-only. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
+The workflow runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all unit and guest tests, and a
+release build. Test logs are uploaded on failure and the Linux binary is available as a build artifact. A green run
+is required before marking a roadmap milestone complete.

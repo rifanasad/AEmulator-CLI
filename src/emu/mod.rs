@@ -1,0 +1,7 @@
+//! The dependency-free execution core.
+
+pub mod cpu;
+pub mod elf;
+pub mod linux;
+pub mod machine;
+pub mod memory;

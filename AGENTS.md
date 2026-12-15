@@ -1,74 +1,37 @@
-# AGENTS.md — working on AEmulator CLI
+# AGENTS.md — from-scratch emulator
 
-Read this before changing anything. It is the short version of the design and of the rules that keep the binary
-small, fast and correct. [README.md](README.md) is the user-facing document; [docs/architecture.md](docs/architecture.md)
-explains the internals.
+AEmulator is being rebuilt on `feat/rust-android-port` as a machine written from zero in Rust. This includes the CPU
+interpreter. Do not claim that Android runs until every E7 acceptance check in `docs/emu-roadmap.md` passes.
 
-## What this project is
+## Non-negotiable rules
 
-`aemu` is a **single Rust binary** for AEmulator machines: profile management (JSON) plus a machine session with
-headless / VNC / web-VNC / desktop displays and a QEMU-style console. It is **not** an Android emulator by itself:
-the engine is an external process (`--exec`), and a built-in diagnostic guest (`pattern` backend) exists so displays
-and control can be used and tested without one.
+1. **CI only.** Never run cargo, rustc, rustfmt, clippy, a compiler, a build tool, or tests on the local device.
+   Compilation, formatting checks and tests run only in GitHub Actions after a push.
+2. **No external emulator.** QEMU, Unicorn, RSEmu and prebuilt engines are forbidden as dependencies, runtimes,
+   test tools and comparison oracles. Test vectors come from the ARM ARM and manual calculations.
+3. **Pure core, thin shell.** CPU, memory, ELF decoding and syscall decisions are deterministic Rust data structures
+   and functions. Host files, console I/O and other effects belong in explicit edge modules.
+4. **Fail closed.** Execution has a finite step limit. Unknown instructions, invalid ELF input and unmapped or
+   forbidden memory accesses are errors. Never substitute a pattern/diagnostic guest for a failed real machine.
+5. **One instruction, one proof.** Every new instruction has decoding and behaviour tests derived from the ARM ARM.
+   Guest programs are hand-assembled bytes with assembly comments until the roadmap says otherwise.
+6. **Errors are sentences.** Guest-controlled input must not cause `unwrap`, panics, unbounded allocation or hangs.
+   Return actionable error text with an address or encoding where it helps.
+7. **Small commits and small dependencies.** Keep the core dependency-free. A new dependency needs justification in
+   its commit message. Follow `rustfmt.toml` manually (edition 2021, maximum width 140); CI treats warnings as errors.
+8. **Evidence before claims.** Update `docs/emu-roadmap.md` only with a green branch run id. Do not skip milestones.
+   Keep `main` untouched; this work stays on `feat/rust-android-port` until the user asks for a merge.
 
-## Rules
+## Layout at E0–E2
 
-1. **Build and test in GitHub Actions.** `.github/workflows/ci.yml` is the source of truth: `cargo fmt --check`,
-   `cargo clippy --all-targets -- -D warnings` (warnings are errors), `cargo test --all-targets`, release build,
-   desktop smoke test on Xvfb, and per-OS release builds. Do not claim a change works without a green run.
-2. **Keep it light.** No async runtime, no GUI framework, no image/HTTP crates. New dependencies need a reason in the
-   commit message. The release binary has a size budget in CI.
-3. **Pure core, thin shell.** Logic that decides something (profiles, props, boot plan, search, command parsing,
-   protocol framing) must be a pure function with unit tests. File/network/process effects live at the edges
-   (`image`, `machine`, `monitor`, `vnc`, `web`, `desktop`, `main`).
-4. **Never lose user data.** Edit image JSON as `serde_json::Value` and write it with `image::save_atomic`
-   (temporary file + rename). Unknown keys must survive every write.
-5. **One control surface.** New machine controls go into `console::execute` and are then available in the REPL, the
-   monitor socket and the tests automatically. Do not add a second implementation.
-6. **Errors are sentences.** Return `error::Error::Message` with text a user can act on. No `unwrap` on user input,
-   no silent failures. Protocol reads must handle disconnects without panicking.
-7. **Document what you change.** Update README (usage), the relevant doc in `docs/`, and `NOTICE.md` when you port or
-   change behaviour. Update this file if the structure or the rules change.
-8. **Respect the portability table** in [docs/compatibility.md](docs/compatibility.md): platform-specific code stays
-   behind `#[cfg(unix)]`, `#[cfg(windows)]` or `#[cfg(not(target_os = "android"))]`.
+- `src/emu/memory.rs`: sparse guest pages and permissions.
+- `src/emu/elf.rs`: checked ELF64 little-endian AArch64 parsing and loading.
+- `src/emu/cpu/aarch64.rs`: architectural register state.
+- `src/emu/machine.rs`: static ELF loader, decoder and bounded interpreter.
+- `src/emu/linux.rs`: syscall ABI, dispatch and real/in-memory host-effect adapters.
+- `src/main.rs`: thin command-line shell.
+- `tests/guest/programs.rs`: hand-assembled guest programs with manually derived expected results.
+- `tests/guest_programs.rs`: end-to-end execution tests using those independent fixtures.
 
-## Layout
-
-```
-src/
-  main.rs      argument dispatch + the session loop (thin)
-  cli.rs       clap definitions: subcommands, not a pile of flags
-  lib.rs       module map and crate documentation
-  error.rs     one error type, user-readable messages
-  image.rs     profile JSON: load, discover, resolve, atomic save
-  props.rs     time zone / locale / boot properties (pure)
-  profile.rs   eco/balanced/turbo, detect/apply/next, power advice (pure)
-  search.rs    multi-word machine search (pure)
-  boot.rs      fast-boot plan and apply (pure)
-  host.rs      OS/arch/cores/memory
-  output.rs    tables, key-value lists, human sizes
-  display.rs   framebuffer, pixel conversions, PPM screenshots
-  machine.rs   machine state, pattern + process backends, pause/resume/stop, input
-  console.rs   the command language and the REPL
-  monitor.rs   control socket (Unix / TCP), server and client
-  vnc.rs       RFB 3.8 server (handshake, raw frames, input events)
-  web.rs       HTTP + WebSocket transport, noVNC page
-  desktop.rs   native window (minifb), desktop platforms only
-tests/
-  cli_smoke.rs end-to-end tests of the real binary, including a headless session driven through its monitor
-docs/          architecture, engine protocol, OS compatibility
-```
-
-## Verification checklist for a change
-
-1. `cargo fmt --all`
-2. `cargo clippy --all-targets -- -D warnings`
-3. `cargo test --all-targets` (new logic = new tests; protocol changes = a test that speaks the protocol)
-4. `cargo build --release`
-5. If the display changed: the Xvfb smoke test in CI must still print `desktop: N frames presented` with N > 0.
-6. Push and read the CI result. Fix the failure in the next commit; never merge a red run.
-
-## Release
-
-Releases are cut by tagging `v*` only after a green `main`. Binaries come from the `build` matrix job (Linux gnu
-x86_64/aarch64, macOS x86_64/arm64, Windows msvc, Android aarch64 via `cargo ndk`). Keep `README.md`'s limitation list honest when you add or remove capabilities.
+Read `docs/engine-direction.md` for the final product decision and `docs/emu-roadmap.md` for the only accepted
+sequence of work.

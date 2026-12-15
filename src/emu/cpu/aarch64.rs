@@ -1,0 +1,88 @@
+//! AArch64 architectural register state. Execution is added in milestone E1.
+
+/// N, Z, C and V occupy bits 31..28 of PSTATE; only those four bits are stored here.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Nzcv {
+    pub negative: bool,
+    pub zero: bool,
+    pub carry: bool,
+    pub overflow: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Registers {
+    x: [u64; 31],
+    pub sp: u64,
+    pub pc: u64,
+    pub nzcv: Nzcv,
+}
+
+impl Default for Registers {
+    fn default() -> Self {
+        Self {
+            x: [0; 31],
+            sp: 0,
+            pc: 0,
+            nzcv: Nzcv::default(),
+        }
+    }
+}
+
+impl Registers {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register 31 reads as XZR in an integer-register context.
+    pub fn x(&self, index: u8) -> u64 {
+        if index == 31 {
+            0
+        } else {
+            self.x.get(index as usize).copied().unwrap_or(0)
+        }
+    }
+
+    /// Writes to register 31 are discarded in an integer-register context. Invalid indexes are ignored; the decoder
+    /// can only produce five-bit indexes, so this cannot hide malformed guest input.
+    pub fn set_x(&mut self, index: u8, value: u64) {
+        if index < 31 {
+            self.x[index as usize] = value;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_file_has_31_registers_sp_pc_and_xzr() {
+        let mut registers = Registers::new();
+        registers.set_x(0, 42);
+        registers.set_x(30, 0x1234);
+        registers.set_x(31, u64::MAX);
+        registers.sp = 0x8000;
+        registers.pc = 0x40_0000;
+        assert_eq!(42, registers.x(0));
+        assert_eq!(0x1234, registers.x(30));
+        assert_eq!(0, registers.x(31));
+        assert_eq!(0x8000, registers.sp);
+        assert_eq!(0x40_0000, registers.pc);
+    }
+
+    #[test]
+    fn nzcv_stores_the_four_arithmetic_flags() {
+        let flags = Nzcv {
+            negative: true,
+            zero: false,
+            carry: true,
+            overflow: false,
+        };
+        let mut registers = Registers::new();
+        registers.nzcv = flags;
+        assert!(registers.nzcv.negative);
+        assert!(!registers.nzcv.zero);
+        assert!(registers.nzcv.carry);
+        assert!(!registers.nzcv.overflow);
+    }
+}

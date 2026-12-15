@@ -1,8 +1,8 @@
 /target
 /dist
-Cargo.lock.bak
-*.ppm
 *.log
+*.ppm
+*.aemu-snap
 .DS_Store
-.slim/deepwork/
 .reference/
+.slim/

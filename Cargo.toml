@@ -1,17 +1,13 @@
 [package]
 name = "aemu-cli"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
-description = "One fast binary to inspect, search and tune AEmulator machines from the command line"
+description = "A from-scratch AArch64 emulator and future Android machine"
 license = "GPL-3.0-only"
 repository = "https://github.com/rifanasad/AEmulator-CLI"
 homepage = "https://github.com/rifanasad/AEmulator-CLI"
-categories = ["command-line-utilities"]
-keywords = ["aemulator", "android", "emulator", "cli"]
-readme = "README.md"
 
-# The binary is called `aemu`; the library crate is `aemu_cli` for integration tests and reuse.
 [lib]
 name = "aemu_cli"
 path = "src/lib.rs"
@@ -21,22 +17,8 @@ name = "aemu"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-base64 = "0.22"
-sha1 = "0.10"
-
-# Process control (SIGSTOP/SIGCONT/SIGKILL of the engine's process group) is a Unix thing.
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-# The native display window. Android has none: there the displays are vnc and vnc.web.
-[target.'cfg(not(target_os = "android"))'.dependencies]
-minifb = { version = "0.27", default-features = false, features = ["x11"] }
 
 [profile.release]
-# A small, single, dependency-free binary is a feature: it starts in milliseconds and can be copied anywhere.
 opt-level = "z"
 lto = true
 codegen-units = 1
