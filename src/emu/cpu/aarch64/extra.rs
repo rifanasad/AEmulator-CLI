@@ -28,7 +28,7 @@ pub(crate) fn execute(machine: &mut Machine, insn: u32, pc: u64) -> Option<Resul
     if insn & 0x1F80_0000 == 0x1380_0000 {
         return Some(bitfield(machine, insn));
     }
-    if insn & 0x3B00_0000 == 0x3820_0000 && insn & 0x0C00 == 0x0800 {
+    if insn & 0x3B20_0000 == 0x3820_0000 && insn & 0x0C00 == 0x0800 {
         return Some(register_offset(machine, insn));
     }
     if insn & 0x3B00_0000 == 0x3800_0000 {
@@ -137,10 +137,10 @@ fn divide(machine: &mut Machine, insn: u32) -> Result<bool> {
             signed_divide((rn as u32 as i32) as i64, (rm as u32 as i32) as i64) as u32 as u64
         }
     } else if is64 {
-        if rm == 0 { 0 } else { rn / rm }
+        rn.checked_div(rm).unwrap_or(0)
     } else {
         let (a, b) = (rn as u32, rm as u32);
-        if b == 0 { 0 } else { (a / b) as u64 }
+        a.checked_div(b).unwrap_or(0) as u64
     };
     machine.regs.set_x(rd, result);
     Ok(false)
