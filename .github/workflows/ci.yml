@@ -72,6 +72,23 @@ jobs:
           cat guest-e3-clang.out guest-e3-clang.run.log
           test "$(cat guest-e3-clang.out)" = "hello from clang"
 
+      - name: Build and run the static musl guest
+        shell: bash
+        run: |
+          set -o pipefail
+          sudo dpkg --add-architecture arm64
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-dev:arm64
+          clang --target=aarch64-linux-musl -static -O1 -o guest-e3-musl tests/guest/e3_musl_hello.c
+          set +e
+          target/release/aemu exec guest-e3-musl > guest-e3-musl.out 2> guest-e3-musl.run.log
+          status=$?
+          set -e
+          cat guest-e3-musl.out guest-e3-musl.run.log
+          if [ "$status" -ne 0 ] || [ "$(cat guest-e3-musl.out)" != "hello from musl" ]; then
+            llvm-objdump -d guest-e3-musl > guest-e3-musl.disassembly
+            exit 1
+          fi
+
       - name: Binary size and start-up time
         shell: bash
         run: |
@@ -92,6 +109,9 @@ jobs:
             guest-e3-clang.disassembly
             guest-e3-clang.out
             guest-e3-clang.run.log
+            guest-e3-musl.out
+            guest-e3-musl.run.log
+            guest-e3-musl.disassembly
 
       - name: Upload the Linux binary
         uses: actions/upload-artifact@v4
