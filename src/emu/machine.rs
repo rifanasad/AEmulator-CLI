@@ -96,7 +96,17 @@ impl Machine {
         self.mem.fetch(pc, &mut word)?;
         let insn = u32::from_le_bytes(word);
         self.regs.pc = pc.wrapping_add(4);
-        self.execute(insn, pc).map_err(|error| Error::new(format!("{error} (instruction {insn:#010x} at {pc:#x})")))
+        self.execute(insn, pc).map_err(|error| {
+            Error::new(format!(
+                "{error} (instruction {insn:#010x} at {pc:#x}; x0={:#x} x1={:#x} x2={:#x} x3={:#x} x4={:#x} x5={:#x})",
+                self.regs.x(0),
+                self.regs.x(1),
+                self.regs.x(2),
+                self.regs.x(3),
+                self.regs.x(4),
+                self.regs.x(5)
+            ))
+        })
     }
 
     pub(crate) fn compare(&mut self, a: u64, b: u64, is64: bool) -> Result<()> {
