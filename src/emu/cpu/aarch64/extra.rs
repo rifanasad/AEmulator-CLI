@@ -16,6 +16,9 @@ pub(crate) fn execute(machine: &mut Machine, insn: u32, pc: u64) -> Option<Resul
     if insn & 0x3A00_0000 == 0x2800_0000 {
         return Some(load_store_pair(machine, insn));
     }
+    if insn & 0x1F00_0000 == 0x1200_0000 {
+        return Some(logical_immediate(machine, insn));
+    }
     if insn & 0x1F00_0000 == 0x1B00_0000 {
         return Some(multiply_add(machine, insn));
     }
@@ -102,6 +105,67 @@ fn load_store_pair(machine: &mut Machine, insn: u32) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+fn logical_immediate(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let is64 = insn & 0x8000_0000 != 0;
+    let opc = (insn >> 29) & 3;
+    let n = insn & 0x0040_0000 != 0;
+    let immr = ((insn >> 16) & 0x3F) as u32;
+    let imms = ((insn >> 10) & 0x3F) as u32;
+    let immediate = decode_bitmask(is64, n, immr, imms)?;
+    let rn = machine.regs.x(((insn >> 5) & 31) as u8);
+    let rd = (insn & 31) as u8;
+    let result = match opc {
+        0 | 3 => rn & immediate,
+        1 => rn | immediate,
+        _ => rn ^ immediate,
+    };
+    if opc == 3 {
+        machine.regs.nzcv.negative = result & (1u64 << if is64 { 63 } else { 31 }) != 0;
+        machine.regs.nzcv.zero = result == 0;
+        machine.regs.nzcv.carry = false;
+        machine.regs.nzcv.overflow = false;
+    } else if rd == 31 {
+        machine.regs.sp = result;
+    } else {
+        machine.regs.set_x(rd, result);
+    }
+    Ok(false)
+}
+
+/// ARM's rotated-and-replicated immediate encoding: N selects the top size bit, imms chooses the run of ones,
+/// and immr rotates it inside the selected element before replication across the destination width.
+fn decode_bitmask(is64: bool, n: bool, immr: u32, imms: u32) -> Result<u64> {
+    if !is64 && n {
+        return bail("a 32-bit logical immediate cannot have N set");
+    }
+    let combined = (if n { 1 << 6 } else { 0 }) | imms;
+    if combined == 0 {
+        return bail("logical immediate has no size bit");
+    }
+    let len = 31 - combined.leading_zeros();
+    let levels = (1u32 << len) - 1;
+    let ones = imms & levels;
+    let rotation = immr & levels;
+    if ones == levels {
+        return bail("logical immediate uses the reserved all-ones encoding");
+    }
+    let element_bits = 1u32 << len;
+    let element_mask = if element_bits == 64 { u64::MAX } else { (1u64 << element_bits) - 1 };
+    let base = (1u64 << (ones + 1)) - 1;
+    let rotated = if rotation == 0 {
+        base
+    } else {
+        ((base >> rotation) | (base << (element_bits - rotation))) & element_mask
+    };
+    let mut result = 0u64;
+    let mut offset = 0;
+    while offset < if is64 { 64 } else { 32 } {
+        result |= rotated << offset;
+        offset += element_bits;
+    }
+    Ok(result)
 }
 
 fn multiply_add(machine: &mut Machine, insn: u32) -> Result<bool> {
@@ -302,6 +366,13 @@ mod tests {
         assert_eq!(0, signed_divide(10, 0));
         assert_eq!(i64::MIN, signed_divide(i64::MIN, -1));
         assert_eq!(-3, signed_divide(-12, 4));
+    }
+
+    #[test]
+    fn logical_immediate_decodes_rotation_and_replication() {
+        assert_eq!(0xFFFF_FFFF_FFFF_FFF0, decode_bitmask(true, true, 60, 59).unwrap());
+        assert_eq!(0xAAAA_AAAA_AAAA_AAAA, decode_bitmask(true, false, 1, 2).unwrap());
+        assert!(decode_bitmask(false, true, 0, 0).is_err());
     }
 
     #[test]

@@ -99,8 +99,8 @@ impl Machine {
     }
 
     fn execute(&mut self, insn: u32, pc: u64) -> Result<bool> {
-        if insn == 0xD503201F {
-            return Ok(false); // NOP
+        if matches!(insn, 0xD503201F | 0xD503233F | 0xD503237F | 0xD50323BF | 0xD50323FF) {
+            return Ok(false); // NOP; pointer-authentication instructions are inert in this interpreter
         }
         if insn & 0xFFE0001F == 0xD4000001 {
             return Ok(true); // SVC
@@ -203,6 +203,8 @@ impl Machine {
         if opc == 3 {
             self.regs.nzcv.negative = result & sign_bit(is64) != 0;
             self.regs.nzcv.zero = result == 0;
+            self.regs.nzcv.carry = false;
+            self.regs.nzcv.overflow = false;
         }
         Ok(false)
     }
