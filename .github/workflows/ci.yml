@@ -60,6 +60,16 @@ jobs:
           set -o pipefail
           cargo build --release 2>&1 | tee build.log
 
+      - name: Build and run the clang freestanding guest
+        shell: bash
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld llvm
+          clang --target=aarch64-linux-musl -fuse-ld=lld -O1 -ffreestanding -fno-builtin -fno-stack-protector \
+            -nostdlib -static -Wl,-e,_start -Wl,--build-id=none -o guest-e3-clang tests/guest/e3_hello.c
+          llvm-objdump -d guest-e3-clang > guest-e3-clang.disassembly
+          target/release/aemu exec guest-e3-clang | tee guest-e3-clang.out
+          test "$(cat guest-e3-clang.out)" = "hello from clang"
+
       - name: Binary size and start-up time
         shell: bash
         run: |
@@ -77,6 +87,8 @@ jobs:
             clippy.log
             tests.log
             build.log
+            guest-e3-clang.disassembly
+            guest-e3-clang.out
 
       - name: Upload the Linux binary
         uses: actions/upload-artifact@v4
