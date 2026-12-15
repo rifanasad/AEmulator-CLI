@@ -475,20 +475,45 @@ fn load_store_vector_pair(machine: &mut Machine, insn: u32) -> Result<bool> {
 }
 
 fn multiply_add(machine: &mut Machine, insn: u32) -> Result<bool> {
-    if insn & 0x0020_0000 != 0 {
-        return bail("only multiply-add encodings with bit 21 clear are implemented");
-    }
     let is64 = insn & 0x8000_0000 != 0;
-    let mask = if is64 { u64::MAX } else { u32::MAX as u64 };
-    let rm = machine.regs.x(((insn >> 16) & 31) as u8) & mask;
-    let ra = machine.regs.x(((insn >> 10) & 31) as u8) & mask;
-    let rn = machine.regs.x(((insn >> 5) & 31) as u8) & mask;
+    let op31 = (insn >> 21) & 7;
+    let subtract = insn & 0x8000 != 0;
+    let rm = machine.regs.x(((insn >> 16) & 31) as u8);
+    let ra = machine.regs.x(((insn >> 10) & 31) as u8);
+    let rn = machine.regs.x(((insn >> 5) & 31) as u8);
     let rd = (insn & 31) as u8;
-    let product = rn.wrapping_mul(rm) & mask;
-    let result = if insn & 0x8000 != 0 {
-        ra.wrapping_sub(product) & mask // MSUB
-    } else {
-        ra.wrapping_add(product) & mask // MADD; MUL is the Ra = XZR alias
+    let result = match op31 {
+        0 => {
+            let mask = if is64 { u64::MAX } else { u32::MAX as u64 };
+            let product = (rn & mask).wrapping_mul(rm & mask) & mask;
+            let base = ra & mask;
+            if subtract {
+                base.wrapping_sub(product) & mask // MSUB
+            } else {
+                base.wrapping_add(product) & mask // MADD; MUL is the Ra = XZR alias
+            }
+        }
+        1 if is64 => {
+            // SMADDL/SMSUBL: signed 32-bit halves sign-extended to the full 64-bit result.
+            let product = ((rn as u32 as i32) as i64).wrapping_mul((rm as u32 as i32) as i64) as u64;
+            if subtract {
+                ra.wrapping_sub(product)
+            } else {
+                ra.wrapping_add(product)
+            }
+        }
+        2 if is64 && !subtract => ((rn as i64 as i128).wrapping_mul(rm as i64 as i128) >> 64) as u64, // SMULH
+        5 if is64 => {
+            // UMADDL/UMSUBL: unsigned 32-bit halves zero-extended.
+            let product = (rn as u32 as u64).wrapping_mul(rm as u32 as u64);
+            if subtract {
+                ra.wrapping_sub(product)
+            } else {
+                ra.wrapping_add(product)
+            }
+        }
+        6 if is64 && !subtract => ((rn as u128).wrapping_mul(rm as u128) >> 64) as u64, // UMULH
+        _ => return bail("unsupported multiply-add encoding"),
     };
     machine.regs.set_x(rd, result);
     Ok(false)

@@ -116,6 +116,30 @@ fn register_controlled_shifts_take_the_amount_modulo_the_width() {
 }
 
 #[test]
+fn long_multiply_forms_widen_and_take_high_halves() {
+    let machine = run(&[
+        0x12800001, // movn w1, #0            (x1 = 0x0000_0000_FFFF_FFFF)
+        0xD2800042, // movz x2, #2
+        0x9BA27C23, // umull x3, w1, w2       (0xFFFF_FFFF * 2 = 0x1_FFFF_FFFE)
+        0x9BC27C24, // umulh x4, x1, x2       (product fits in 64 bits)
+        0x9B227C25, // smull x5, w1, w2       (w1 = -1, so -2)
+        0x9B427C26, // smulh x6, x1, x2       (0xFFFF_FFFF is positive)
+        0x92800007, // movn x7, #0            (x7 = all ones)
+        0x9BC27CE8, // umulh x8, x7, x2       ((2^64 - 1) * 2 >> 64 = 1)
+        0x9B427CE9, // smulh x9, x7, x2       (-1 * 2 = -2, high half all ones)
+        0x9BA20C2A, // umaddl x10, w1, w2, x3 (0xFFFF_FFFE + 0x1_FFFF_FFFE)
+        0xD4000001, // svc
+    ]);
+    assert_eq!(0x1_FFFF_FFFE, machine.regs.x(3));
+    assert_eq!(0, machine.regs.x(4));
+    assert_eq!(u64::MAX - 1, machine.regs.x(5));
+    assert_eq!(0, machine.regs.x(6));
+    assert_eq!(1, machine.regs.x(8));
+    assert_eq!(u64::MAX, machine.regs.x(9));
+    assert_eq!(0x3_FFFF_FFFC, machine.regs.x(10));
+}
+
+#[test]
 fn count_leading_zeros_reads_each_operand_width() {
     let machine = run(&[
         0x92800001, // movn x1, #0          (all ones)
