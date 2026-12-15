@@ -17,6 +17,7 @@ pub struct Registers {
     v: [[u64; 2]; 32],
     pub sp: u64,
     pub pc: u64,
+    pub tpidr: u64,
     pub nzcv: Nzcv,
 }
 
