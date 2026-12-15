@@ -99,6 +99,24 @@ fn unsigned_extract_and_signed_insert_match_manual_bit_math() {
 }
 
 #[test]
+fn neon_duplicate_and_qword_memory_round_trip() {
+    let machine = run(&[
+        0xD2800821, // movz x1, #0x41
+        0x4E010C20, // dup v0.16b, w1 => every byte is 0x41
+        0x4E083C02, // mov x2, v0.d[0]
+        0xD2840004, // movz x4, #0x2000
+        0x3D800080, // str q0, [x4]
+        0x3DC00081, // ldr q1, [x4]
+        0x4E183C03, // mov x3, v1.d[1] (imm5 = 0x18 selects lane 1)
+        0xD4000001, // svc
+    ]);
+    assert_eq!(0x4141_4141_4141_4141, machine.regs.x(2));
+    assert_eq!(0x4141_4141_4141_4141, machine.regs.x(3));
+    assert_eq!(0x4141_4141_4141_4141, machine.mem.read_u64(0x2000).unwrap());
+    assert_eq!(0x4141_4141_4141_4141, machine.mem.read_u64(0x2008).unwrap());
+}
+
+#[test]
 fn register_offset_load_uses_the_unscaled_base_plus_register() {
     let machine = run(&[
         0xD2840004, // movz x4, #0x2000

@@ -276,11 +276,10 @@ impl Machine {
     }
 
     fn load_store(&mut self, insn: u32) -> Result<bool> {
-        let size = (insn >> 30) & 3;
-        let is64 = size == 3;
-        if size < 2 {
-            return bail("only 32-bit and 64-bit load/store forms are implemented");
+        if insn & 0x0400_0000 != 0 {
+            return crate::emu::cpu::aarch64::extra::vector_unsigned(self, insn);
         }
+        let size = (insn >> 30) & 3;
         let load = insn & 0x0040_0000 != 0;
         let offset = (((insn >> 10) & 0xFFF) as u64) << size;
         let rn_index = ((insn >> 5) & 31) as u8;
@@ -288,18 +287,20 @@ impl Machine {
         let address = base.wrapping_add(offset);
         let rt = (insn & 31) as u8;
         if load {
-            let value = if is64 {
-                self.mem.read_u64(address)?
-            } else {
-                self.mem.read_u32(address)? as u64
+            let value = match size {
+                0 => self.mem.read_u8(address)? as u64,
+                1 => self.mem.read_u16(address)? as u64,
+                2 => self.mem.read_u32(address)? as u64,
+                _ => self.mem.read_u64(address)?,
             };
             self.regs.set_x(rt, value);
         } else {
             let value = self.regs.x(rt);
-            if is64 {
-                self.mem.write_u64(address, value)?;
-            } else {
-                self.mem.write_u32(address, value as u32)?;
+            match size {
+                0 => self.mem.write_u8(address, value as u8)?,
+                1 => self.mem.write_u16(address, value as u16)?,
+                2 => self.mem.write_u32(address, value as u32)?,
+                _ => self.mem.write_u64(address, value)?,
             }
         }
         Ok(false)

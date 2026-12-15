@@ -10,6 +10,15 @@ pub(crate) fn execute(machine: &mut Machine, insn: u32, pc: u64) -> Option<Resul
     if insn & 0x1F00_0000 == 0x1000_0000 {
         return Some(address_relative(machine, insn, pc));
     }
+    if insn & 0xBF00_FC00 == 0x0E00_0C00 {
+        return Some(duplicate_lane(machine, insn));
+    }
+    if insn & 0xBF00_FC00 == 0x0E00_3C00 {
+        return Some(move_lane_to_register(machine, insn));
+    }
+    if insn & 0x7E00_0000 == 0x3600_0000 {
+        return Some(test_bit_branch(machine, insn, pc));
+    }
     if insn & 0x7E00_0000 == 0x3400_0000 {
         return Some(compare_branch(machine, insn, pc));
     }
@@ -40,6 +49,87 @@ pub(crate) fn execute(machine: &mut Machine, insn: u32, pc: u64) -> Option<Resul
     None
 }
 
+fn duplicate_lane(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let imm5 = (insn >> 16) & 31;
+    if imm5 == 0 {
+        return bail("DUP has a zero element selector");
+    }
+    let size = imm5.trailing_zeros();
+    let element_bytes = 1u64 << size;
+    let lanes = if insn & 0x4000_0000 != 0 { 16 / element_bytes } else { 8 / element_bytes };
+    let rn = machine.regs.x(((insn >> 5) & 31) as u8);
+    let element_mask = if element_bytes == 8 { u64::MAX } else { (1u64 << (element_bytes * 8)) - 1 };
+    let element = rn & element_mask;
+    let mut vector = [0u64; 2];
+    for lane in 0..lanes {
+        let bit = lane * element_bytes * 8;
+        vector[(bit / 64) as usize] |= element << (bit % 64);
+    }
+    let rd = (insn & 31) as u8;
+    machine.regs.set_v(rd, vector);
+    Ok(false)
+}
+
+fn move_lane_to_register(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let imm5 = (insn >> 16) & 31;
+    if imm5 == 0 {
+        return bail("UMOV has a zero element selector");
+    }
+    let size = imm5.trailing_zeros();
+    let element_bytes = 1u64 << size;
+    let lane = (imm5 >> (size + 1)) as u64;
+    if lane >= 16 / element_bytes {
+        return bail("UMOV lane is outside its vector");
+    }
+    let vector = machine.regs.v(((insn >> 5) & 31) as u8);
+    let bit = lane * element_bytes * 8;
+    let element_mask = if element_bytes == 8 { u64::MAX } else { (1u64 << (element_bytes * 8)) - 1 };
+    let value = (vector[(bit / 64) as usize] >> (bit % 64)) & element_mask;
+    let rd = (insn & 31) as u8;
+    machine.regs.set_x(rd, value);
+    Ok(false)
+}
+
+fn test_bit_branch(machine: &mut Machine, insn: u32, pc: u64) -> Result<bool> {
+    let bit = ((insn >> 31) << 5) | ((insn >> 19) & 31);
+    let nonzero = insn & 0x0100_0000 != 0;
+    let rt = (insn & 31) as u8;
+    let set = (machine.regs.x(rt) >> bit) & 1 != 0;
+    if set == nonzero {
+        machine.regs.pc = branch_target(pc, (insn >> 5) & 0x3FFF, 14);
+    }
+    Ok(false)
+}
+
+pub(crate) fn vector_unsigned(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let size = (insn >> 30) & 3;
+    let scale = if size == 0 { 4 } else { size };
+    let offset = (((insn >> 10) & 0xFFF) as u64) << scale;
+    let rn = ((insn >> 5) & 31) as u8;
+    let base = if rn == 31 { machine.regs.sp } else { machine.regs.x(rn) };
+    vector_transfer(machine, insn, base.wrapping_add(offset))
+}
+
+fn vector_transfer(machine: &mut Machine, insn: u32, address: u64) -> Result<bool> {
+    let size = (insn >> 30) & 3;
+    let width = if size == 0 { 16u64 } else { 1u64 << size };
+    let load = insn & 0x0040_0000 != 0;
+    let rt = (insn & 31) as u8;
+    if load {
+        let mut vector = [0u64; 2];
+        for (index, slot) in vector.iter_mut().enumerate().take((width / 8) as usize) {
+            *slot = machine.mem.read_u64(address + index as u64 * 8)?;
+        }
+        machine.regs.set_v(rt, vector);
+    } else {
+        let vector = machine.regs.v(rt);
+        for index in 0..width / 8 {
+            machine.mem.write_u64(address + index * 8, vector[index as usize])?;
+        }
+    }
+    Ok(false)
+}
+
 fn address_relative(machine: &mut Machine, insn: u32, pc: u64) -> Result<bool> {
     let page = insn & 0x8000_0000 != 0;
     let immediate = ((insn >> 29) & 3) | ((insn >> 3) & 0x001F_FFFC);
@@ -63,6 +153,9 @@ fn compare_branch(machine: &mut Machine, insn: u32, pc: u64) -> Result<bool> {
 }
 
 fn load_store_pair(machine: &mut Machine, insn: u32) -> Result<bool> {
+    if insn & 0x0400_0000 != 0 {
+        return load_store_vector_pair(machine, insn);
+    }
     let size = (insn >> 30) & 3;
     let is64 = match size {
         0 => false,
@@ -166,6 +259,40 @@ fn decode_bitmask(is64: bool, n: bool, immr: u32, imms: u32) -> Result<u64> {
         offset += element_bits;
     }
     Ok(result)
+}
+
+fn load_store_vector_pair(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let load = insn & 0x0040_0000 != 0;
+    let mode = (insn >> 23) & 3;
+    if mode == 0 {
+        return bail("SIMD pair non-temporal forms are not implemented");
+    }
+    let offset = sign_extend(((insn >> 15) & 0x7F) as u64, 7).wrapping_mul(16) as u64;
+    let rn = ((insn >> 5) & 31) as u8;
+    let rt = (insn & 31) as u8;
+    let rt2 = ((insn >> 10) & 31) as u8;
+    let base = if rn == 31 { machine.regs.sp } else { machine.regs.x(rn) };
+    let address = if mode == 1 { base } else { base.wrapping_add(offset) };
+    for (index, register) in [rt, rt2].into_iter().enumerate() {
+        let at = address.wrapping_add(index as u64 * 16);
+        if load {
+            let vector = [machine.mem.read_u64(at)?, machine.mem.read_u64(at + 8)?];
+            machine.regs.set_v(register, vector);
+        } else {
+            let vector = machine.regs.v(register);
+            machine.mem.write_u64(at, vector[0])?;
+            machine.mem.write_u64(at + 8, vector[1])?;
+        }
+    }
+    if mode != 2 {
+        let updated = if mode == 3 { address } else { base.wrapping_add(offset) };
+        if rn == 31 {
+            machine.regs.sp = updated;
+        } else {
+            machine.regs.set_x(rn, updated);
+        }
+    }
+    Ok(false)
 }
 
 fn multiply_add(machine: &mut Machine, insn: u32) -> Result<bool> {
@@ -299,7 +426,11 @@ fn unscaled(machine: &mut Machine, insn: u32) -> Result<bool> {
     let offset = sign_extend(((insn >> 12) & 0x1FF) as u64, 9) as u64;
     let rn = ((insn >> 5) & 31) as u8;
     let base = if rn == 31 { machine.regs.sp } else { machine.regs.x(rn) };
-    transfer(machine, insn, base.wrapping_add(offset))
+    let address = base.wrapping_add(offset);
+    if insn & 0x0400_0000 != 0 {
+        return vector_transfer(machine, insn, address);
+    }
+    transfer(machine, insn, address)
 }
 
 /// Shared by unscaled and register-offset forms. `opc` selects store, unsigned load, signed-to-32, signed-to-64.

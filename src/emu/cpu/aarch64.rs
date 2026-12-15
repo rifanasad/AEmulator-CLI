@@ -14,6 +14,7 @@ pub struct Nzcv {
 #[derive(Debug, Clone, Default)]
 pub struct Registers {
     x: [u64; 31],
+    v: [[u64; 2]; 32],
     pub sp: u64,
     pub pc: u64,
     pub nzcv: Nzcv,
@@ -38,6 +39,16 @@ impl Registers {
     pub fn set_x(&mut self, index: u8, value: u64) {
         if index < 31 {
             self.x[index as usize] = value;
+        }
+    }
+
+    pub fn v(&self, index: u8) -> [u64; 2] {
+        self.v.get(index as usize).copied().unwrap_or([0; 2])
+    }
+
+    pub fn set_v(&mut self, index: u8, value: [u64; 2]) {
+        if index < 32 {
+            self.v[index as usize] = value;
         }
     }
 }
