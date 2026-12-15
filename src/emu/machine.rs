@@ -187,11 +187,13 @@ impl Machine {
     fn logic_register(&mut self, insn: u32) -> Result<bool> {
         let is64 = insn & 0x8000_0000 != 0;
         let opc = (insn >> 29) & 3;
-        if insn & 0x00E0_FC00 != 0 {
-            return bail("only unshifted logic-register forms are implemented");
+        if insn & 0x0020_0000 != 0 {
+            return bail("logic-register encoding has its reserved N bit set");
         }
         let mask = width_mask(is64);
-        let rm = self.regs.x(((insn >> 16) & 31) as u8);
+        let shift = (insn >> 22) & 3;
+        let amount = (insn >> 10) & 0x3F;
+        let rm = shift_register(self.regs.x(((insn >> 16) & 31) as u8), shift, amount, is64)?;
         let rn = self.regs.x(((insn >> 5) & 31) as u8);
         let rd = (insn & 31) as u8;
         let result = match opc {
@@ -214,10 +216,12 @@ impl Machine {
         let is64 = insn & 0x8000_0000 != 0;
         let subtract = insn & 0x4000_0000 != 0;
         let set_flags = insn & 0x2000_0000 != 0;
-        if insn & 0x00E0_FC00 != 0 {
-            return bail("only unshifted add/sub-register forms are implemented");
+        if insn & 0x0020_0000 != 0 {
+            return bail("add/sub-register encoding has its reserved N bit set");
         }
-        let rm = self.regs.x(((insn >> 16) & 31) as u8);
+        let shift = (insn >> 22) & 3;
+        let amount = (insn >> 10) & 0x3F;
+        let rm = shift_register(self.regs.x(((insn >> 16) & 31) as u8), shift, amount, is64)?;
         let rn = self.regs.x(((insn >> 5) & 31) as u8);
         let rd = (insn & 31) as u8;
         self.arithmetic(rn, rm, rd, is64, subtract, set_flags).map(|_| false)
@@ -330,6 +334,33 @@ fn initialize_linux_stack(mem: &mut Memory) -> Result<u64> {
         mem.write_u64(sp + offset, value)?;
     }
     Ok(sp)
+}
+
+fn shift_register(value: u64, shift: u32, amount: u32, is64: bool) -> Result<u64> {
+    let mask = width_mask(is64);
+    let width = if is64 { 64 } else { 32 };
+    if amount >= width {
+        return bail("register shift amount exceeds its operand width");
+    }
+    let value = value & mask;
+    Ok(match shift {
+        0 => (value << amount) & mask, // LSL
+        1 => value >> amount,          // LSR
+        2 => {
+            if is64 {
+                ((value as i64) >> amount) as u64
+            } else {
+                ((value as u32 as i32) >> amount) as u32 as u64
+            }
+        }
+        _ => {
+            if is64 {
+                value.rotate_right(amount)
+            } else {
+                (value as u32).rotate_right(amount) as u64
+            }
+        }
+    })
 }
 
 fn width_mask(is64: bool) -> u64 {
@@ -448,6 +479,20 @@ mod tests {
         let mut machine = machine_with_code(&[0xD2800020, 0xF100001F, 0x54000040, 0xD2800021, 0xD4000001]);
         run_until_svc(&mut machine);
         assert_eq!(1, machine.regs.x(1));
+    }
+
+    #[test]
+    fn shifted_register_forms_apply_their_shift_before_the_operation() {
+        let mut machine = machine_with_code(&[
+            0xD2800020, // movz x0, #1
+            0x8B0023E1, // add x1, xzr, x0, lsl #3 => 8
+            0xD2801000, // movz x0, #0x80
+            0xAA400FE2, // mov x2, x0, lsr #3 => 0x10 (ORR with a shifted source)
+            0xD4000001, // svc
+        ]);
+        run_until_svc(&mut machine);
+        assert_eq!(8, machine.regs.x(1));
+        assert_eq!(0x10, machine.regs.x(2));
     }
 
     #[test]
