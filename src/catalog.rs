@@ -49,7 +49,7 @@ impl Catalog {
     /// All space/tab-separated terms must match, case-insensitively. An empty query intentionally returns no entries.
     pub fn search(&self, query: &str) -> Vec<&Rom> {
         let terms: Vec<String> = query
-            .split(|character| character == ' ' || character == '\t')
+            .split([' ', '\t'])
             .filter(|term| !term.is_empty())
             .map(str::to_lowercase)
             .collect();
