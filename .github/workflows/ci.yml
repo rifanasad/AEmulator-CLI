@@ -111,7 +111,7 @@ jobs:
           set -o pipefail
           exec > >(tee guest-e5-dynamic.setup.log) 2>&1
           set -x
-          clang --target=aarch64-linux-musl -fuse-ld=lld -O1 \
+          clang --target=aarch64-linux-musl -fuse-ld=lld -O1 -static-libgcc \
             -isystem /usr/include/aarch64-linux-musl \
             -B/usr/lib/aarch64-linux-musl -B/usr/lib/gcc-cross/aarch64-linux-gnu/15 \
             -L/usr/lib/aarch64-linux-musl -L/usr/lib/gcc-cross/aarch64-linux-gnu/15 \
