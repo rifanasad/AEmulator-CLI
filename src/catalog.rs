@@ -152,16 +152,16 @@ impl Catalog {
 impl Rom {
     fn haystack(&self) -> String {
         [
-            &self.name,
-            &self.rom_version,
-            &self.emulator_version,
-            &self.submitted_by,
-            &self.notes,
-            &self.device,
-            &self.android,
-            &self.skin,
-            &self.variant,
-            &self.version_category,
+            self.name.as_str(),
+            self.rom_version.as_str(),
+            self.emulator_version.as_str(),
+            self.submitted_by.as_str(),
+            self.notes.as_str(),
+            self.device.as_str(),
+            self.android.as_str(),
+            self.skin.as_str(),
+            self.variant.as_str(),
+            self.version_category.as_str(),
         ]
         .join("\n")
         .to_lowercase()
