@@ -96,7 +96,7 @@ impl Machine {
         self.mem.fetch(pc, &mut word)?;
         let insn = u32::from_le_bytes(word);
         self.regs.pc = pc.wrapping_add(4);
-        self.execute(insn, pc)
+        self.execute(insn, pc).map_err(|error| Error::new(format!("{error} (instruction {insn:#010x} at {pc:#x})")))
     }
 
     pub(crate) fn compare(&mut self, a: u64, b: u64, is64: bool) -> Result<()> {
