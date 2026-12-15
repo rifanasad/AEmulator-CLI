@@ -128,7 +128,7 @@ impl Machine {
         if insn & 0x3B000000 == 0x18000000 {
             return self.load_literal(insn, pc);
         }
-        if insn & 0x7F800000 == 0x52800000 {
+        if insn & 0x1F800000 == 0x12800000 {
             return self.move_wide(insn);
         }
         if insn & 0x1F000000 == 0x0A000000 {
