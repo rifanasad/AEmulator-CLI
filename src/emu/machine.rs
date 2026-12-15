@@ -71,8 +71,9 @@ impl Machine {
             highest = highest.max(segment_end);
         }
         mem.map(STACK_BASE, STACK_SIZE, READ | WRITE)?;
+        let initial_sp = initialize_linux_stack(&mut mem)?;
         let initial_brk = (highest + 4095) & !4095;
-        Ok((Self::new(mem, elf.header.entry, STACK_BASE + STACK_SIZE), initial_brk))
+        Ok((Self::new(mem, elf.header.entry, initial_sp), initial_brk))
     }
 
     /// Executes at most `max_steps` instructions. An SVC stops the loop *after* the PC has moved past it, so the
@@ -294,6 +295,43 @@ impl Machine {
     }
 }
 
+/// Builds the System V process-entry stack: one argument, an empty environment, and the small auxv set a libc
+/// needs for page size, identity, a deterministic random source and the executable name.
+fn initialize_linux_stack(mem: &mut Memory) -> Result<u64> {
+    let top = STACK_BASE + STACK_SIZE;
+    let sp = top - 256;
+    let name = top - 64;
+    let random = top - 32;
+    mem.initialize(name, b"aemu\0")?;
+    mem.initialize(random, b"aemu-deterministic")?;
+    let entries = [
+        (0, 1),       // argc
+        (8, name),    // argv[0]
+        (16, 0),      // argv terminator
+        (24, 0),      // envp terminator
+        (32, 6),      // AT_PAGESZ
+        (40, 4096),
+        (48, 11),     // AT_UID
+        (56, 0),
+        (64, 12),     // AT_EUID
+        (72, 0),
+        (80, 13),     // AT_GID
+        (88, 0),
+        (96, 14),     // AT_EGID
+        (104, 0),
+        (112, 25),    // AT_RANDOM
+        (120, random),
+        (128, 31),    // AT_EXECFN
+        (136, name),
+        (144, 0),     // AT_NULL
+        (152, 0),
+    ];
+    for (offset, value) in entries {
+        mem.write_u64(sp + offset, value)?;
+    }
+    Ok(sp)
+}
+
 fn width_mask(is64: bool) -> u64 {
     if is64 {
         u64::MAX
@@ -410,6 +448,20 @@ mod tests {
         let mut machine = machine_with_code(&[0xD2800020, 0xF100001F, 0x54000040, 0xD2800021, 0xD4000001]);
         run_until_svc(&mut machine);
         assert_eq!(1, machine.regs.x(1));
+    }
+
+    #[test]
+    fn linux_initial_stack_contains_argv_and_auxv() {
+        let mut memory = Memory::new();
+        memory.map(STACK_BASE, STACK_SIZE, READ | WRITE).unwrap();
+        let sp = initialize_linux_stack(&mut memory).unwrap();
+        assert_eq!(1, memory.read_u64(sp).unwrap());
+        let name = memory.read_u64(sp + 8).unwrap();
+        assert_eq!("aemu", memory.read_c_string(name, 16).unwrap());
+        assert_eq!(6, memory.read_u64(sp + 32).unwrap());
+        assert_eq!(4096, memory.read_u64(sp + 40).unwrap());
+        assert_eq!(0, memory.read_u64(sp + 144).unwrap());
+        assert_eq!(0, memory.read_u64(sp + 152).unwrap());
     }
 
     #[test]
