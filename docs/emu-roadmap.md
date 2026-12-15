@@ -80,10 +80,14 @@ akan menjadi kernel yang benar.
 - **E5 — linker dinamis & VFP/NEON.** Interpret relocasi lewat dynamic linker guest (bukan men-linksendiri):
   jalankan `/lib/ld-musl-aarch64.so.1 --library-path ... ./prog`. NEON sesuai kebutuhan binary nyata (memcpy
   vectorized lebih dulu). Bukti: `hello` dinamis berjalan; test NEON per instruksi.
-- **E6 — devices & image Android.** Bus device: console/UART virtual, fb0 virtual (RGBX/RGB565 -> Framebuffer
-  yang sudah ada), input device, property store, ashmem. Loader firmware/rootfs dari image JSON yang sudah
-  dipakai CLI. Bukti: init userspace kecil (bukan Android) memakai devices lewat syscall; framebuffer menampilkan
-  pola yang ditulis guest; `aemu console` pause/resume/stop bekerja pada mesin.
+- **E6 — devices, firmware import & ROM catalog.** Bus device: console/UART virtual, fb0 virtual
+  (RGBX/RGB565 -> Framebuffer yang sudah ada), input device, property store, ashmem. Loader firmware/rootfs dari
+  image JSON yang sudah dipakai CLI, ditambah impor ZIP, TAR, MD5 dan IMG mentah untuk ROM stock/custom. Katalog ROM
+  online harus bisa dicari dan didownload ke cache, divalidasi checksum, lalu langsung diimpor; format mengikuti
+  kontrak AEmulator-Plus/CLI lama dan test jaringan memakai host palsu offline. Bukti perangkat: init userspace kecil
+  (bukan Android) memakai devices lewat syscall; framebuffer menampilkan pola yang ditulis guest; `aemu console`
+  pause/resume/stop bekerja. Bukti import: fixture ZIP/TAR/MD5 dan IMG menghasilkan image yang sama tanpa path
+  traversal atau ukuran tak terbatas; pencarian/download fixture menghasilkan arsip terverifikasi yang dapat diimpor.
 - **E7 — Android userland (horizon panjang).** Syscall/ABI yang dibutuhkan bionic (bukan musl): `prctl`,
   `sigaltstack`, `mmap` flags Android, `binder` via broker userspace kita sendiri, `ashmem`, `eventfd`,
   `epoll`, `inotify`, `memfd_create`. Broker binder diuji dulu terpisah: dua proses guest register/lookup/

@@ -66,3 +66,16 @@ AEmulator-Plus boleh diambil dan di-porting dengan atribusi GPL. Yang boleh diam
 pengganti init, broker binder userspace, protokol framebuffer/input, dan semantik device/syscall. Tidak ada binary
 engine jadi yang dibundel atau dimuat. Branch `feat/plus-engine` tidak dipakai; pekerjaan berlanjut pada
 `feat/rust-android-port`.
+
+## DECISION REVISION (user, 2026-12-16, firmware and catalog requirements)
+
+Import firmware harus setara dengan workflow pengguna AEmulator: arsip **ZIP**, **TAR**, metadata/checksum **MD5**,
+dan **IMG mentah** untuk ROM stock maupun custom. Pencarian dan pendownloadan katalog ROM online juga termasuk scope,
+sampai hasil download tervalidasi dan dapat langsung diimpor. Implementasi mengikuti format dan kontrak nyata yang
+ditemukan di AEmulator-Plus/CLI lama; tidak membuat format katalog baru bila yang lama tersedia.
+
+Batas rekayasa: parser arsip harus menolak path traversal, absolute paths, link keluar-root, special files, dan ukuran
+yang melewati batas eksplisit. IMG jangan diasumsikan sebagai satu filesystem sebelum dipetakan. Download wajib memakai
+cache dan checksum sebelum import. Test parser, pencarian, dan download memakai fixture serta HTTP host palsu/offline;
+CI tidak boleh tergantung pada server ROM publik yang berubah atau tidak tersedia. Fitur jaringan berada di shell/host
+edge, bukan di CPU core, dan tidak menambah dependensi berat tanpa justifikasi di commit.
