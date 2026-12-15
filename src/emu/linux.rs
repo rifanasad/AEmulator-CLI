@@ -13,6 +13,8 @@ pub const NR_OPENAT: u64 = 56;
 pub const NR_CLOSE: u64 = 57;
 pub const NR_READ: u64 = 63;
 pub const NR_WRITE: u64 = 64;
+pub const NR_READV: u64 = 65;
+pub const NR_WRITEV: u64 = 66;
 pub const NR_FSTAT: u64 = 80;
 pub const NR_EXIT: u64 = 93;
 pub const NR_EXIT_GROUP: u64 = 94;
@@ -117,6 +119,14 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
                 machine.regs.set_x(0, result as u64);
             }
         }
+        NR_WRITEV => {
+            let result = writev(machine, host, arg(0), arg(1), arg(2));
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_READV => {
+            let result = readv(machine, host, arg(0), arg(1), arg(2));
+            machine.regs.set_x(0, result as u64);
+        }
         NR_OPENAT => {
             let result = match machine.mem.read_c_string(arg(1), 4096) {
                 Ok(path) => host.openat(arg(0) as i64, &path, arg(2)),
@@ -154,6 +164,64 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
         _ => machine.regs.set_x(0, (-ENOSYS) as u64),
     }
     Ok(None)
+}
+
+fn writev<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, iov: u64, count: u64) -> i64 {
+    if count > 1024 {
+        return -EINVAL;
+    }
+    let mut total = 0i64;
+    for index in 0..count {
+        let entry = iov + index * 16;
+        let (Ok(address), Ok(length)) = (machine.mem.read_u64(entry), machine.mem.read_u64(entry + 8)) else {
+            return if total > 0 { total } else { -EFAULT };
+        };
+        if length > MAX_IO || total + length as i64 > MAX_IO as i64 {
+            return -EINVAL;
+        }
+        let mut buffer = vec![0u8; length as usize];
+        if machine.mem.read(address, &mut buffer).is_err() {
+            return if total > 0 { total } else { -EFAULT };
+        }
+        let result = host.write(fd, &buffer);
+        if result < 0 {
+            return if total > 0 { total } else { result };
+        }
+        total += result;
+        if result as u64 != length {
+            break;
+        }
+    }
+    total
+}
+
+fn readv<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, iov: u64, count: u64) -> i64 {
+    if count > 1024 {
+        return -EINVAL;
+    }
+    let mut total = 0i64;
+    for index in 0..count {
+        let entry = iov + index * 16;
+        let (Ok(address), Ok(length)) = (machine.mem.read_u64(entry), machine.mem.read_u64(entry + 8)) else {
+            return if total > 0 { total } else { -EFAULT };
+        };
+        if length > MAX_IO || total + length as i64 > MAX_IO as i64 {
+            return -EINVAL;
+        }
+        let mut buffer = vec![0u8; length as usize];
+        let result = host.read(fd, &mut buffer);
+        if result < 0 {
+            return if total > 0 { total } else { result };
+        }
+        if machine.mem.write(address, &buffer[..result as usize]).is_err() {
+            return if total > 0 { total } else { -EFAULT };
+        }
+        total += result;
+        if result as u64 != length {
+            break;
+        }
+    }
+    total
 }
 
 fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u64) -> u64 {
@@ -441,6 +509,28 @@ mod tests {
         machine.regs.set_x(1, 8192);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert!(machine.mem.read_u64(base).is_err());
+    }
+
+    #[test]
+    fn writev_uses_each_iovec_in_order() {
+        let mut memory = crate::emu::memory::Memory::new();
+        memory.map(0x2000, 8192, READ | WRITE).unwrap();
+        memory.initialize(0x2000, b"hello ").unwrap();
+        memory.initialize(0x2010, b"vectors".unwrap());
+        memory.write_u64(0x3000, 0x2000).unwrap();
+        memory.write_u64(0x3008, 6).unwrap();
+        memory.write_u64(0x3010, 0x2010).unwrap();
+        memory.write_u64(0x3018, 7).unwrap();
+        let mut machine = Machine::new(memory, 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0);
+        machine.regs.set_x(8, NR_WRITEV);
+        machine.regs.set_x(0, 1);
+        machine.regs.set_x(1, 0x3000);
+        machine.regs.set_x(2, 2);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(13, machine.regs.x(0));
+        assert_eq!(b"hello vectors", host.stdout().as_slice());
     }
 
     #[test]
