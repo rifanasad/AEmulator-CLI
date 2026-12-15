@@ -17,7 +17,9 @@ fn run(code: &[u32]) -> Machine {
 }
 
 fn words(machine: &Machine, count: usize) -> Vec<u64> {
-    (0..count).map(|index| machine.mem.read_u64(0x2000 + index as u64 * 8).unwrap()).collect()
+    (0..count)
+        .map(|index| machine.mem.read_u64(0x2000 + index as u64 * 8).unwrap())
+        .collect()
 }
 
 #[test]

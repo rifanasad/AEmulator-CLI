@@ -74,9 +74,17 @@ fn duplicate_lane(machine: &mut Machine, insn: u32) -> Result<bool> {
     }
     let size = imm5.trailing_zeros();
     let element_bytes = 1u64 << size;
-    let lanes = if insn & 0x4000_0000 != 0 { 16 / element_bytes } else { 8 / element_bytes };
+    let lanes = if insn & 0x4000_0000 != 0 {
+        16 / element_bytes
+    } else {
+        8 / element_bytes
+    };
     let rn = machine.regs.x(((insn >> 5) & 31) as u8);
-    let element_mask = if element_bytes == 8 { u64::MAX } else { (1u64 << (element_bytes * 8)) - 1 };
+    let element_mask = if element_bytes == 8 {
+        u64::MAX
+    } else {
+        (1u64 << (element_bytes * 8)) - 1
+    };
     let element = rn & element_mask;
     let mut vector = [0u64; 2];
     for lane in 0..lanes {
@@ -101,7 +109,11 @@ fn move_lane_to_register(machine: &mut Machine, insn: u32) -> Result<bool> {
     }
     let vector = machine.regs.v(((insn >> 5) & 31) as u8);
     let bit = lane * element_bytes * 8;
-    let element_mask = if element_bytes == 8 { u64::MAX } else { (1u64 << (element_bytes * 8)) - 1 };
+    let element_mask = if element_bytes == 8 {
+        u64::MAX
+    } else {
+        (1u64 << (element_bytes * 8)) - 1
+    };
     let value = (vector[(bit / 64) as usize] >> (bit % 64)) & element_mask;
     let rd = (insn & 31) as u8;
     machine.regs.set_x(rd, value);
@@ -163,7 +175,11 @@ fn compare_branch(machine: &mut Machine, insn: u32, pc: u64) -> Result<bool> {
     let is64 = insn & 0x8000_0000 != 0;
     let nonzero = insn & 0x0100_0000 != 0;
     let rt = (insn & 31) as u8;
-    let value = if is64 { machine.regs.x(rt) } else { machine.regs.x(rt) & u32::MAX as u64 };
+    let value = if is64 {
+        machine.regs.x(rt)
+    } else {
+        machine.regs.x(rt) & u32::MAX as u64
+    };
     if (value != 0) == nonzero {
         machine.regs.pc = branch_target(pc, (insn >> 5) & 0x7FFFF, 19);
     }
@@ -196,7 +212,11 @@ fn load_store_pair(machine: &mut Machine, insn: u32) -> Result<bool> {
     for (index, register) in [rt, rt2].into_iter().enumerate() {
         let at = address.wrapping_add(index as u64 * width);
         if load {
-            let value = if is64 { machine.mem.read_u64(at)? } else { machine.mem.read_u32(at)? as u64 };
+            let value = if is64 {
+                machine.mem.read_u64(at)?
+            } else {
+                machine.mem.read_u32(at)? as u64
+            };
             machine.regs.set_x(register, value);
         } else {
             let value = machine.regs.x(register);
@@ -396,13 +416,21 @@ fn select(machine: &mut Machine, insn: u32) -> Result<bool> {
     let rd = (insn & 31) as u8;
     let condition = (insn >> 12) & 15;
     let otherwise = if invert {
-        if increment { rm.wrapping_neg() } else { !rm }
+        if increment {
+            rm.wrapping_neg()
+        } else {
+            !rm
+        }
     } else if increment {
         rm.wrapping_add(1)
     } else {
         rm
     };
-    let result = if condition_met(&machine.regs, condition as u8) { rn } else { otherwise };
+    let result = if condition_met(&machine.regs, condition as u8) {
+        rn
+    } else {
+        otherwise
+    };
     machine.regs.set_x(rd, result & mask);
     Ok(false)
 }
@@ -434,7 +462,7 @@ fn bitfield(machine: &mut Machine, insn: u32) -> Result<bool> {
     let result = match opc {
         0 => sign_extend_to_width(value, sign_position) & mask, // SBFM, including SBFIZ/SBFX/ASR immediate
         1 => return bail("BFM is not implemented yet"),
-        2 => value & mask,                                     // UBFM, including UBFIZ/UBFX/LSL/LSR immediate
+        2 => value & mask, // UBFM, including UBFIZ/UBFX/LSL/LSR immediate
         _ => return bail("reserved bitfield opcode"),
     };
     machine.regs.set_x(rd, result);
@@ -446,10 +474,10 @@ fn register_offset(machine: &mut Machine, insn: u32) -> Result<bool> {
     let option = (insn >> 13) & 7;
     let rm = machine.regs.x(((insn >> 16) & 31) as u8);
     let mut offset = match option {
-        2 => rm & u32::MAX as u64,                    // UXTW
-        3 => rm,                                      // LSL / UXTX
-        6 => (rm as u32 as i32) as i64 as u64,        // SXTW
-        7 => rm,                                      // SXTX
+        2 => rm & u32::MAX as u64,             // UXTW
+        3 => rm,                               // LSL / UXTX
+        6 => (rm as u32 as i32) as i64 as u64, // SXTW
+        7 => rm,                               // SXTX
         _ => return bail("unsupported register-offset extension"),
     };
     if insn & 0x1000 != 0 {

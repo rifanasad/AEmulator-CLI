@@ -361,25 +361,25 @@ fn initialize_linux_stack(mem: &mut Memory) -> Result<u64> {
     mem.initialize(name, b"aemu\0")?;
     mem.initialize(random, b"aemu-deterministic")?;
     let entries = [
-        (0, 1),       // argc
-        (8, name),    // argv[0]
-        (16, 0),      // argv terminator
-        (24, 0),      // envp terminator
-        (32, 6),      // AT_PAGESZ
+        (0, 1),    // argc
+        (8, name), // argv[0]
+        (16, 0),   // argv terminator
+        (24, 0),   // envp terminator
+        (32, 6),   // AT_PAGESZ
         (40, 4096),
-        (48, 11),     // AT_UID
+        (48, 11), // AT_UID
         (56, 0),
-        (64, 12),     // AT_EUID
+        (64, 12), // AT_EUID
         (72, 0),
-        (80, 13),     // AT_GID
+        (80, 13), // AT_GID
         (88, 0),
-        (96, 14),     // AT_EGID
+        (96, 14), // AT_EGID
         (104, 0),
-        (112, 25),    // AT_RANDOM
+        (112, 25), // AT_RANDOM
         (120, random),
-        (128, 31),    // AT_EXECFN
+        (128, 31), // AT_EXECFN
         (136, name),
-        (144, 0),     // AT_NULL
+        (144, 0), // AT_NULL
         (152, 0),
     ];
     for (offset, value) in entries {
