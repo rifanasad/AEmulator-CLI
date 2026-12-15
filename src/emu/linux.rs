@@ -516,7 +516,7 @@ mod tests {
         let mut memory = crate::emu::memory::Memory::new();
         memory.map(0x2000, 8192, READ | WRITE).unwrap();
         memory.initialize(0x2000, b"hello ").unwrap();
-        memory.initialize(0x2010, b"vectors".unwrap());
+        memory.initialize(0x2010, b"vectors").unwrap();
         memory.write_u64(0x3000, 0x2000).unwrap();
         memory.write_u64(0x3008, 6).unwrap();
         memory.write_u64(0x3010, 0x2010).unwrap();
