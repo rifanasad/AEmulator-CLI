@@ -98,14 +98,7 @@ fn button_mask(left: bool, middle: bool, right: bool) -> u8 {
 
 /// Converts clamped window coordinates to absolute framebuffer coordinates. This stays correct after a resize and
 /// never produces a coordinate just beyond the final pixel.
-fn scale_mouse(
-    x: f32,
-    y: f32,
-    window_width: usize,
-    window_height: usize,
-    frame_width: u32,
-    frame_height: u32,
-) -> Option<(i32, i32)> {
+fn scale_mouse(x: f32, y: f32, window_width: usize, window_height: usize, frame_width: u32, frame_height: u32) -> Option<(i32, i32)> {
     if !x.is_finite() || !y.is_finite() || window_width == 0 || window_height == 0 || frame_width == 0 || frame_height == 0 {
         return None;
     }
