@@ -81,7 +81,9 @@ jobs:
           sudo dpkg --add-architecture arm64
           sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-dev:arm64
           clang --target=aarch64-linux-musl -fuse-ld=lld -static -O1 \
-            -isystem /usr/include/aarch64-linux-musl -B/usr/lib/aarch64-linux-musl -L/usr/lib/aarch64-linux-musl \
+            -isystem /usr/include/aarch64-linux-musl \
+            -B/usr/lib/aarch64-linux-musl -B/usr/lib/gcc-cross/aarch64-linux-gnu/15 \
+            -L/usr/lib/aarch64-linux-musl -L/usr/lib/gcc-cross/aarch64-linux-gnu/15 \
             -o guest-e3-musl tests/guest/e3_musl_hello.c
           set +e
           target/release/aemu exec guest-e3-musl > guest-e3-musl.out 2> guest-e3-musl.run.log
