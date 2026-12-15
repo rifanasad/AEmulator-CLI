@@ -1,8 +1,10 @@
 # Roadmap emulator dari nol (tanpa QEMU)
 
-Keputusan user: mesin 100% dari nol, termasuk CPU. Dokumen ini adalah tangga milestone; setiap anak tangga punya
-bukti penerimaan yang bisa dicek. Semua build/test di GitHub Actions. Jangan melompat anak tangga: decoder yang
-belum teruji tidak akan menjadi kernel yang benar.
+Keputusan user: mesin 100% dari nol, termasuk CPU. Klarifikasi 2026-12-15: komponen dan pengetahuan dari
+AEmulator-Plus boleh di-porting dengan atribusi GPL, tetapi tidak ada binary engine jadi yang dibundel atau dimuat
+(lihat `docs/engine-direction.md`). Dokumen ini adalah tangga milestone; setiap anak tangga punya bukti penerimaan
+yang bisa dicek. Semua build/test di GitHub Actions. Jangan melompat anak tangga: decoder yang belum teruji tidak
+akan menjadi kernel yang benar.
 
 ## Prinsip
 
@@ -25,6 +27,15 @@ belum teruji tidak akan menjadi kernel yang benar.
   Fibonacci, BL/RET dan LDR literal; E2 oleh `hello\n`/exit 42 serta baca-tulis file melalui guest syscall.
   Selama verifikasi ditemukan dan diperbaiki mask decode move-wide serta satu encoding fixture MOVZ yang keliru;
   koreksi fixture disertai derivasi bit, sesuai aturan audit dua arah.
+- **E3 — TERVERIFIKASI** pada run GitHub Actions **49553327189** (commit `e1ab004`; bukti awal di run
+  `49552634047` commit `c673f70`): formatting ketat, clippy tanpa warning, seluruh unit/instruction/guest test
+  (25 + 9 + 7), release build, guest clang freestanding (`hello from clang`) dan guest musl statis
+  (`hello from musl`, exit 0 dalam 952 instruksi) hijau. Cakupan E3: keluarga instruksi compiler di
+  `src/emu/cpu/aarch64/extra.rs` (ADR/ADRP, CBZ/CBNZ/TBZ/TBNZ, CCMP, bitfield, multiply/divide, logical immediate,
+  shifted/extended register, load/store pair, unscaled/register-offset, pre/post-index, subset NEON, TPIDR_EL0,
+  PAC/BTI NOP), syscall `readv`/`writev`, serta decode field `opc` load/store untuk LDRSB/LDRSH/LDRSW dan PRFM.
+  Selama verifikasi diperbaiki: aritmetika SP yang menimpa register umum, urutan signedness `opc` load/store, dan
+  encoding fixture MOVZ yang keliru (audit dua arah).
 
 ## Tangga milestone
 
@@ -62,9 +73,10 @@ belum teruji tidak akan menjadi kernel yang benar.
 
 ## Pembagian kerja saat ini
 
-- freehand (sesi interaktif user): inti `src/emu/**` (CPU, memory, bus, ELF, linux, snapshot).
-- OpenCode: roadmap/dokumentasi, CI untuk struktur baru begitu tree bisa dikompilasi, harness test guest, dan
-  verifikasi klaim via GitHub API. Tidak mengedit `src/emu/**` selama freehand aktif di sana.
+- OpenCode bekerja otonom di branch `feat/rust-android-port`: core Rust `src/emu/**`, test, CI, dan dokumentasi.
+- Freehand tidak dipakai lagi sesuai instruksi user.
+- Arah tetap: CPU/memory/bus/ELF/syscall/device ditulis dari nol dalam Rust; ide, protokol, dan semantik yang
+  terbukti dari AEmulator-Plus boleh di-porting dengan atribusi GPL, tanpa binary engine jadi.
 
 ## Yang tidak boleh
 

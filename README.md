@@ -10,11 +10,14 @@ The released `main` branch remains the separate machine-control CLI. This branch
 
 - Sparse, page-granular guest memory with read/write/execute permissions and checked faults.
 - Checked ELF64 little-endian AArch64 parsing and static PT_LOAD loading.
-- A bounded AArch64 integer interpreter: move-wide, logic, arithmetic, flags, branches, link/return, literal and
-  unsigned-offset loads/stores, NOP and SVC. Unsupported encodings fail with their address and instruction word.
-- A small Linux syscall layer: `write`, `read`, `openat`, `close`, `fstat`, `brk`, anonymous `mmap`, `munmap`,
-  `getpid`, `exit`/`exit_group`; unknown syscalls return `-ENOSYS`.
-- Hand-assembled guest tests for Fibonacci, subroutines, literal loads, exact stdout/exit status and file I/O.
+- A bounded AArch64 integer interpreter with compiler coverage: move-wide, logic, arithmetic, flags, branches,
+  link/return, literal/unsigned-offset/unscaled/register-offset loads and stores, load/store pairs with pre/post-index,
+  conditional compare/select, bitfield, multiply/divide, logical immediates, shifted/extended register forms, a small
+  NEON subset, TPIDR_EL0, and PAC/BTI hints treated as NOP. Unsupported encodings fail with their address and word.
+- A small Linux syscall layer: `write`, `read`, `readv`, `writev`, `openat`, `close`, `fstat`, `brk`, anonymous
+  `mmap`, `munmap`, `getpid`, `exit`/`exit_group`; unknown syscalls return `-ENOSYS`.
+- Hand-assembled guest tests for Fibonacci, subroutines, literal loads, exact stdout/exit status and file I/O, plus
+  CI-built clang freestanding and static AArch64 musl `puts` guests (`hello from clang`, `hello from musl`).
 
 See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
 [docs/engine-direction.md](docs/engine-direction.md) for the architectural decision.
@@ -47,9 +50,13 @@ src/
     machine.rs            ELF loader and bounded AArch64 interpreter
     linux.rs              syscall ABI plus real and in-memory hosts
     cpu/aarch64.rs        architectural register state
+    cpu/aarch64/extra.rs  compiler instruction families used from E3
 tests/
   guest_programs.rs       end-to-end E1/E2 checks
   guest/programs.rs       hand-assembled programs and expected results
+  e3_instructions.rs      hand-derived instruction proofs
+  guest/e3_hello.c        freestanding clang guest
+  guest/e3_musl_hello.c   static AArch64 musl guest
 docs/                     architecture decision and milestone evidence
 .github/workflows/ci.yml  formatting, clippy, tests, release build
 ```
@@ -60,7 +67,11 @@ compatibility claim without the E7 evidence.
 
 ## CI evidence
 
-**E0–E2 are green in run [49479868717](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49479868717)** at
-commit `5e23abe`. The workflow runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all unit and
-guest tests, and a release build. Test logs are uploaded and the Linux binary is available as a build artifact. A
-green run is required before marking a roadmap milestone complete.
+**E0–E3 are green in run [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189)** at
+commit `e1ab004`: strict `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all unit, instruction and
+guest tests (25 + 9 + 7), a release build, the clang freestanding guest (`hello from clang`) and the CI-built static
+AArch64 musl guest (`hello from musl`, exit 0 after 952 instructions). The first E3 proof landed in run
+[49552634047](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49552634047) at commit `c673f70`; E0–E2 were first
+verified in run [49479868717](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49479868717) at commit `5e23abe`.
+Test logs are uploaded and the Linux binary is available as a build artifact. A green run is required before marking a
+roadmap milestone complete.
