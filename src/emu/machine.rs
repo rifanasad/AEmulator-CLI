@@ -98,6 +98,9 @@ impl Machine {
         if matches!(pc, 0x210CE0 | 0x210E20 | 0x210EA0 | 0x210D54 | 0x210D6C) {
             eprintln!("trace pc={pc:#x} sp={:#x} x19={:#x} x20={:#x}", self.regs.sp, self.regs.x(19), self.regs.x(20));
         }
+        if matches!(pc, 0x210D70 | 0x211340) {
+            eprintln!("trace pc={pc:#x} x0={:#x} x1={:#x} x19={:#x}", self.regs.x(0), self.regs.x(1), self.regs.x(19));
+        }
         self.regs.pc = pc.wrapping_add(4);
         self.execute(insn, pc).map_err(|error| {
             Error::new(format!(
