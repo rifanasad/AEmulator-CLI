@@ -99,6 +99,19 @@ fn unsigned_extract_and_signed_insert_match_manual_bit_math() {
 }
 
 #[test]
+fn post_index_load_updates_the_base_register() {
+    let machine = run(&[
+        0xD2840004, // movz x4, #0x2000
+        0xD2800DE0, // movz x0, #111
+        0xF9000080, // str x0, [x4]
+        0xF8400481, // ldr x1, [x4], #8 => x1 = 111 and x4 = 0x2008
+        0xD4000001, // svc
+    ]);
+    assert_eq!(111, machine.regs.x(1));
+    assert_eq!(0x2008, machine.regs.x(4));
+}
+
+#[test]
 fn neon_duplicate_and_qword_memory_round_trip() {
     let machine = run(&[
         0xD2800821, // movz x1, #0x41

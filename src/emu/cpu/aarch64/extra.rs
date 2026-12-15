@@ -455,11 +455,25 @@ fn unscaled(machine: &mut Machine, insn: u32) -> Result<bool> {
     let offset = sign_extend(((insn >> 12) & 0x1FF) as u64, 9) as u64;
     let rn = ((insn >> 5) & 31) as u8;
     let base = if rn == 31 { machine.regs.sp } else { machine.regs.x(rn) };
-    let address = base.wrapping_add(offset);
-    if insn & 0x0400_0000 != 0 {
-        return vector_transfer(machine, insn, address);
+    let mode = (insn >> 23) & 3;
+    if mode == 2 {
+        return bail("unsigned-offset load/store reached the unscaled decoder");
     }
-    transfer(machine, insn, address)
+    let address = if mode == 1 { base } else { base.wrapping_add(offset) };
+    if insn & 0x0400_0000 != 0 {
+        vector_transfer(machine, insn, address)?;
+    } else {
+        transfer(machine, insn, address)?;
+    }
+    if mode != 0 {
+        let updated = if mode == 3 { address } else { base.wrapping_add(offset) };
+        if rn == 31 {
+            machine.regs.sp = updated;
+        } else {
+            machine.regs.set_x(rn, updated);
+        }
+    }
+    Ok(false)
 }
 
 /// Shared by unscaled and register-offset forms. `opc` selects store, unsigned load, signed-to-32, signed-to-64.
