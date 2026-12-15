@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn sign_extension_is_width_aware() {
         assert_eq!(-1, sign_extend(0x7F, 7));
-        assert_eq!(127, sign_extend(0x3F, 7));
+        assert_eq!(63, sign_extend(0x3F, 7));
         assert_eq!(u64::MAX, sign_extend_to_width(1, 0));
         assert_eq!(0x7F, sign_extend_to_width(0x7F, 6));
     }
