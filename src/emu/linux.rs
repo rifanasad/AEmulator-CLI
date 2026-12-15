@@ -16,6 +16,7 @@ pub const NR_READ: u64 = 63;
 pub const NR_WRITE: u64 = 64;
 pub const NR_READV: u64 = 65;
 pub const NR_WRITEV: u64 = 66;
+pub const NR_PREAD64: u64 = 67;
 pub const NR_FSTAT: u64 = 80;
 pub const NR_EXIT: u64 = 93;
 pub const NR_EXIT_GROUP: u64 = 94;
@@ -42,6 +43,7 @@ pub const NR_GETRANDOM: u64 = 278;
 pub const NR_RSEQ: u64 = 293;
 
 const ENOENT: i64 = 2;
+const EIO: i64 = 5;
 const EBADF: i64 = 9;
 const EAGAIN: i64 = 11;
 const ENOMEM: i64 = 12;
@@ -83,6 +85,8 @@ pub enum FdKind {
 pub trait Host {
     fn write(&mut self, fd: u64, bytes: &[u8]) -> i64;
     fn read(&mut self, fd: u64, buffer: &mut [u8]) -> i64;
+    /// Positional read used by pread64 and file-backed mmap; it must not change the descriptor's read position.
+    fn read_at(&mut self, fd: u64, offset: u64, buffer: &mut [u8]) -> i64;
     fn openat(&mut self, dirfd: i64, path: &str, flags: u64) -> i64;
     fn close(&mut self, fd: u64) -> i64;
     fn fd_kind(&mut self, fd: u64) -> FdKind;
@@ -522,6 +526,19 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             let result = readv(machine, host, arg(0), arg(1), arg(2));
             machine.regs.set_x(0, result as u64);
         }
+        NR_PREAD64 => {
+            let (fd, address, count, offset) = (arg(0), arg(1), arg(2).min(MAX_IO), arg(3));
+            let mut buffer = vec![0u8; count as usize];
+            let result = host.read_at(fd, offset, &mut buffer);
+            if result >= 0 {
+                match machine.mem.write(address, &buffer[..result as usize]) {
+                    Ok(()) => machine.regs.set_x(0, result as u64),
+                    Err(_) => machine.regs.set_x(0, (-EFAULT) as u64),
+                }
+            } else {
+                machine.regs.set_x(0, result as u64);
+            }
+        }
         NR_OPENAT => {
             let result = match machine.mem.read_c_string(arg(1), 4096) {
                 Ok(path) => host.openat(arg(0) as i64, &path, arg(2)),
@@ -549,7 +566,7 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             machine.regs.set_x(0, state.brk);
         }
         NR_MMAP => {
-            let result = mmap(machine, state, arg(0), arg(1), arg(2), arg(3), arg(4));
+            let result = mmap(machine, host, state, [arg(0), arg(1), arg(2), arg(3), arg(4), arg(5)]);
             machine.regs.set_x(0, result);
         }
         NR_MUNMAP => {
@@ -635,28 +652,83 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
     }
 }
 
-fn mmap(machine: &mut Machine, state: &mut LinuxState, address: u64, length: u64, prot: u64, flags: u64, fd: u64) -> u64 {
-    if length == 0 {
+fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, arguments: [u64; 6]) -> u64 {
+    let [address, length, prot, flags, fd, offset] = arguments;
+    if length == 0 || (fd != u64::MAX && offset & 4095 != 0) {
         return (-EINVAL) as u64;
     }
-    if fd != u64::MAX {
-        return (-ENOSYS) as u64; // only anonymous mappings exist at this milestone
-    }
-    let permissions = (prot & 7) as u8; // PROT_READ/WRITE/EXEC share the memory module's bit values
-    let fixed = flags & 0x10 != 0; // MAP_FIXED
-    let base = if address != 0 && fixed { address } else { state.next_mmap };
     let Some(rounded) = length.checked_add(4095).map(|value| value & !4095) else {
         return (-EINVAL) as u64;
     };
-    match machine.mem.map(base, rounded, permissions) {
-        Ok(()) => {
-            if base == state.next_mmap {
-                state.next_mmap = state.next_mmap.wrapping_add(rounded);
-            }
-            base
-        }
-        Err(_) => (-EINVAL) as u64,
+    let permissions = (prot & 7) as u8; // PROT_READ/WRITE/EXEC share the memory module's bit values
+    let fixed = flags & 0x10 != 0; // MAP_FIXED
+    if fixed && address & 4095 != 0 {
+        return (-EINVAL) as u64;
     }
+    let base = if fixed {
+        address
+    } else if address != 0 && address & 4095 == 0 && machine.mem.is_range_free(address, rounded) {
+        address // a free non-fixed hint is honored, which ET_EXEC loaders require
+    } else {
+        state.next_mmap
+    };
+    let advance = !fixed && base == state.next_mmap;
+    if advance && state.next_mmap.checked_add(rounded).is_none() {
+        return (-ENOMEM) as u64;
+    }
+    if !fixed && !machine.mem.is_range_free(base, rounded) {
+        return (-ENOMEM) as u64;
+    }
+    if fixed && machine.mem.unmap(base, rounded).is_err() {
+        return (-EINVAL) as u64;
+    }
+    if machine.mem.map(base, rounded, permissions).is_err() {
+        return (-ENOMEM) as u64;
+    }
+    if fd != u64::MAX {
+        if let Err(error) = read_file_mapping(machine, host, base, rounded, fd, offset) {
+            let _ = machine.mem.unmap(base, rounded);
+            return error as u64;
+        }
+    }
+    if advance {
+        state.next_mmap += rounded;
+    }
+    base
+}
+
+/// Copies file contents into a fresh mapping in bounded chunks; short reads leave the remaining pages zeroed for BSS.
+fn read_file_mapping<H: Host>(
+    machine: &mut Machine,
+    host: &mut H,
+    base: u64,
+    length: u64,
+    fd: u64,
+    offset: u64,
+) -> std::result::Result<(), i64> {
+    let mut done = 0u64;
+    while done < length {
+        let chunk = (length - done).min(64 * 1024) as usize;
+        let mut buffer = vec![0u8; chunk];
+        let file_offset = offset.checked_add(done).ok_or(-EINVAL)?;
+        let count = host.read_at(fd, file_offset, &mut buffer);
+        if count < 0 {
+            return Err(count);
+        }
+        let count = count as usize;
+        if count > chunk {
+            return Err(-EIO);
+        }
+        if count == 0 {
+            break;
+        }
+        machine.mem.initialize(base + done, &buffer[..count]).map_err(|_| -EFAULT)?;
+        done += count as u64;
+        if count < chunk {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// The real host: stdio plus files on the actual filesystem, opened relative to the process working directory.
@@ -711,6 +783,14 @@ impl Host for StdHost {
                 Some(file) => io_result(file.read(buffer)),
                 None => -EBADF,
             },
+        }
+    }
+
+    fn read_at(&mut self, fd: u64, offset: u64, buffer: &mut [u8]) -> i64 {
+        use std::os::unix::fs::FileExt;
+        match self.files.get(&fd) {
+            Some(file) => io_result(file.read_at(buffer, offset)),
+            None => -EBADF,
         }
     }
 
@@ -817,6 +897,24 @@ impl Host for MemoryHost {
         count as i64
     }
 
+    fn read_at(&mut self, fd: u64, offset: u64, buffer: &mut [u8]) -> i64 {
+        let Some((path, _)) = self.open.get(&fd) else {
+            return -EBADF;
+        };
+        let Some(contents) = self.files.get(path) else {
+            return -EBADF;
+        };
+        let Ok(start) = usize::try_from(offset) else {
+            return 0;
+        };
+        if start >= contents.len() {
+            return 0;
+        }
+        let count = buffer.len().min(contents.len() - start);
+        buffer[..count].copy_from_slice(&contents[start..start + count]);
+        count as i64
+    }
+
     fn openat(&mut self, dirfd: i64, path: &str, _flags: u64) -> i64 {
         if dirfd != AT_FDCWD {
             return -EBADF;
@@ -904,6 +1002,60 @@ mod tests {
         machine.regs.set_x(1, 8192);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert!(machine.mem.read_u64(base).is_err());
+    }
+
+    #[test]
+    fn file_backed_mmap_pread_and_fixed_replacement_preserve_file_and_position_semantics() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        host.files
+            .insert("lib.so".to_string(), (0..8192).map(|index| (index % 251) as u8).collect());
+        let fd = host.openat(AT_FDCWD, "lib.so", 0) as u64;
+        let mut state = LinuxState::new(0x5000);
+        machine.regs.set_x(8, NR_MMAP);
+        machine.regs.set_x(0, 0);
+        machine.regs.set_x(1, 8192);
+        machine.regs.set_x(2, READ as u64);
+        machine.regs.set_x(3, 2); // MAP_PRIVATE
+        machine.regs.set_x(4, fd);
+        machine.regs.set_x(5, 4096);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        let base = machine.regs.x(0);
+        assert_eq!(MMAP_BASE, base);
+        assert_eq!(MMAP_BASE + 8192, state.next_mmap);
+        for index in [0u64, 1, 255, 256, 4095] {
+            assert_eq!(((4096 + index) % 251) as u8, machine.mem.read_u8(base + index).unwrap());
+        }
+
+        machine.mem.map(0x9000, 4096, READ | WRITE).unwrap();
+        machine.regs.set_x(8, NR_PREAD64);
+        machine.regs.set_x(0, fd);
+        machine.regs.set_x(1, 0x9000);
+        machine.regs.set_x(2, 4);
+        machine.regs.set_x(3, 4096);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(4, machine.regs.x(0));
+        let expected: Vec<u8> = (4096..4100).map(|index| (index % 251) as u8).collect();
+        let mut actual = [0; 4];
+        machine.mem.read(0x9000, &mut actual).unwrap();
+        assert_eq!(expected, actual.to_vec());
+        let mut beginning = [0; 4];
+        assert_eq!(4, host.read(fd, &mut beginning));
+        assert_eq!([0, 1, 2, 3], beginning, "mmap/pread must not move the descriptor position");
+
+        machine.regs.set_x(8, NR_MMAP);
+        machine.regs.set_x(0, base);
+        machine.regs.set_x(1, 4096);
+        machine.regs.set_x(2, READ as u64);
+        machine.regs.set_x(3, 0x12); // MAP_PRIVATE | MAP_FIXED
+        machine.regs.set_x(4, fd);
+        machine.regs.set_x(5, 0);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(base, machine.regs.x(0));
+        assert_eq!(0, machine.mem.read_u8(base).unwrap());
+        assert_eq!(1, machine.mem.read_u8(base + 1).unwrap());
+        assert!(machine.mem.write_u8(base, 9).is_err());
+        assert_eq!(MMAP_BASE + 8192, state.next_mmap, "MAP_FIXED must not advance the bump allocator");
     }
 
     #[test]

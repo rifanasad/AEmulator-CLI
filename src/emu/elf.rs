@@ -11,6 +11,7 @@ pub struct Header {
     pub elf_type: u16,
     pub entry: u64,
     pub program_offset: u64,
+    pub program_entry_size: u16,
     pub program_count: u16,
 }
 
@@ -113,6 +114,7 @@ impl Elf {
                 elf_type,
                 entry: u64_at(bytes, 24)?,
                 program_offset,
+                program_entry_size: entry_size as u16,
                 program_count,
             },
             programs,
@@ -177,6 +179,7 @@ mod tests {
         assert_eq!(2, elf.header.elf_type);
         assert_eq!(0x40_0078, elf.header.entry);
         assert_eq!(64, elf.header.program_offset);
+        assert_eq!(56, elf.header.program_entry_size);
         assert_eq!(1, elf.header.program_count);
         assert_eq!(1, elf.programs.len());
         let program = elf.programs[0];

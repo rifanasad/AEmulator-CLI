@@ -105,6 +105,35 @@ jobs:
             exit 1
           fi
 
+      - name: Build and run the dynamic musl guest
+        shell: bash
+        run: |
+          set -o pipefail
+          exec > >(tee guest-e5-dynamic.setup.log) 2>&1
+          set -x
+          clang --target=aarch64-linux-musl -fuse-ld=lld -O1 \
+            -isystem /usr/include/aarch64-linux-musl \
+            -B/usr/lib/aarch64-linux-musl -B/usr/lib/gcc-cross/aarch64-linux-gnu/15 \
+            -L/usr/lib/aarch64-linux-musl -L/usr/lib/gcc-cross/aarch64-linux-gnu/15 \
+            -Wl,--dynamic-linker,/lib/ld-musl-aarch64.so.1 \
+            -o guest-e5-dynamic tests/guest/e5_dynamic_hello.c
+          LDSO=/usr/lib/aarch64-linux-musl/ld-musl-aarch64.so.1
+          if [ ! -e "$LDSO" ]; then LDSO=/lib/ld-musl-aarch64.so.1; fi
+          if [ ! -e "$LDSO" ]; then LDSO=/usr/lib/aarch64-linux-musl/libc.so; fi
+          test -e "$LDSO"
+          set +e
+          target/release/aemu exec "$LDSO" --library-path /usr/lib/aarch64-linux-musl ./guest-e5-dynamic \
+            > guest-e5-dynamic.out 2> guest-e5-dynamic.run.log
+          status=$?
+          set -e
+          cat guest-e5-dynamic.out guest-e5-dynamic.run.log
+          if [ "$status" -ne 0 ] || [ "$(cat guest-e5-dynamic.out)" != "hello from dynamic musl" ]; then
+            llvm-objdump -d guest-e5-dynamic > guest-e5-dynamic.disassembly
+            llvm-objdump -d "$LDSO" > guest-e5-ldso.disassembly
+            llvm-objdump -d /usr/lib/aarch64-linux-musl/libc.so > guest-e5-libc.disassembly
+            exit 1
+          fi
+
       - name: Binary size and start-up time
         shell: bash
         run: |
@@ -133,6 +162,12 @@ jobs:
             guest-e4-threads.out
             guest-e4-threads.run.log
             guest-e4-threads.disassembly
+            guest-e5-dynamic.setup.log
+            guest-e5-dynamic.out
+            guest-e5-dynamic.run.log
+            guest-e5-dynamic.disassembly
+            guest-e5-ldso.disassembly
+            guest-e5-libc.disassembly
 
       - name: Upload the Linux binary
         uses: actions/upload-artifact@v4

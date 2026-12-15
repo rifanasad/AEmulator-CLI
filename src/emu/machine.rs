@@ -10,6 +10,22 @@ use crate::error::{bail, Error, Result};
 
 pub const STACK_BASE: u64 = 0x0000_0000_7000_0000;
 pub const STACK_SIZE: u64 = 1024 * 1024;
+/// Linker scripts for shared objects start at virtual address zero; this bias keeps them away from the heap/stack.
+pub const DYNAMIC_BASE: u64 = 0x0000_0000_4000_0000;
+
+const AT_PHDR: u64 = 3;
+const AT_PHENT: u64 = 4;
+const AT_PHNUM: u64 = 5;
+const AT_PAGESZ: u64 = 6;
+const AT_BASE: u64 = 7;
+const AT_ENTRY: u64 = 9;
+const AT_UID: u64 = 11;
+const AT_EUID: u64 = 12;
+const AT_GID: u64 = 13;
+const AT_EGID: u64 = 14;
+const AT_SECURE: u64 = 23;
+const AT_RANDOM: u64 = 25;
+const AT_EXECFN: u64 = 31;
 
 /// Why a run stopped: either the guest raised an SVC, or the step budget ran out (a likely guest bug).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,17 +48,23 @@ impl Machine {
         Self { regs, mem }
     }
 
-    /// Loads a static ELF into fresh memory: PT_LOAD segments get their flags, a 1 MiB stack is mapped, and the
-    /// program break starts after the highest segment page. Returns the machine and the initial program break.
+    /// Loads an ELF with the conventional single-argument process stack. Use `from_elf_with_args` to forward argv.
     pub fn from_elf(bytes: &[u8]) -> Result<(Self, u64)> {
+        Self::from_elf_with_args(bytes, &["aemu".to_string()])
+    }
+
+    /// Loads ET_EXEC at its linked addresses and ET_DYN at `DYNAMIC_BASE`. PT_LOAD segments get their flags, a 1 MiB
+    /// stack carries the real argv and Linux auxv, and the program break starts after the highest loaded page.
+    pub fn from_elf_with_args(bytes: &[u8], arguments: &[String]) -> Result<(Self, u64)> {
+        if arguments.is_empty() || arguments.iter().any(|argument| argument.as_bytes().contains(&0)) {
+            return bail("guest argv must be non-empty and contain no NUL bytes");
+        }
         let elf = Elf::parse(bytes)?;
+        let load_bias = if elf.header.elf_type == 3 { DYNAMIC_BASE } else { 0 };
         let mut mem = Memory::new();
         let mut highest = 0u64;
         for program in &elf.programs {
-            if program.kind != 1 {
-                continue;
-            }
-            if program.memory_size == 0 {
+            if program.kind != 1 || program.memory_size == 0 {
                 continue;
             }
             let mut permissions = 0;
@@ -55,7 +77,10 @@ impl Machine {
             if program.flags & 1 != 0 {
                 permissions |= EXEC;
             }
-            mem.map(program.virtual_address, program.memory_size, permissions)?;
+            let virtual_address = load_bias
+                .checked_add(program.virtual_address)
+                .ok_or_else(|| Error::new("ELF load bias wraps the segment address"))?;
+            mem.map(virtual_address, program.memory_size, permissions)?;
             let start = usize::try_from(program.offset).map_err(|_| Error::new("ELF segment offset is too large"))?;
             let end = start
                 .checked_add(program.file_size as usize)
@@ -63,17 +88,27 @@ impl Machine {
             let data = bytes
                 .get(start..end)
                 .ok_or_else(|| Error::new("ELF segment data extends beyond the file"))?;
-            mem.initialize(program.virtual_address, data)?;
-            let segment_end = program
-                .virtual_address
+            mem.initialize(virtual_address, data)?;
+            let segment_end = virtual_address
                 .checked_add(program.memory_size)
                 .ok_or_else(|| Error::new("ELF segment address wraps around"))?;
             highest = highest.max(segment_end);
         }
+        let entry = load_bias
+            .checked_add(elf.header.entry)
+            .ok_or_else(|| Error::new("ELF entry address wraps around"))?;
+        let phdr = program_header_address(&elf, load_bias)?;
+        let auxv = [
+            (AT_PHDR, phdr),
+            (AT_PHENT, elf.header.program_entry_size as u64),
+            (AT_PHNUM, elf.header.program_count as u64),
+            (AT_BASE, 0),
+            (AT_ENTRY, entry),
+        ];
         mem.map(STACK_BASE, STACK_SIZE, READ | WRITE)?;
-        let initial_sp = initialize_linux_stack(&mut mem)?;
+        let initial_sp = initialize_linux_stack(&mut mem, arguments, &auxv)?;
         let initial_brk = (highest + 4095) & !4095;
-        Ok((Self::new(mem, elf.header.entry, initial_sp), initial_brk))
+        Ok((Self::new(mem, entry, initial_sp), initial_brk))
     }
 
     /// Executes at most `max_steps` instructions. An SVC stops the loop *after* the PC has moved past it, so the
@@ -351,39 +386,87 @@ impl Machine {
     }
 }
 
-/// Builds the System V process-entry stack: one argument, an empty environment, and the small auxv set a libc
-/// needs for page size, identity, a deterministic random source and the executable name.
-fn initialize_linux_stack(mem: &mut Memory) -> Result<u64> {
+/// Returns the guest address of the program-header table when the file bytes are covered by a PT_LOAD segment.
+fn program_header_address(elf: &Elf, load_bias: u64) -> Result<u64> {
+    let table_size = (elf.header.program_entry_size as u64)
+        .checked_mul(elf.header.program_count as u64)
+        .ok_or_else(|| Error::new("ELF program-header table size wraps around"))?;
+    let table_end = elf
+        .header
+        .program_offset
+        .checked_add(table_size)
+        .ok_or_else(|| Error::new("ELF program-header table wraps around"))?;
+    for program in &elf.programs {
+        if program.kind != 1 {
+            continue;
+        }
+        let file_end = program
+            .offset
+            .checked_add(program.file_size)
+            .ok_or_else(|| Error::new("ELF load segment file range wraps around"))?;
+        if elf.header.program_offset >= program.offset && table_end <= file_end {
+            return load_bias
+                .checked_add(program.virtual_address)
+                .and_then(|base| base.checked_add(elf.header.program_offset - program.offset))
+                .ok_or_else(|| Error::new("ELF program-header guest address wraps around"));
+        }
+    }
+    bail("ELF program headers are not covered by a PT_LOAD segment")
+}
+
+/// Builds the System V process-entry stack: real argv, an empty environment, the loader's auxv, identity/page-size
+/// entries, a deterministic random source and AT_EXECFN. Strings live above the aligned pointer/vector area.
+fn initialize_linux_stack(mem: &mut Memory, arguments: &[String], auxv: &[(u64, u64)]) -> Result<u64> {
+    if arguments.is_empty() {
+        return bail("guest argv must contain at least argv[0]");
+    }
     let top = STACK_BASE + STACK_SIZE;
-    let sp = top - 256;
-    let name = top - 64;
     let random = top - 32;
-    mem.initialize(name, b"aemu\0")?;
     mem.initialize(random, b"aemu-deterministic")?;
-    let entries = [
-        (0, 1),    // argc
-        (8, name), // argv[0]
-        (16, 0),   // argv terminator
-        (24, 0),   // envp terminator
-        (32, 6),   // AT_PAGESZ
-        (40, 4096),
-        (48, 11), // AT_UID
-        (56, 0),
-        (64, 12), // AT_EUID
-        (72, 0),
-        (80, 13), // AT_GID
-        (88, 0),
-        (96, 14), // AT_EGID
-        (104, 0),
-        (112, 25), // AT_RANDOM
-        (120, random),
-        (128, 31), // AT_EXECFN
-        (136, name),
-        (144, 0), // AT_NULL
-        (152, 0),
-    ];
-    for (offset, value) in entries {
-        mem.write_u64(sp + offset, value)?;
+    let mut cursor = random;
+    let mut addresses = Vec::with_capacity(arguments.len());
+    for argument in arguments.iter().rev() {
+        cursor = cursor
+            .checked_sub(argument.len() as u64 + 1)
+            .ok_or_else(|| Error::new("guest argument strings wrap the stack address"))?;
+        mem.initialize(cursor, argument.as_bytes())?;
+        mem.write_u8(cursor + argument.len() as u64, 0)?;
+        addresses.push(cursor);
+    }
+    addresses.reverse();
+
+    let mut words = vec![arguments.len() as u64];
+    words.extend(addresses.iter().copied());
+    words.push(0); // argv terminator
+    words.push(0); // empty envp terminator
+    for (key, value) in auxv {
+        words.push(*key);
+        words.push(*value);
+    }
+    for (key, value) in [
+        (AT_PAGESZ, 4096),
+        (AT_UID, 0),
+        (AT_EUID, 0),
+        (AT_GID, 0),
+        (AT_EGID, 0),
+        (AT_SECURE, 0),
+        (AT_RANDOM, random),
+        (AT_EXECFN, addresses[0]),
+        (0, 0),
+    ] {
+        words.push(key);
+        words.push(value);
+    }
+    let vector_size = (words.len() * 8) as u64;
+    let sp = cursor
+        .checked_sub(vector_size)
+        .ok_or_else(|| Error::new("guest initial stack vector wraps around"))?
+        & !0xF;
+    if sp < STACK_BASE {
+        return bail("guest arguments and auxv exceed the initial stack");
+    }
+    for (index, value) in words.into_iter().enumerate() {
+        mem.write_u64(sp + index as u64 * 8, value)?;
     }
     Ok(sp)
 }
@@ -612,18 +695,79 @@ mod tests {
         assert_eq!(8, machine.regs.x(2));
     }
 
+    fn auxv_value(memory: &Memory, sp: u64, argc: u64, key: u64) -> Option<u64> {
+        let mut at = sp + (argc + 3) * 8;
+        loop {
+            let current = memory.read_u64(at).unwrap();
+            let value = memory.read_u64(at + 8).unwrap();
+            if current == 0 {
+                return None;
+            }
+            if current == key {
+                return Some(value);
+            }
+            at += 16;
+        }
+    }
+
     #[test]
-    fn linux_initial_stack_contains_argv_and_auxv() {
+    fn linux_initial_stack_contains_real_argv_and_auxv() {
         let mut memory = Memory::new();
         memory.map(STACK_BASE, STACK_SIZE, READ | WRITE).unwrap();
-        let sp = initialize_linux_stack(&mut memory).unwrap();
-        assert_eq!(1, memory.read_u64(sp).unwrap());
-        let name = memory.read_u64(sp + 8).unwrap();
-        assert_eq!("aemu", memory.read_c_string(name, 16).unwrap());
-        assert_eq!(6, memory.read_u64(sp + 32).unwrap());
-        assert_eq!(4096, memory.read_u64(sp + 40).unwrap());
-        assert_eq!(0, memory.read_u64(sp + 144).unwrap());
-        assert_eq!(0, memory.read_u64(sp + 152).unwrap());
+        let arguments = vec!["ld.so".to_string(), "--library-path".to_string(), "./prog".to_string()];
+        let sp = initialize_linux_stack(&mut memory, &arguments, &[(AT_PHDR, 0x4000_0040), (AT_BASE, 0)]).unwrap();
+        assert_eq!(3, memory.read_u64(sp).unwrap());
+        assert_eq!("ld.so", memory.read_c_string(memory.read_u64(sp + 8).unwrap(), 16).unwrap());
+        assert_eq!("--library-path", memory.read_c_string(memory.read_u64(sp + 16).unwrap(), 32).unwrap());
+        assert_eq!("./prog", memory.read_c_string(memory.read_u64(sp + 24).unwrap(), 16).unwrap());
+        assert_eq!(0, memory.read_u64(sp + 32).unwrap());
+        assert_eq!(0, memory.read_u64(sp + 40).unwrap());
+        assert_eq!(0x4000_0040, auxv_value(&memory, sp, 3, AT_PHDR).unwrap());
+        assert_eq!(0, auxv_value(&memory, sp, 3, AT_BASE).unwrap());
+        assert_eq!(4096, auxv_value(&memory, sp, 3, AT_PAGESZ).unwrap());
+        let execfn = auxv_value(&memory, sp, 3, AT_EXECFN).unwrap();
+        assert_eq!(execfn, memory.read_u64(sp + 8).unwrap());
+        assert_eq!(0, auxv_value(&memory, sp, 3, AT_SECURE).unwrap());
+    }
+
+    #[test]
+    fn et_dyn_loads_at_a_bias_with_program_headers_and_entry_in_auxv() {
+        let mut bytes = vec![0u8; 512];
+        bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        bytes[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+        bytes[18..20].copy_from_slice(&183u16.to_le_bytes());
+        bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[24..32].copy_from_slice(&0x100u64.to_le_bytes());
+        bytes[32..40].copy_from_slice(&64u64.to_le_bytes());
+        bytes[52..54].copy_from_slice(&64u16.to_le_bytes());
+        bytes[54..56].copy_from_slice(&56u16.to_le_bytes());
+        bytes[56..58].copy_from_slice(&2u16.to_le_bytes());
+        bytes[64..68].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        bytes[68..72].copy_from_slice(&5u32.to_le_bytes());
+        bytes[96..104].copy_from_slice(&512u64.to_le_bytes());
+        bytes[104..112].copy_from_slice(&512u64.to_le_bytes());
+        bytes[112..120].copy_from_slice(&4096u64.to_le_bytes());
+        bytes[120..124].copy_from_slice(&2u32.to_le_bytes()); // PT_DYNAMIC
+        bytes[124..128].copy_from_slice(&6u32.to_le_bytes());
+        bytes[128..136].copy_from_slice(&0x1C0u64.to_le_bytes());
+        bytes[136..144].copy_from_slice(&0x2000u64.to_le_bytes());
+        bytes[152..160].copy_from_slice(&16u64.to_le_bytes());
+        bytes[160..168].copy_from_slice(&16u64.to_le_bytes());
+        bytes[168..176].copy_from_slice(&8u64.to_le_bytes());
+        bytes[256..260].copy_from_slice(&0xD503201Fu32.to_le_bytes());
+        let arguments = vec!["/ld.so".to_string(), "./prog".to_string()];
+        let (machine, initial_brk) = Machine::from_elf_with_args(&bytes, &arguments).unwrap();
+        assert_eq!(DYNAMIC_BASE + 0x100, machine.regs.pc);
+        assert_eq!(DYNAMIC_BASE + 0x1000, initial_brk);
+        assert_eq!(2, machine.mem.read_u64(machine.regs.sp).unwrap());
+        assert_eq!(DYNAMIC_BASE + 64, auxv_value(&machine.mem, machine.regs.sp, 2, AT_PHDR).unwrap());
+        assert_eq!(56, auxv_value(&machine.mem, machine.regs.sp, 2, AT_PHENT).unwrap());
+        assert_eq!(2, auxv_value(&machine.mem, machine.regs.sp, 2, AT_PHNUM).unwrap());
+        assert_eq!(0, auxv_value(&machine.mem, machine.regs.sp, 2, AT_BASE).unwrap());
+        assert_eq!(DYNAMIC_BASE + 0x100, auxv_value(&machine.mem, machine.regs.sp, 2, AT_ENTRY).unwrap());
+        let mut instruction = [0; 4];
+        machine.mem.fetch(machine.regs.pc, &mut instruction).unwrap();
+        assert_eq!(0xD503201F, u32::from_le_bytes(instruction));
     }
 
     #[test]

@@ -85,6 +85,15 @@ impl Memory {
             .unwrap_or(false)
     }
 
+    /// True when no page in the range has been mapped yet; mmap uses this to honor free address hints.
+    pub fn is_range_free(&self, address: u64, length: u64) -> bool {
+        match page_range(address, length) {
+            Ok(Some((start, end))) => self.pages.range(start..end).next().is_none(),
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+
     pub fn read(&self, address: u64, output: &mut [u8]) -> Result<()> {
         self.read_with_permission(address, output, READ)
     }
@@ -259,5 +268,10 @@ mod tests {
         memory.unmap(0x4000, PAGE_SIZE).unwrap();
         assert!(!memory.is_mapped(0x4000, READ));
         assert!(memory.map(u64::MAX - 1, 4, READ).is_err());
+        assert!(memory.is_range_free(0x8000, 4096));
+        memory.map(0x8000, 4096, READ).unwrap();
+        assert!(!memory.is_range_free(0x8000, 4096));
+        assert!(!memory.is_range_free(0x7000, 8192));
+        assert!(memory.is_range_free(0x8000, 0));
     }
 }
