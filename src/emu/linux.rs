@@ -665,10 +665,9 @@ fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, ar
     if fixed && address & 4095 != 0 {
         return (-EINVAL) as u64;
     }
-    let base = if fixed {
+    // A free non-fixed hint is honored, which ET_EXEC loaders require; MAP_FIXED always uses the exact address.
+    let base = if fixed || (address != 0 && address & 4095 == 0 && machine.mem.is_range_free(address, rounded)) {
         address
-    } else if address != 0 && address & 4095 == 0 && machine.mem.is_range_free(address, rounded) {
-        address // a free non-fixed hint is honored, which ET_EXEC loaders require
     } else {
         state.next_mmap
     };
