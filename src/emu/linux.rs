@@ -195,7 +195,11 @@ impl LinuxState {
             if woken >= count {
                 break;
             }
-            if let ThreadStatus::WaitingFutex { address: wait, bitset: mask } = thread.status {
+            if let ThreadStatus::WaitingFutex {
+                address: wait,
+                bitset: mask,
+            } = thread.status
+            {
                 if wait == address && mask & bitset != 0 {
                     thread.status = ThreadStatus::Runnable;
                     woken += 1;
@@ -316,10 +320,12 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
                 if failure.is_none() && flags & CLONE_CHILD_CLEARTID != 0 {
                     clear_child_tid = child_tid;
                 }
-                if failure.is_none() && flags & CLONE_PARENT_SETTID != 0 && parent_tid != 0 {
-                    if machine.mem.write_u32(parent_tid, tid as u32).is_err() {
-                        failure = Some(-EFAULT);
-                    }
+                if failure.is_none()
+                    && flags & CLONE_PARENT_SETTID != 0
+                    && parent_tid != 0
+                    && machine.mem.write_u32(parent_tid, tid as u32).is_err()
+                {
+                    failure = Some(-EFAULT);
                 }
                 match failure {
                     Some(error) => error,
@@ -447,7 +453,11 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
         NR_PRLIMIT64 => {
             let old = arg(3);
             let result = if old != 0 {
-                let (current, maximum) = if arg(1) == 3 { (8 * 1024 * 1024u64, 8 * 1024 * 1024u64) } else { (1024, 4096) };
+                let (current, maximum) = if arg(1) == 3 {
+                    (8 * 1024 * 1024u64, 8 * 1024 * 1024u64)
+                } else {
+                    (1024, 4096)
+                };
                 match machine
                     .mem
                     .write_u64(old, current)
@@ -948,7 +958,9 @@ mod tests {
         let mut host = MemoryHost::new();
         let mut state = LinuxState::new(0);
         machine.regs.set_x(8, NR_CLONE);
-        machine.regs.set_x(0, CLONE_VM | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID);
+        machine
+            .regs
+            .set_x(0, CLONE_VM | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID);
         machine.regs.set_x(1, 0x5000);
         machine.regs.set_x(2, 0x3008);
         machine.regs.set_x(3, 0x3400);
