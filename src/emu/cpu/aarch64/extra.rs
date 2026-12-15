@@ -233,7 +233,7 @@ fn decode_bitmask(is64: bool, n: bool, immr: u32, imms: u32) -> Result<u64> {
     if !is64 && n {
         return bail("a 32-bit logical immediate cannot have N set");
     }
-    let combined = (if n { 1 << 6 } else { 0 }) | imms;
+    let combined = (if n { 1 << 6 } else { 0 }) | (!imms & 0x3F);
     if combined == 0 {
         return bail("logical immediate has no size bit");
     }
@@ -502,7 +502,8 @@ mod tests {
     #[test]
     fn logical_immediate_decodes_rotation_and_replication() {
         assert_eq!(0xFFFF_FFFF_FFFF_FFF0, decode_bitmask(true, true, 60, 59).unwrap());
-        assert_eq!(0xAAAA_AAAA_AAAA_AAAA, decode_bitmask(true, false, 1, 2).unwrap());
+        assert_eq!(0xAAAA_AAAA_AAAA_AAAA, decode_bitmask(true, false, 1, 0x3C).unwrap());
+        assert_eq!(0xFF, decode_bitmask(false, false, 0, 7).unwrap());
         assert!(decode_bitmask(false, true, 0, 0).is_err());
     }
 
