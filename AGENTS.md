@@ -70,5 +70,5 @@ docs/          architecture, engine protocol, OS compatibility
 
 ## Release
 
-Releases are cut by tagging `v*` only after a green `main`. Binaries come from the `build` matrix job (Linux musl,
-macOS, Windows, Android). Keep `README.md`'s limitation list honest when you add or remove capabilities.
+Releases are cut by tagging `v*` only after a green `main`. Binaries come from the `build` matrix job (Linux gnu
+x86_64/aarch64, macOS x86_64/arm64, Windows msvc, Android aarch64 via `cargo ndk`). Keep `README.md`'s limitation list honest when you add or remove capabilities.
