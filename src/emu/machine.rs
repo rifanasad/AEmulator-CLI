@@ -216,12 +216,19 @@ impl Machine {
         let is64 = insn & 0x8000_0000 != 0;
         let subtract = insn & 0x4000_0000 != 0;
         let set_flags = insn & 0x2000_0000 != 0;
-        if insn & 0x0020_0000 != 0 {
-            return bail("add/sub-register encoding has its reserved N bit set");
-        }
-        let shift = (insn >> 22) & 3;
-        let amount = (insn >> 10) & 0x3F;
-        let rm = shift_register(self.regs.x(((insn >> 16) & 31) as u8), shift, amount, is64)?;
+        let raw_rm = self.regs.x(((insn >> 16) & 31) as u8);
+        let rm = if insn & 0x0020_0000 != 0 {
+            let option = (insn >> 13) & 7;
+            let amount = (insn >> 10) & 7;
+            if amount > 4 {
+                return bail("add/sub-extended shift amount exceeds four");
+            }
+            extend_register(raw_rm, option)? << amount
+        } else {
+            let shift = (insn >> 22) & 3;
+            let amount = (insn >> 10) & 0x3F;
+            shift_register(raw_rm, shift, amount, is64)?
+        };
         let rn = self.regs.x(((insn >> 5) & 31) as u8);
         let rd = (insn & 31) as u8;
         self.arithmetic(rn, rm, rd, is64, subtract, set_flags).map(|_| false)
@@ -334,6 +341,20 @@ fn initialize_linux_stack(mem: &mut Memory) -> Result<u64> {
         mem.write_u64(sp + offset, value)?;
     }
     Ok(sp)
+}
+
+fn extend_register(value: u64, option: u32) -> Result<u64> {
+    Ok(match option {
+        0 => value & 0xFF,
+        1 => value & 0xFFFF,
+        2 => value & u32::MAX as u64,
+        3 => value,
+        4 => (value as u8 as i8) as i64 as u64,
+        5 => (value as u16 as i16) as i64 as u64,
+        6 => (value as u32 as i32) as i64 as u64,
+        7 => value,
+        _ => return bail("unknown add/sub-register extension"),
+    })
 }
 
 fn shift_register(value: u64, shift: u32, amount: u32, is64: bool) -> Result<u64> {
@@ -493,6 +514,18 @@ mod tests {
         run_until_svc(&mut machine);
         assert_eq!(8, machine.regs.x(1));
         assert_eq!(0x10, machine.regs.x(2));
+    }
+
+    #[test]
+    fn extended_register_add_applies_uxtw_and_the_small_shift() {
+        let mut machine = machine_with_code(&[
+            0xD2800040, // movz x0, #2
+            0xD2800061, // movz x1, #3
+            0x8B214402, // add x2, x0, w1, uxtw #1 => 2 + (3 << 1) = 8
+            0xD4000001, // svc
+        ]);
+        run_until_svc(&mut machine);
+        assert_eq!(8, machine.regs.x(2));
     }
 
     #[test]
