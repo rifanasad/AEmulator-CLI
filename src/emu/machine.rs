@@ -131,9 +131,6 @@ impl Machine {
         self.mem.fetch(pc, &mut word)?;
         let insn = u32::from_le_bytes(word);
         self.regs.pc = pc.wrapping_add(4);
-        if std::env::var_os("AEMU_TRACE_RELOCS").is_some() {
-            self.trace_dynamic_relocation(pc);
-        }
         self.execute(insn, pc).map_err(|error| {
             Error::new(format!(
                 "{error} (instruction {insn:#010x} at {pc:#x}; x0={:#x} x1={:#x} x2={:#x} x3={:#x} x4={:#x} x5={:#x} x30={:#x})",
@@ -146,78 +143,6 @@ impl Machine {
                 self.regs.x(30)
             ))
         })
-    }
-
-    /// Temporary E5 diagnostic: follows only the `__environ` relocation through musl's lookup routines.
-    fn trace_dynamic_relocation(&self, pc: u64) {
-        let Some(offset) = pc.checked_sub(DYNAMIC_BASE) else {
-            return;
-        };
-        let relocation = self.mem.read_u64(self.regs.x(26)).unwrap_or(0);
-        match offset {
-            0x80FC0 if relocation == 0xCFFA8 => eprintln!(
-                "trace reloc: dso={:#x} syms={:#x} strings={:#x} r_info={:#x}",
-                self.regs.x(24),
-                self.regs.x(19),
-                self.mem.read_u64(self.regs.x(24) + 0x60).unwrap_or(0),
-                self.mem.read_u64(self.regs.x(26) + 8).unwrap_or(0)
-            ),
-            0x80DA0 if relocation == 0xCFFA8 => eprintln!(
-                "trace find_sym: dso={:#x} name={} need_def={}",
-                self.regs.x(0),
-                self.mem
-                    .read_c_string(self.regs.x(1), 64)
-                    .unwrap_or_else(|_| "<invalid>".to_string()),
-                self.regs.x(2)
-            ),
-            0x80FD0 | 0x811D8 | 0x80E80 if relocation == 0xCFFA8 => {
-                eprintln!("trace w27 checkpoint: pc={:#x} w27={:#x}", pc, self.regs.x(27))
-            }
-            0x805B4 | 0x805C4 if relocation == 0xCFFA8 => {
-                eprintln!("trace gnu_lookup: result={:#x} w27={:#x}", self.regs.x(0), self.regs.x(27))
-            }
-            0x811DC if relocation == 0xCFFA8 => {
-                eprintln!(
-                    "trace find_sym result: sym={:#x} dso={:#x} w27={:#x}",
-                    self.regs.x(0),
-                    self.regs.x(1),
-                    self.regs.x(27)
-                )
-            }
-            0x81028 | 0x81034 | 0x8103C | 0x81048 | 0x81050 | 0x81060 | 0x81220 | 0x81268 | 0x812A4 | 0x812D8 | 0x81080
-                if relocation == 0xCFFA8 =>
-            {
-                eprintln!(
-                    "trace switch: pc={:#x} w27={:#x} nzcv={:?} x0={:#x} x1={:#x}",
-                    pc,
-                    self.regs.x(27),
-                    self.regs.nzcv,
-                    self.regs.x(0),
-                    self.regs.x(1)
-                )
-            }
-            0x81368 => {
-                let address = self.regs.x(28).wrapping_add(self.regs.x(4));
-                if (DYNAMIC_BASE + 0xCFF00..DYNAMIC_BASE + 0xD0000).contains(&address) {
-                    eprintln!(
-                        "trace symbolic write: address={:#x} value={:#x} x26={:#x} relocation={:#x}",
-                        address,
-                        self.regs.x(1).wrapping_add(self.regs.x(12)),
-                        self.regs.x(26),
-                        relocation
-                    );
-                }
-            }
-            0x83694 => eprintln!(
-                "trace after reloc_all: got={:#x} head={:#x}",
-                self.mem.read_u64(DYNAMIC_BASE + 0xCFFA8).unwrap_or(0),
-                self.mem.read_u64(DYNAMIC_BASE + 0xD2B98).unwrap_or(0)
-            ),
-            0x83814 | 0x83818 | 0x8381C => {
-                eprintln!("trace environ load: pc={:#x} x1={:#x}", pc, self.regs.x(1))
-            }
-            _ => {}
-        }
     }
 
     pub(crate) fn compare(&mut self, a: u64, b: u64, is64: bool) -> Result<()> {
