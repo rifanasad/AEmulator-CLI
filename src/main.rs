@@ -1,9 +1,12 @@
 //! Thin command-line shell for the from-scratch emulator.
 
+use aemu_cli::catalog::{Catalog, Rom, DEFAULT_CATALOG_URL};
+use aemu_cli::download::{download_to_cache, fetch_catalog, DownloadRequest, UreqClient};
 use aemu_cli::emu::elf::Elf;
 use aemu_cli::emu::linux::{self, LinuxState, StdHost};
 use aemu_cli::emu::machine::Machine;
 use aemu_cli::{Error, Result};
+use std::path::PathBuf;
 
 const DEFAULT_MAX_STEPS: u64 = 10_000_000;
 
@@ -81,6 +84,7 @@ fn dispatch(arguments: Vec<String>) -> Result<i32> {
             eprintln!("aemu: guest exited with code {} after {} instructions", exit.code, exit.steps);
             Ok(exit.code)
         }
+        "rom" => rom_command(&arguments[1..]),
         "help" | "--help" | "-h" => {
             println!("{}", usage());
             Ok(0)
@@ -89,12 +93,161 @@ fn dispatch(arguments: Vec<String>) -> Result<i32> {
     }
 }
 
+fn rom_command(arguments: &[String]) -> Result<i32> {
+    let Some(command) = arguments.first().map(String::as_str) else {
+        return Err(Error::new(rom_usage()));
+    };
+    let client = UreqClient::new();
+    match command {
+        "list" => {
+            if arguments.len() != 1 {
+                return Err(Error::new(rom_usage()));
+            }
+            let catalog = fetch_catalog(&client, DEFAULT_CATALOG_URL)?;
+            print_catalog(&catalog, None);
+            Ok(0)
+        }
+        "search" => {
+            if arguments.len() < 2 {
+                return Err(Error::new(rom_usage()));
+            }
+            let catalog = fetch_catalog(&client, DEFAULT_CATALOG_URL)?;
+            print_catalog(&catalog, Some(&arguments[1..].join(" ")));
+            Ok(0)
+        }
+        "download" => {
+            let options = parse_rom_download_args(&arguments[1..])?;
+            let mut last_reported = 0u64;
+            let downloaded = download_to_cache(&client, &options.request, &options.cache_dir, &mut |event| {
+                if event.done != last_reported {
+                    match event.total {
+                        Some(total) => eprintln!("downloaded {}/{} bytes", event.done, total),
+                        None => eprintln!("downloaded {} bytes", event.done),
+                    }
+                    last_reported = event.done;
+                }
+            })?;
+            println!("{}", downloaded.path.display());
+            eprintln!("sha256: {}", downloaded.sha256);
+            Ok(0)
+        }
+        _ => Err(Error::new(rom_usage())),
+    }
+}
+
+fn print_catalog(catalog: &Catalog, query: Option<&str>) {
+    for warning in &catalog.warnings {
+        eprintln!("catalog warning: {warning}");
+    }
+    let matches: Vec<&Rom> = match query {
+        Some(query) => catalog.search(query),
+        None => catalog.roms.iter().collect(),
+    };
+    for rom in matches {
+        let size = rom.file_size_bytes.map(|size| size.to_string()).unwrap_or_else(|| "?".to_string());
+        let url = rom.download_url.as_deref().unwrap_or("-");
+        println!("{}\t{}\t{}\t{}\t{}\t{}", rom.name, rom.device, rom.rom_version, rom.variant, size, url);
+    }
+}
+
+struct RomDownloadOptions {
+    request: DownloadRequest,
+    cache_dir: PathBuf,
+}
+
+fn parse_rom_download_args(arguments: &[String]) -> Result<RomDownloadOptions> {
+    let mut url = None;
+    let mut sha256 = None;
+    let mut file_name = None;
+    let mut cache_dir = None;
+    let mut index = 0;
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "--sha256" => {
+                index += 1;
+                sha256 = Some(arguments.get(index).ok_or_else(|| Error::new("--sha256 needs a value"))?.clone());
+            }
+            "--name" => {
+                index += 1;
+                file_name = Some(arguments.get(index).ok_or_else(|| Error::new("--name needs a value"))?.clone());
+            }
+            "--cache-dir" => {
+                index += 1;
+                cache_dir = Some(PathBuf::from(arguments.get(index).ok_or_else(|| Error::new("--cache-dir needs a value"))?));
+            }
+            value if url.is_none() && !value.starts_with('-') => url = Some(value.to_string()),
+            _ => return Err(Error::new(rom_usage())),
+        }
+        index += 1;
+    }
+    let Some(url) = url else {
+        return Err(Error::new(rom_usage()));
+    };
+    Ok(RomDownloadOptions {
+        request: DownloadRequest { url, file_name, sha256 },
+        cache_dir: cache_dir.unwrap_or_else(download_cache_dir),
+    })
+}
+
+fn download_cache_dir() -> PathBuf {
+    if let Some(directory) = std::env::var_os("AEMU_DOWNLOAD_DIR") {
+        return PathBuf::from(directory);
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".cache")
+        .join("aemu")
+        .join("downloads")
+}
+
+fn rom_usage() -> &'static str {
+    "usage: aemu rom list\n       aemu rom search <terms...>\n       aemu rom download <url> [--sha256 HEX] [--name FILE] [--cache-dir DIR]"
+}
+
 fn usage() -> &'static str {
     concat!(
         "usage:\n",
         "  aemu info\n",
         "  aemu elf <path>\n",
-        "  aemu exec [--max-steps N] <path> [guest arguments...]\n\n",
+        "  aemu exec [--max-steps N] <path> [guest arguments...]\n",
+        "  aemu rom list\n",
+        "  aemu rom search <terms...>\n",
+        "  aemu rom download <url> [--sha256 HEX] [--name FILE] [--cache-dir DIR]\n\n",
         "exec runs an AArch64 ELF and forwards argv; the guest dynamic linker performs its own relocations."
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn rom_download_arguments_accept_url_hash_name_and_cache() {
+        let options = parse_rom_download_args(&strings(&[
+            "https://example.com/rom.zip",
+            "--sha256",
+            "ABCD",
+            "--name",
+            "custom.zip",
+            "--cache-dir",
+            "/tmp/aemu-test",
+        ]))
+        .unwrap();
+        assert_eq!("https://example.com/rom.zip", options.request.url);
+        assert_eq!(Some("ABCD"), options.request.sha256.as_deref());
+        assert_eq!(Some("custom.zip"), options.request.file_name.as_deref());
+        assert_eq!(PathBuf::from("/tmp/aemu-test"), options.cache_dir);
+    }
+
+    #[test]
+    fn rom_download_arguments_reject_missing_values_and_unknown_flags() {
+        assert!(parse_rom_download_args(&strings(&["https://example.com/rom.zip", "--sha256"])).is_err());
+        assert!(parse_rom_download_args(&strings(&["--unknown"])).is_err());
+        assert!(parse_rom_download_args(&[]).is_err());
+    }
 }
