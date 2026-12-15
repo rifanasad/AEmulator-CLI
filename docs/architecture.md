@@ -34,6 +34,9 @@
 
 The important property: **every display and every control path shares one `Machine`**. Pausing from a VNC client is
 the same operation as `aemu ctl … pause`, and the desktop window shows the same frozen frame the web client sees.
+Desktop keys are translated to RFB keysyms with press/release events; pointer positions are scaled from the current
+window size to the framebuffer and use VNC's button-mask bits. Both call the same `Machine::key`/`Machine::mouse`
+methods as the network displays.
 
 ## Threads
 

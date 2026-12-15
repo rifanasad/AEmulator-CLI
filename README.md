@@ -61,6 +61,18 @@ aemu desktop --name demo                        # native window (Linux/X11, Wind
 aemu headless --name demo --console             # headless + interactive console on this terminal
 ```
 
+### Desktop keyboard and mouse
+
+The native `desktop` window sends input through the same machine channel as VNC and the console. An external engine
+therefore needs `--input`; with the diagnostic guest, use `aemu ctl MONITOR inputs` to inspect delivered events.
+
+| Desktop input | Behaviour |
+| --- | --- |
+| Keyboard | Press/release events use RFB keysyms (letters, digits, modifiers, arrows, function keys, editing keys) |
+| Mouse motion | Absolute position, scaled from the current window size to the guest framebuffer |
+| Left / middle / right mouse buttons | VNC-compatible button mask bits 0 / 1 / 2 |
+| Escape or close window | Stop the machine and close the session |
+
 With a real engine (see [docs/engine-protocol.md](docs/engine-protocol.md)):
 
 ```bash
