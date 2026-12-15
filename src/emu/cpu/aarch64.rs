@@ -19,6 +19,9 @@ pub struct Registers {
     pub pc: u64,
     pub tpidr: u64,
     pub nzcv: Nzcv,
+    /// Address reserved by a load-exclusive instruction for the matching store-exclusive. The single-core
+    /// cooperative scheduler clears it on every thread switch, which keeps LL/SC loops correct without preemption.
+    pub exclusive: Option<u64>,
 }
 
 impl Registers {

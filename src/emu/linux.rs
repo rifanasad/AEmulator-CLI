@@ -4,6 +4,7 @@
 //! failure). The CPU core stays pure: every host effect goes through the [`Host`] trait, so tests use
 //! [`MemoryHost`] while the real binary uses [`StdHost`].
 
+use crate::emu::cpu::aarch64::Registers;
 use crate::emu::machine::{Machine, Stop};
 use crate::emu::memory::{READ, WRITE};
 use crate::error::{bail, Result};
@@ -18,19 +19,58 @@ pub const NR_WRITEV: u64 = 66;
 pub const NR_FSTAT: u64 = 80;
 pub const NR_EXIT: u64 = 93;
 pub const NR_EXIT_GROUP: u64 = 94;
+pub const NR_SET_TID_ADDRESS: u64 = 96;
+pub const NR_FUTEX: u64 = 98;
+pub const NR_SET_ROBUST_LIST: u64 = 99;
+pub const NR_NANOSLEEP: u64 = 101;
+pub const NR_CLOCK_GETTIME: u64 = 113;
+pub const NR_CLOCK_GETRES: u64 = 114;
+pub const NR_CLOCK_NANOSLEEP: u64 = 115;
+pub const NR_SCHED_YIELD: u64 = 124;
+pub const NR_RT_SIGACTION: u64 = 134;
+pub const NR_RT_SIGPROCMASK: u64 = 135;
 pub const NR_GETPID: u64 = 172;
+pub const NR_GETTID: u64 = 178;
 pub const NR_BRK: u64 = 214;
 pub const NR_MUNMAP: u64 = 215;
+pub const NR_CLONE: u64 = 220;
 pub const NR_MMAP: u64 = 222;
+pub const NR_MPROTECT: u64 = 226;
+pub const NR_MADVISE: u64 = 233;
+pub const NR_PRLIMIT64: u64 = 261;
+pub const NR_GETRANDOM: u64 = 278;
+pub const NR_RSEQ: u64 = 293;
 
 const ENOENT: i64 = 2;
 const EBADF: i64 = 9;
+const EAGAIN: i64 = 11;
+const ENOMEM: i64 = 12;
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
 const ENOSYS: i64 = 38;
 const AT_FDCWD: i64 = -100;
 const MAX_IO: u64 = 16 * 1024 * 1024;
 const MMAP_BASE: u64 = 0x1000_0000;
+const TIME_SLICE: u64 = 512;
+
+const CLONE_VM: u64 = 0x0000_0100;
+const CLONE_SETTLS: u64 = 0x0008_0000;
+const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
+const CLONE_CHILD_CLEARTID: u64 = 0x0020_0000;
+const CLONE_CHILD_SETTID: u64 = 0x0100_0000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThreadStatus {
+    Runnable,
+    WaitingFutex { address: u64, bitset: u32 },
+}
+
+#[derive(Debug, Clone)]
+struct Thread {
+    regs: Registers,
+    status: ThreadStatus,
+    clear_child_tid: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FdKind {
@@ -48,11 +88,17 @@ pub trait Host {
     fn fd_kind(&mut self, fd: u64) -> FdKind;
 }
 
-/// Mutable syscall-side state: the program break and the anonymous-mapping bump allocator.
+/// Mutable syscall-side state: program break, anonymous-mapping bump allocator, and the cooperative thread table.
+/// Only one thread executes at a time; switching swaps the architectural registers while memory stays shared.
 #[derive(Debug, Clone)]
 pub struct LinuxState {
     pub brk: u64,
     pub next_mmap: u64,
+    threads: BTreeMap<u64, Thread>,
+    current: u64,
+    next_tid: u64,
+    vtime_ns: u64,
+    rng: u64,
 }
 
 impl LinuxState {
@@ -60,7 +106,103 @@ impl LinuxState {
         Self {
             brk: initial_brk,
             next_mmap: MMAP_BASE,
+            threads: BTreeMap::new(),
+            current: 0,
+            next_tid: 2,
+            vtime_ns: 0,
+            rng: 0x9E37_79B9_7F4A_7C15,
         }
+    }
+
+    fn ensure_threads(&mut self, machine: &Machine) {
+        if self.threads.is_empty() {
+            self.threads.insert(
+                1,
+                Thread {
+                    regs: machine.regs.clone(),
+                    status: ThreadStatus::Runnable,
+                    clear_child_tid: 0,
+                },
+            );
+            self.current = 1;
+            self.next_tid = 2;
+        }
+    }
+
+    fn next_runnable(&self, after: u64) -> Option<u64> {
+        let mut wrapped = None;
+        for (tid, thread) in &self.threads {
+            if thread.status == ThreadStatus::Runnable {
+                if *tid > after {
+                    return Some(*tid);
+                }
+                if wrapped.is_none() {
+                    wrapped = Some(*tid);
+                }
+            }
+        }
+        wrapped
+    }
+
+    fn save_current(&mut self, machine: &Machine) {
+        if let Some(thread) = self.threads.get_mut(&self.current) {
+            thread.regs = machine.regs.clone();
+        }
+    }
+
+    fn switch_to(&mut self, machine: &mut Machine, tid: u64) {
+        self.save_current(machine);
+        self.current = tid;
+        if let Some(thread) = self.threads.get(&tid) {
+            machine.regs = thread.regs.clone();
+            machine.regs.exclusive = None;
+        }
+    }
+
+    /// Round-robin preemption at the end of a time slice. The reservation is dropped by `switch_to`.
+    fn rotate(&mut self, machine: &mut Machine) -> bool {
+        match self.next_runnable(self.current) {
+            Some(next) if next != self.current => {
+                self.switch_to(machine, next);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn park_current(&mut self, machine: &mut Machine, status: ThreadStatus) -> Result<()> {
+        if let Some(thread) = self.threads.get_mut(&self.current) {
+            thread.regs = machine.regs.clone();
+            thread.status = status;
+        }
+        let Some(next) = self.next_runnable(self.current) else {
+            return bail("all guest threads are blocked on a futex (deadlock)");
+        };
+        self.current = next;
+        if let Some(thread) = self.threads.get(&next) {
+            machine.regs = thread.regs.clone();
+            machine.regs.exclusive = None;
+        }
+        Ok(())
+    }
+
+    fn wake_futex(&mut self, address: u64, count: u32, bitset: u32) -> u32 {
+        if bitset == 0 {
+            return 0;
+        }
+        let mut woken = 0;
+        for thread in self.threads.values_mut() {
+            if woken >= count {
+                break;
+            }
+            if let ThreadStatus::WaitingFutex { address: wait, bitset: mask } = thread.status {
+                if wait == address && mask & bitset != 0 {
+                    thread.status = ThreadStatus::Runnable;
+                    woken += 1;
+                }
+            }
+        }
+        woken
     }
 }
 
@@ -70,19 +212,25 @@ pub struct Exit {
     pub steps: u64,
 }
 
-/// Runs until the guest exits. The step budget is global, not per syscall, so a guest that loops forever still
-/// stops with a clear error.
+/// Runs until the guest exits. Threads are scheduled cooperatively in fixed 512-instruction slices so even a guest
+/// without syscalls cannot starve its siblings. The step budget is global, not per thread.
 pub fn run<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, max_steps: u64) -> Result<Exit> {
     if max_steps == 0 {
         return bail("guest step budget must be greater than zero");
     }
+    state.ensure_threads(machine);
     let mut total = 0u64;
     loop {
         let remaining = max_steps - total;
-        let (steps, stop) = machine.run(remaining)?;
+        let slice = remaining.min(TIME_SLICE);
+        let (steps, stop) = machine.run(slice)?;
         total += steps;
         if stop == Stop::StepLimit {
-            return bail(format!("guest exceeded its {max_steps}-step budget"));
+            if total >= max_steps {
+                return bail(format!("guest exceeded its {max_steps}-step budget"));
+            }
+            state.rotate(machine);
+            continue;
         }
         if let Some(code) = handle_syscall(machine, host, state)? {
             return Ok(Exit { code, steps: total });
@@ -90,12 +238,249 @@ pub fn run<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState,
     }
 }
 
-/// Services the SVC the machine just stopped on. Returns `Some(exit_code)` for exit/exit_group.
+/// Services the SVC the machine just stopped on. Returns `Some(exit_code)` for the final process exit. A syscall
+/// that blocks or terminates a thread resumes a different thread's register set in `machine` before returning.
 pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState) -> Result<Option<i32>> {
+    state.ensure_threads(machine);
     let number = machine.regs.x(8);
     let arg = |index: u8| machine.regs.x(index);
     match number {
-        NR_EXIT | NR_EXIT_GROUP => return Ok(Some(arg(0) as i32)),
+        NR_EXIT | NR_EXIT_GROUP => {
+            let code = arg(0) as i32;
+            if number == NR_EXIT_GROUP || state.threads.len() <= 1 {
+                return Ok(Some(code));
+            }
+            let current = state.current;
+            let clear_child_tid = state.threads.get(&current).map(|thread| thread.clear_child_tid).unwrap_or(0);
+            state.threads.remove(&current);
+            if clear_child_tid != 0 {
+                let _ = machine.mem.write_u32(clear_child_tid, 0);
+                state.wake_futex(clear_child_tid, u32::MAX, u32::MAX);
+            }
+            if state.threads.is_empty() {
+                return Ok(Some(code));
+            }
+            let Some(next) = state.next_runnable(current) else {
+                return bail("all remaining guest threads are blocked after a thread exit");
+            };
+            state.current = next;
+            if let Some(thread) = state.threads.get(&next) {
+                machine.regs = thread.regs.clone();
+                machine.regs.exclusive = None;
+            }
+            return Ok(None);
+        }
+        NR_GETTID => machine.regs.set_x(0, state.current),
+        NR_SET_TID_ADDRESS => {
+            let address = arg(0);
+            if let Some(thread) = state.threads.get_mut(&state.current) {
+                thread.clear_child_tid = address;
+            }
+            machine.regs.set_x(0, state.current);
+        }
+        NR_SET_ROBUST_LIST => machine.regs.set_x(0, 0),
+        NR_RSEQ => machine.regs.set_x(0, (-ENOSYS) as u64),
+        NR_SCHED_YIELD => {
+            machine.regs.set_x(0, 0);
+            state.rotate(machine);
+            return Ok(None);
+        }
+        NR_CLONE => {
+            let flags = arg(0);
+            let stack = arg(1);
+            let parent_tid = arg(2);
+            let tls = arg(3);
+            let child_tid = arg(4);
+            let result = if flags & CLONE_VM == 0 {
+                -ENOSYS // only threads share the single address space; fork is not supported
+            } else if stack == 0 || stack & 0xF != 0 {
+                -EINVAL
+            } else {
+                let tid = state.next_tid;
+                let mut child = machine.regs.clone();
+                child.set_x(0, 0);
+                child.sp = stack;
+                if flags & CLONE_SETTLS != 0 {
+                    child.tpidr = tls;
+                }
+                child.exclusive = None;
+                let mut failure = None;
+                let mut clear_child_tid = 0;
+                if flags & CLONE_CHILD_SETTID != 0 && child_tid != 0 {
+                    if machine.mem.write_u32(child_tid, tid as u32).is_err() {
+                        failure = Some(-EFAULT);
+                    } else {
+                        clear_child_tid = child_tid;
+                    }
+                }
+                if failure.is_none() && flags & CLONE_CHILD_CLEARTID != 0 {
+                    clear_child_tid = child_tid;
+                }
+                if failure.is_none() && flags & CLONE_PARENT_SETTID != 0 && parent_tid != 0 {
+                    if machine.mem.write_u32(parent_tid, tid as u32).is_err() {
+                        failure = Some(-EFAULT);
+                    }
+                }
+                match failure {
+                    Some(error) => error,
+                    None => {
+                        state.next_tid += 1;
+                        state.threads.insert(
+                            tid,
+                            Thread {
+                                regs: child,
+                                status: ThreadStatus::Runnable,
+                                clear_child_tid,
+                            },
+                        );
+                        tid as i64
+                    }
+                }
+            };
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_FUTEX => {
+            let address = arg(0);
+            let op = arg(1);
+            let value = arg(2);
+            let val3 = arg(5);
+            let command = op & 0x7F;
+            if address & 3 != 0 {
+                machine.regs.set_x(0, (-EINVAL) as u64);
+            } else if command == 0 || command == 9 {
+                let bitset = if command == 9 { val3 as u32 } else { u32::MAX };
+                if command == 9 && bitset == 0 {
+                    machine.regs.set_x(0, (-EINVAL) as u64);
+                } else {
+                    let result = match machine.mem.read_u32(address) {
+                        Err(_) => -EFAULT,
+                        Ok(observed) if observed != value as u32 => -EAGAIN,
+                        Ok(_) => {
+                            machine.regs.set_x(0, 0); // resumed threads return 0 from futex
+                            state.park_current(machine, ThreadStatus::WaitingFutex { address, bitset })?;
+                            return Ok(None);
+                        }
+                    };
+                    machine.regs.set_x(0, result as u64);
+                }
+            } else if command == 1 || command == 10 {
+                let bitset = if command == 10 { val3 as u32 } else { u32::MAX };
+                if command == 10 && bitset == 0 {
+                    machine.regs.set_x(0, (-EINVAL) as u64);
+                } else {
+                    let count = value.min(u32::MAX as u64) as u32;
+                    let woken = state.wake_futex(address, count, bitset);
+                    machine.regs.set_x(0, woken as u64);
+                }
+            } else {
+                machine.regs.set_x(0, (-ENOSYS) as u64);
+            }
+        }
+        NR_MPROTECT => {
+            let result = match machine.mem.protect(arg(0), arg(1), (arg(2) & 7) as u8) {
+                Ok(()) => 0,
+                Err(_) => -ENOMEM,
+            };
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_MADVISE => machine.regs.set_x(0, 0),
+        NR_CLOCK_GETTIME => {
+            let pointer = arg(1);
+            let seconds = state.vtime_ns / 1_000_000_000;
+            let nanoseconds = state.vtime_ns % 1_000_000_000;
+            state.vtime_ns += 1_000_000;
+            let result = match machine
+                .mem
+                .write_u64(pointer, seconds)
+                .and_then(|_| machine.mem.write_u64(pointer.wrapping_add(8), nanoseconds))
+            {
+                Ok(()) => 0,
+                Err(_) => -EFAULT,
+            };
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_CLOCK_GETRES => {
+            let pointer = arg(1);
+            let result = match machine
+                .mem
+                .write_u64(pointer, 0)
+                .and_then(|_| machine.mem.write_u64(pointer.wrapping_add(8), 1))
+            {
+                Ok(()) => 0,
+                Err(_) => -EFAULT,
+            };
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_NANOSLEEP | NR_CLOCK_NANOSLEEP => {
+            let remaining = if number == NR_NANOSLEEP { arg(1) } else { arg(3) };
+            if remaining != 0 {
+                let _ = machine.mem.write_u64(remaining, 0);
+                let _ = machine.mem.write_u64(remaining.wrapping_add(8), 0);
+            }
+            machine.regs.set_x(0, 0);
+        }
+        NR_RT_SIGACTION => {
+            let old = arg(2);
+            let result = if old != 0 {
+                let zeros = [0u8; 32];
+                match machine.mem.write(old, &zeros) {
+                    Ok(()) => 0,
+                    Err(_) => -EFAULT,
+                }
+            } else {
+                0
+            };
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_RT_SIGPROCMASK => {
+            let old = arg(2);
+            let result = if old != 0 {
+                match machine.mem.write(old, &[0u8; 8]) {
+                    Ok(()) => 0,
+                    Err(_) => -EFAULT,
+                }
+            } else {
+                0
+            };
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_PRLIMIT64 => {
+            let old = arg(3);
+            let result = if old != 0 {
+                let (current, maximum) = if arg(1) == 3 { (8 * 1024 * 1024u64, 8 * 1024 * 1024u64) } else { (1024, 4096) };
+                match machine
+                    .mem
+                    .write_u64(old, current)
+                    .and_then(|_| machine.mem.write_u64(old.wrapping_add(8), maximum))
+                {
+                    Ok(()) => 0,
+                    Err(_) => -EFAULT,
+                }
+            } else {
+                0
+            };
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_GETRANDOM => {
+            let pointer = arg(0);
+            let length = arg(1);
+            let result = if length > 1024 * 1024 {
+                -EINVAL
+            } else {
+                let mut bytes = vec![0u8; length as usize];
+                for byte in &mut bytes {
+                    state.rng ^= state.rng << 13;
+                    state.rng ^= state.rng >> 7;
+                    state.rng ^= state.rng << 17;
+                    *byte = state.rng as u8;
+                }
+                match machine.mem.write(pointer, &bytes) {
+                    Ok(()) => length as i64,
+                    Err(_) => -EFAULT,
+                }
+            };
+            machine.regs.set_x(0, result as u64);
+        }
         NR_GETPID => machine.regs.set_x(0, 1), // the guest is its own init in this single-process machine
         NR_WRITE => {
             let (fd, address, count) = (arg(0), arg(1), arg(2).min(MAX_IO));
@@ -552,5 +937,84 @@ mod tests {
         machine.regs.set_x(0, 1); // stdout is a character device
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0o020620, machine.mem.read_u32(0x2000 + 16).unwrap());
+    }
+
+    #[test]
+    fn clone_spawns_a_thread_that_shares_memory_and_a_futex_wakes_its_parent() {
+        let mut memory = crate::emu::memory::Memory::new();
+        memory.map(0x3000, 8192, READ | WRITE).unwrap();
+        memory.write_u32(0x3000, 7).unwrap();
+        let mut machine = Machine::new(memory, 0x1000, 0x8000);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0);
+        machine.regs.set_x(8, NR_CLONE);
+        machine.regs.set_x(0, CLONE_VM | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID);
+        machine.regs.set_x(1, 0x5000);
+        machine.regs.set_x(2, 0x3008);
+        machine.regs.set_x(3, 0x3400);
+        machine.regs.set_x(4, 0x300C);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(2, machine.regs.x(0));
+        assert_eq!(2, machine.mem.read_u32(0x3008).unwrap());
+        assert_eq!(2, state.threads.len());
+        let child = state.threads.get(&2).unwrap();
+        assert_eq!(0x5000, child.regs.sp);
+        assert_eq!(0x3400, child.regs.tpidr);
+        assert_eq!(0, child.regs.x(0));
+
+        machine.regs.set_x(8, NR_FUTEX);
+        machine.regs.set_x(0, 0x3000);
+        machine.regs.set_x(1, 0);
+        machine.regs.set_x(2, 7);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(2, state.current);
+        assert_eq!(
+            ThreadStatus::WaitingFutex {
+                address: 0x3000,
+                bitset: u32::MAX
+            },
+            state.threads.get(&1).unwrap().status
+        );
+
+        machine.regs.set_x(8, NR_FUTEX);
+        machine.regs.set_x(0, 0x3000);
+        machine.regs.set_x(1, 1);
+        machine.regs.set_x(2, 1);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(1, machine.regs.x(0));
+        assert_eq!(ThreadStatus::Runnable, state.threads.get(&1).unwrap().status);
+
+        machine.regs.set_x(8, NR_EXIT);
+        machine.regs.set_x(0, 0);
+        assert!(handle_syscall(&mut machine, &mut host, &mut state).unwrap().is_none());
+        assert_eq!(1, state.current);
+        assert!(!state.threads.contains_key(&2));
+        assert_eq!(0, machine.mem.read_u32(0x300C).unwrap());
+        assert_eq!(0, machine.regs.x(0));
+    }
+
+    #[test]
+    fn clone_without_shared_memory_and_mismatched_futex_waits_fail_cleanly() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0x1000, 0x8000);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0);
+        machine.regs.set_x(8, NR_CLONE);
+        machine.regs.set_x(0, 0);
+        machine.regs.set_x(1, 0x5000);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-ENOSYS) as u64, machine.regs.x(0));
+        assert_eq!(1, state.threads.len());
+
+        let mut memory = crate::emu::memory::Memory::new();
+        memory.map(0x3000, 4096, READ | WRITE).unwrap();
+        memory.write_u32(0x3000, 9).unwrap();
+        let mut machine = Machine::new(memory, 0x1000, 0x8000);
+        machine.regs.set_x(8, NR_FUTEX);
+        machine.regs.set_x(0, 0x3000);
+        machine.regs.set_x(1, 0);
+        machine.regs.set_x(2, 7);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-EAGAIN) as u64, machine.regs.x(0));
+        assert_eq!(ThreadStatus::Runnable, state.threads.get(&1).unwrap().status);
     }
 }

@@ -10,6 +10,22 @@ pub(crate) fn execute(machine: &mut Machine, insn: u32, pc: u64) -> Option<Resul
     if insn & 0x1F00_0000 == 0x1000_0000 {
         return Some(address_relative(machine, insn, pc));
     }
+    if insn & 0xFF00_0000 == 0xD500_0000 && insn & 0xFFFF_F01F == 0xD503_301F {
+        let opc2 = (insn >> 5) & 7;
+        if matches!(opc2, 4..=6) {
+            return Some(Ok(false)); // DSB, DMB, ISB: single-core cooperative scheduling needs no barrier
+        }
+    }
+    if insn & 0xFFFF_F01F == 0xD503_201F {
+        return Some(Ok(false)); // YIELD, WFE, WFI, SEV, SEVL and the other architectural hints
+    }
+    if insn == 0xD503_3F5F {
+        machine.regs.exclusive = None;
+        return Some(Ok(false)); // CLREX
+    }
+    if insn & 0x3F00_0000 == 0x0800_0000 && (insn >> 21) & 1 == 0 {
+        return Some(exclusive_or_ordered(machine, insn));
+    }
     if insn & 0xBF00_FC00 == 0x0E00_0C00 {
         return Some(duplicate_lane(machine, insn));
     }
@@ -158,6 +174,76 @@ fn vector_transfer(machine: &mut Machine, insn: u32, address: u64) -> Result<boo
         }
     }
     Ok(false)
+}
+
+/// Load/store exclusive (LDXR/LDAXR/STXR/STLXR) and single-copy ordered accesses (LDAR/STLR).
+/// Field layout: size[31:30] 001000[29:24] o2[23] L[22] o1[21] Rs[20:16] o0[15] Rt2[14:10] Rn[9:5] Rt[4:0].
+fn exclusive_or_ordered(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let size = (insn >> 30) & 3;
+    let ordered = (insn >> 23) & 1 != 0;
+    let load = (insn >> 22) & 1 != 0;
+    let rs = ((insn >> 16) & 31) as u8;
+    let rt2 = (insn >> 10) & 31;
+    let rn = ((insn >> 5) & 31) as u8;
+    let rt = (insn & 31) as u8;
+    let acquire_release = (insn >> 15) & 1 != 0;
+    if rt2 != 31 || rn == 31 {
+        return bail("unsupported exclusive pair or SP-based exclusive encoding");
+    }
+    let address = machine.regs.x(rn);
+    if ordered {
+        if rs != 31 || !acquire_release {
+            return bail("unallocated ordered load/store encoding");
+        }
+        if load {
+            let value = read_sized(machine, address, size)?;
+            machine.regs.set_x(rt, value);
+        } else {
+            let value = machine.regs.x(rt);
+            write_sized(machine, address, size, value)?;
+        }
+        return Ok(false);
+    }
+    if load {
+        if rs != 31 {
+            return bail("unallocated load-exclusive encoding");
+        }
+        let value = read_sized(machine, address, size)?;
+        machine.regs.exclusive = Some(address);
+        machine.regs.set_x(rt, value);
+        return Ok(false);
+    }
+    if rs == 31 {
+        return bail("unallocated store-exclusive encoding");
+    }
+    let stored = if machine.regs.exclusive == Some(address) {
+        let value = machine.regs.x(rt);
+        write_sized(machine, address, size, value)?;
+        0
+    } else {
+        1
+    };
+    machine.regs.exclusive = None;
+    machine.regs.set_x(rs, stored);
+    Ok(false)
+}
+
+fn read_sized(machine: &Machine, address: u64, size: u32) -> Result<u64> {
+    Ok(match size {
+        0 => machine.mem.read_u8(address)? as u64,
+        1 => machine.mem.read_u16(address)? as u64,
+        2 => machine.mem.read_u32(address)? as u64,
+        _ => machine.mem.read_u64(address)?,
+    })
+}
+
+fn write_sized(machine: &mut Machine, address: u64, size: u32, value: u64) -> Result<()> {
+    match size {
+        0 => machine.mem.write_u8(address, value as u8),
+        1 => machine.mem.write_u16(address, value as u16),
+        2 => machine.mem.write_u32(address, value as u32),
+        _ => machine.mem.write_u64(address, value),
+    }
 }
 
 fn address_relative(machine: &mut Machine, insn: u32, pc: u64) -> Result<bool> {

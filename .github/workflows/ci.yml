@@ -84,6 +84,27 @@ jobs:
             exit 1
           fi
 
+      - name: Build and run the pthread guest
+        shell: bash
+        run: |
+          set -o pipefail
+          exec > >(tee guest-e4-threads.setup.log) 2>&1
+          set -x
+          clang --target=aarch64-linux-musl -fuse-ld=lld -static -O1 -pthread \
+            -isystem /usr/include/aarch64-linux-musl \
+            -B/usr/lib/aarch64-linux-musl -B/usr/lib/gcc-cross/aarch64-linux-gnu/15 \
+            -L/usr/lib/aarch64-linux-musl -L/usr/lib/gcc-cross/aarch64-linux-gnu/15 \
+            -o guest-e4-threads tests/guest/e4_threads.c
+          set +e
+          target/release/aemu exec guest-e4-threads > guest-e4-threads.out 2> guest-e4-threads.run.log
+          status=$?
+          set -e
+          cat guest-e4-threads.out guest-e4-threads.run.log
+          if [ "$status" -ne 0 ] || [ "$(cat guest-e4-threads.out)" != "threads ok 100 3" ]; then
+            llvm-objdump -d guest-e4-threads > guest-e4-threads.disassembly
+            exit 1
+          fi
+
       - name: Binary size and start-up time
         shell: bash
         run: |
@@ -108,6 +129,10 @@ jobs:
             guest-e3-musl.out
             guest-e3-musl.run.log
             guest-e3-musl.disassembly
+            guest-e4-threads.setup.log
+            guest-e4-threads.out
+            guest-e4-threads.run.log
+            guest-e4-threads.disassembly
 
       - name: Upload the Linux binary
         uses: actions/upload-artifact@v4
