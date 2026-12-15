@@ -131,6 +131,9 @@ jobs:
             llvm-objdump -d guest-e5-dynamic > guest-e5-dynamic.disassembly
             llvm-objdump -d "$LDSO" > guest-e5-ldso.disassembly
             llvm-objdump -d /usr/lib/aarch64-linux-musl/libc.so > guest-e5-libc.disassembly
+            llvm-readelf -h -l -d -r -sW "$LDSO" > guest-e5-ldso.elf.txt
+            llvm-readelf -h -l -d -r guest-e5-dynamic > guest-e5-dynamic.elf.txt
+            llvm-objdump -s -j .got -j .got.plt -j .dynamic "$LDSO" > guest-e5-ldso.data.txt
             exit 1
           fi
 
@@ -168,6 +171,9 @@ jobs:
             guest-e5-dynamic.disassembly
             guest-e5-ldso.disassembly
             guest-e5-libc.disassembly
+            guest-e5-ldso.elf.txt
+            guest-e5-dynamic.elf.txt
+            guest-e5-ldso.data.txt
 
       - name: Upload the Linux binary
         uses: actions/upload-artifact@v4
