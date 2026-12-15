@@ -49,7 +49,7 @@ impl Elf {
         if bytes[6] != 1 {
             return bail("ELF header has an unsupported version");
         }
-        let elf_type = u16_at(bytes, 14)?;
+        let elf_type = u16_at(bytes, 16)?;
         if elf_type != 2 && elf_type != 3 {
             return bail(format!("ELF type {elf_type} is not an executable or shared object"));
         }
@@ -150,8 +150,7 @@ mod tests {
     fn sample() -> Vec<u8> {
         let mut bytes = vec![0; 64 + 56 + 4];
         bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-        bytes[14..16].copy_from_slice(&2u16.to_le_bytes());
-        bytes[16..18].copy_from_slice(&1u16.to_le_bytes());
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes());
         bytes[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
         bytes[20..24].copy_from_slice(&1u32.to_le_bytes());
         bytes[24..32].copy_from_slice(&0x40_0078u64.to_le_bytes());
