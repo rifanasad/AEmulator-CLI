@@ -176,12 +176,18 @@ impl Machine {
             0x811DC if relocation == 0xCFFA8 => {
                 eprintln!("trace find_sym result: sym={:#x} dso={:#x}", self.regs.x(0), self.regs.x(1))
             }
-            0x81028 if relocation == 0xCFFA8 => eprintln!(
-                "trace symbol accepted: sym={:#x} dso={:#x} value={:#x}",
-                self.regs.x(13),
-                self.regs.x(15),
-                self.mem.read_u64(self.regs.x(13) + 8).unwrap_or(0)
-            ),
+            0x81028 | 0x81034 | 0x8103C | 0x81048 | 0x81050 | 0x81060 | 0x81220 | 0x81268 | 0x812A4 | 0x812D8 | 0x81080
+                if relocation == 0xCFFA8 =>
+            {
+                eprintln!(
+                    "trace switch: pc={:#x} w27={:#x} nzcv={:?} x0={:#x} x1={:#x}",
+                    pc,
+                    self.regs.x(27),
+                    self.regs.nzcv,
+                    self.regs.x(0),
+                    self.regs.x(1)
+                )
+            }
             0x81368 => {
                 let address = self.regs.x(28).wrapping_add(self.regs.x(4));
                 if (DYNAMIC_BASE + 0xCFF00..DYNAMIC_BASE + 0xD0000).contains(&address) {
