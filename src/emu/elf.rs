@@ -138,7 +138,9 @@ fn u64_at(bytes: &[u8], at: usize) -> Result<u64> {
     let raw = bytes
         .get(at..at + 8)
         .ok_or_else(|| Error::new("ELF field extends beyond the file"))?;
-    Ok(u64::from_le_bytes(raw.try_into().map_err(|_| Error::new("ELF field has the wrong width"))?))
+    Ok(u64::from_le_bytes(
+        raw.try_into().map_err(|_| Error::new("ELF field has the wrong width"))?,
+    ))
 }
 
 #[cfg(test)]

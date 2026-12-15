@@ -261,7 +261,10 @@ impl Host for StdHost {
             1 => options.write(true),
             _ => options.read(true).write(true),
         };
-        options.create(flags & 0x40 != 0).truncate(flags & 0x200 != 0).append(flags & 0x400 != 0);
+        options
+            .create(flags & 0x40 != 0)
+            .truncate(flags & 0x200 != 0)
+            .append(flags & 0x400 != 0);
         match options.open(path) {
             Ok(file) => {
                 let fd = self.next_fd;

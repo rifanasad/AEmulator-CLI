@@ -45,10 +45,7 @@ impl Memory {
         };
         let mut page = start;
         while page < end {
-            self.pages
-                .entry(page)
-                .or_insert_with(|| Page::new(permissions))
-                .permissions |= permissions;
+            self.pages.entry(page).or_insert_with(|| Page::new(permissions)).permissions |= permissions;
             page += PAGE_SIZE;
         }
         Ok(())

@@ -171,8 +171,8 @@ impl Machine {
         let rd = (insn & 31) as u8;
         let mask = width_mask(is64);
         let value = match opc {
-            0 => (!imm) & mask,                       // MOVN
-            2 => imm & mask,                          // MOVZ
+            0 => (!imm) & mask,                                          // MOVN
+            2 => imm & mask,                                             // MOVZ
             3 => (self.regs.x(rd) & !(0xFFFFu64 << shift) | imm) & mask, // MOVK
             _ => return bail("move-wide opcode 1 does not exist"),
         };
@@ -271,7 +271,11 @@ impl Machine {
         let address = base.wrapping_add(offset);
         let rt = (insn & 31) as u8;
         if load {
-            let value = if is64 { self.mem.read_u64(address)? } else { self.mem.read_u32(address)? as u64 };
+            let value = if is64 {
+                self.mem.read_u64(address)?
+            } else {
+                self.mem.read_u32(address)? as u64
+            };
             self.regs.set_x(rt, value);
         } else {
             let value = self.regs.x(rt);
@@ -311,21 +315,21 @@ fn branch_target(pc: u64, immediate: u32, bits: u32) -> u64 {
 fn condition_met(regs: &Registers, cond: u8) -> bool {
     let f = &regs.nzcv;
     match cond {
-        0 => f.zero,                          // EQ
-        1 => !f.zero,                         // NE
-        2 => f.carry,                         // CS/HS
-        3 => !f.carry,                        // CC/LO
-        4 => f.negative,                      // MI
-        5 => !f.negative,                     // PL
-        6 => f.overflow,                      // VS
-        7 => !f.overflow,                     // VC
-        8 => f.carry && !f.zero,              // HI
-        9 => !f.carry || f.zero,              // LS
-        10 => f.negative == f.overflow,       // GE
-        11 => f.negative != f.overflow,       // LT
+        0 => f.zero,                               // EQ
+        1 => !f.zero,                              // NE
+        2 => f.carry,                              // CS/HS
+        3 => !f.carry,                             // CC/LO
+        4 => f.negative,                           // MI
+        5 => !f.negative,                          // PL
+        6 => f.overflow,                           // VS
+        7 => !f.overflow,                          // VC
+        8 => f.carry && !f.zero,                   // HI
+        9 => !f.carry || f.zero,                   // LS
+        10 => f.negative == f.overflow,            // GE
+        11 => f.negative != f.overflow,            // LT
         12 => !f.zero && f.negative == f.overflow, // GT
         13 => f.zero || f.negative != f.overflow,  // LE
-        _ => true,                            // AL / NV
+        _ => true,                                 // AL / NV
     }
 }
 

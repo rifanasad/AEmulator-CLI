@@ -33,14 +33,21 @@ fn e1_fibonacci_matches_hand_computed_values() {
     let machine = run_e1(&guest::FIBONACCI);
     for (index, expected) in guest::FIBONACCI_EXPECTED.iter().enumerate() {
         let address = guest::FIBONACCI_BUFFER_ADDR + (index as u64) * 8;
-        assert_eq!(*expected, machine.mem.read_u64(address).unwrap(), "wrong Fibonacci value at slot {index}");
+        assert_eq!(
+            *expected,
+            machine.mem.read_u64(address).unwrap(),
+            "wrong Fibonacci value at slot {index}"
+        );
     }
 }
 
 #[test]
 fn e1_bl_and_ret_preserve_control_flow_and_result() {
     let machine = run_e1(&guest::SUBROUTINE);
-    assert_eq!(guest::SUBROUTINE_EXPECTED, machine.mem.read_u64(guest::SUBROUTINE_RESULT_ADDR).unwrap());
+    assert_eq!(
+        guest::SUBROUTINE_EXPECTED,
+        machine.mem.read_u64(guest::SUBROUTINE_RESULT_ADDR).unwrap()
+    );
     assert_eq!(0x1010, machine.regs.x(30), "BL must link to the instruction after itself");
 }
 

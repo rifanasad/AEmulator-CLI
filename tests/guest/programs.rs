@@ -58,12 +58,12 @@ pub const LITERAL_RESULT_ADDR: u64 = 0x2000;
 pub const LITERAL_EXPECTED: u64 = 0x12345678DEADBEEF;
 
 pub const LITERAL: [u32; 6] = [
-    0xD2840004,     // movz x4, #0x2000 ; result slot
-    0x58000060,     // ldr  x0, magic   ; -> index 4                 (LDR literal: 0x58000000 | imm19 = 4 - 1 = 3 <<5 | Rt=0)
-    0xF9000080,     // str  x0, [x4]
-    0xD4000001,     // svc  #0
-    0xDEADBEEF,     // magic: low word
-    0x12345678,     // magic: high word
+    0xD2840004, // movz x4, #0x2000 ; result slot
+    0x58000060, // ldr  x0, magic   ; -> index 4                 (LDR literal: 0x58000000 | imm19 = 4 - 1 = 3 <<5 | Rt=0)
+    0xF9000080, // str  x0, [x4]
+    0xD4000001, // svc  #0
+    0xDEADBEEF, // magic: low word
+    0x12345678, // magic: high word
 ];
 
 /// E2: openat(AT_FDCWD, path, O_RDONLY) -> read -> write(1) -> close -> exit(0).
