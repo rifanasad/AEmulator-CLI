@@ -47,6 +47,16 @@ akan menjadi kernel yang benar.
   variabel, CLZ, EXTR/ROR, scalar FP/FMOV/MOVI/ORR vektor, dan SMADDL/SMSUBL/SMULH/UMADDL/UMSUBL/UMULH). Decode
   `op31` yang sebelumnya salah membaca UMULH sebagai MADD diperbaiki dengan test encoding dan perilaku turunan
   tangan; kesalahan itulah yang membuat output `printf` guest rusak sebelum perbaikan.
+- **E5 — TERVERIFIKASI** pada run GitHub Actions **49627246353** (commit `426523a`): strict fmt, clippy `-D warnings`,
+  32 unit + 10 E3 + 12 E4 + 7 guest test, release build, dan guest E3/E4 tetap hijau. CI membuktikan binary
+  `guest-e5-dynamic` adalah ET_DYN/PIE dengan `PT_INTERP` dan `DT_NEEDED libc.so`. Emulator menjalankan
+  `/lib/ld-musl-aarch64.so.1 --library-path /usr/lib/aarch64-linux-musl ./guest-e5-dynamic`; dynamic linker guest
+  yang memetakan program/libc dan melakukan seluruh relocasi, bukan loader host. Output persis
+  `hello from dynamic musl`, exit 0 setelah 29.416 instruksi. Cakupan: load bias ET_DYN, argv dan auxv lengkap untuk
+  ldso, file-backed `mmap`/`pread64`, serta `MAP_FIXED` yang mengganti isi dan izin mapping. Bug decoder yang ditemukan lewat trace
+  relocasi juga diperbaiki: `ANDS/BICS` immediate sebelumnya hanya mengubah flag dan tidak menulis `Rd` (`w27` tipe
+  `GLOB_DAT` tetap nol); test regresi membuktikan penulisan tujuan dan perilaku `TST` (`Rd = XZR`). Subset NEON/FP
+  yang dipakai binary nyata tetap dilindungi test DUP, load/store vektor, MOVI/ORR, FMOV dan scalar FP.
 
 ## Tangga milestone
 
