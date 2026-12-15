@@ -103,7 +103,7 @@ pub fn partition_for_name(name: &str) -> Option<String> {
 }
 
 pub fn detect_image_format(path: &Path) -> Result<ImageFormat> {
-    let mut file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.take(1084).read_to_end(&mut bytes)?;
     let count = bytes.len();
@@ -155,7 +155,7 @@ pub fn verify_md5_source(path: &Path) -> Result<(PathBuf, Option<u64>, Option<St
         ));
     }
 
-    let mut sidecar_file = std::fs::File::open(path)?;
+    let sidecar_file = std::fs::File::open(path)?;
     let mut sidecar_bytes = Vec::new();
     sidecar_file.take(4097).read_to_end(&mut sidecar_bytes)?;
     if sidecar_bytes.len() > 4096 {
@@ -190,7 +190,7 @@ pub fn verify_md5_source(path: &Path) -> Result<(PathBuf, Option<u64>, Option<St
 }
 
 fn has_tar_magic(path: &Path) -> Result<bool> {
-    let mut file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.take(262).read_to_end(&mut bytes)?;
     Ok(bytes.len() >= 262 && &bytes[257..262] == b"ustar")
