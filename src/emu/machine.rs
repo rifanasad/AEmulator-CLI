@@ -326,19 +326,17 @@ impl Machine {
             }
             return Ok(false);
         }
-        if size == 3 {
-            if opc == 2 {
-                return Ok(false); // PRFM: a prefetch hint with no architectural effect here
-            }
-            return bail("unallocated load encoding for a 64-bit operand");
+        if size == 3 && opc == 2 {
+            return Ok(false); // PRFM: a prefetch hint with no architectural effect here
         }
-        if size == 2 && opc == 3 {
-            return bail("unallocated 32-bit signed load encoding");
+        if opc == 3 && size >= 2 {
+            return bail("unallocated signed load encoding");
         }
         let raw = match size {
             0 => self.mem.read_u8(address)? as u64,
             1 => self.mem.read_u16(address)? as u64,
-            _ => self.mem.read_u32(address)? as u64,
+            2 => self.mem.read_u32(address)? as u64,
+            _ => self.mem.read_u64(address)?,
         };
         let width = 8 << size;
         let signed = ((raw << (64 - width)) as i64 >> (64 - width)) as u64;

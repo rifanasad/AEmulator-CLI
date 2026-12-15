@@ -135,7 +135,7 @@ fn unscaled_signed_loads_match_their_opc_width() {
         0xD2840004, // movz x4, #0x2000
         0x128FFFE0, // movn w0, #0x7FFF => 0xFFFF_8000
         0xB9000080, // str  w0, [x4]
-        0xD2800102, // movz x2, #0x80
+        0xD2801002, // movz x2, #0x80
         0x39001082, // strb w2, [x4, #4]
         0xD2840088, // movz x8, #0x2004
         0xB89FC107, // ldursw x7, [x8, #-4]          => 0xFFFF_FFFF_FFFF_8000

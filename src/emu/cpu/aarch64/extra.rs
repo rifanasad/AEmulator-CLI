@@ -486,7 +486,7 @@ fn unscaled(machine: &mut Machine, insn: u32) -> Result<bool> {
     Ok(false)
 }
 
-/// Shared by unscaled and register-offset forms. `opc` selects store, unsigned load, signed-to-32, signed-to-64.
+/// Shared by unscaled and register-offset forms. `opc` selects store, unsigned load, signed 64-bit result, signed 32-bit result.
 fn transfer(machine: &mut Machine, insn: u32, address: u64) -> Result<bool> {
     let size = (insn >> 30) & 3;
     let opc = (insn >> 22) & 3;
@@ -501,19 +501,17 @@ fn transfer(machine: &mut Machine, insn: u32, address: u64) -> Result<bool> {
         }
         return Ok(false);
     }
-    if size == 3 {
-        if opc == 2 {
-            return Ok(false); // PRFUM/PRFM: a prefetch hint with no architectural effect here
-        }
-        return bail("unallocated load encoding for a 64-bit operand");
+    if size == 3 && opc == 2 {
+        return Ok(false); // PRFUM/PRFM: a prefetch hint with no architectural effect here
     }
-    if size == 2 && opc == 3 {
-        return bail("unallocated 32-bit signed load encoding");
+    if opc == 3 && size >= 2 {
+        return bail("unallocated signed load encoding");
     }
     let (value, width) = match size {
         0 => (machine.mem.read_u8(address)? as u64, 8),
         1 => (machine.mem.read_u16(address)? as u64, 16),
-        _ => (machine.mem.read_u32(address)? as u64, 32),
+        2 => (machine.mem.read_u32(address)? as u64, 32),
+        _ => (machine.mem.read_u64(address)?, 64),
     };
     let result = match opc {
         1 => value,
