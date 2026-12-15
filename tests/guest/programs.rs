@@ -17,7 +17,7 @@ pub const FIBONACCI_EXPECTED: [u64; 10] = [0, 1, 1, 2, 3, 5, 8, 13, 21, 34];
 /// Instruction words for the Fibonacci program (loop = the STR at index 4).
 pub const FIBONACCI: [u32; 13] = [
     0xD2800000, // movz x0, #0          ; prev = 0                     (MOVZ base 0xD2800000 | imm16<<5 | Rd)
-    0xD2800001, // movz x1, #1          ; curr = 1
+    0xD2800021, // movz x1, #1          ; curr = 1                     (1<<5 = 0x20, plus Rd = 1)
     0xD2800142, // movz x2, #10         ; n = 10                       (10<<5 = 0x140)
     0xD2840004, // movz x4, #0x2000     ; buf                          (0x2000<<5 = 0x40000)
     0xF9000080, // str  x0, [x4]        ; *buf = prev                  (STR 64-bit unsigned offset: 0xF9000000 | Rn=4<<5 | Rt=0)
