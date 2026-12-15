@@ -111,8 +111,8 @@ fn logical_immediate(machine: &mut Machine, insn: u32) -> Result<bool> {
     let is64 = insn & 0x8000_0000 != 0;
     let opc = (insn >> 29) & 3;
     let n = insn & 0x0040_0000 != 0;
-    let immr = ((insn >> 16) & 0x3F) as u32;
-    let imms = ((insn >> 10) & 0x3F) as u32;
+    let immr = (insn >> 16) & 0x3F;
+    let imms = (insn >> 10) & 0x3F;
     let immediate = decode_bitmask(is64, n, immr, imms)?;
     let rn = machine.regs.x(((insn >> 5) & 31) as u8);
     let rd = (insn & 31) as u8;
