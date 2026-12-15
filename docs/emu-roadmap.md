@@ -36,6 +36,17 @@ akan menjadi kernel yang benar.
   PAC/BTI NOP), syscall `readv`/`writev`, serta decode field `opc` load/store untuk LDRSB/LDRSH/LDRSW dan PRFM.
   Selama verifikasi diperbaiki: aritmetika SP yang menimpa register umum, urutan signedness `opc` load/store, dan
   encoding fixture MOVZ yang keliru (audit dua arah).
+- **E4 — TERVERIFIKASI** pada run GitHub Actions **49588221664** (commit `27ccb13`; bukti fungsional pertama di run
+  **49581312998** commit `876b8fd`): `cargo fmt --all -- --check` ketat (langkah auto-rustfmt sementara sudah
+  dihapus), clippy `-D warnings`, 30 unit + 9 E3 + 12 E4 + 7 guest test, release build, dan guest E3 tetap hijau.
+  Guest pthread statis musl `tests/guest/e4_threads.c` mencetak persis `threads ok 100 3` dan exit 0 setelah 10.342
+  instruksi: dua worker masing-masing menaikkan counter 50 kali di bawah mutex, lalu join mengembalikan 1 dan 2.
+  Cakupan E4: scheduler kooperatif round-robin (time slice 512), TLS TPIDR_EL0 per thread, `clone`, `futex`,
+  `gettid`, `set_tid_address`, `set_robust_list`, `rseq` (`-ENOSYS`), `sched_yield`, signal/limit/random/clock/
+  sleep syscalls, LDXR/LDAXR/STXR/STLXR/LDAR/STLR + barrier/CLREX, serta instruksi libc tambahan (ADC/SBC, shift
+  variabel, CLZ, EXTR/ROR, scalar FP/FMOV/MOVI/ORR vektor, dan SMADDL/SMSUBL/SMULH/UMADDL/UMSUBL/UMULH). Decode
+  `op31` yang sebelumnya salah membaca UMULH sebagai MADD diperbaiki dengan test encoding dan perilaku turunan
+  tangan; kesalahan itulah yang membuat output `printf` guest rusak sebelum perbaikan.
 
 ## Tangga milestone
 

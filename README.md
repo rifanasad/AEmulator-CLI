@@ -12,12 +12,14 @@ The released `main` branch remains the separate machine-control CLI. This branch
 - Checked ELF64 little-endian AArch64 parsing and static PT_LOAD loading.
 - A bounded AArch64 integer interpreter with compiler coverage: move-wide, logic, arithmetic, flags, branches,
   link/return, literal/unsigned-offset/unscaled/register-offset loads and stores, load/store pairs with pre/post-index,
-  conditional compare/select, bitfield, multiply/divide, logical immediates, shifted/extended register forms, a small
-  NEON subset, TPIDR_EL0, and PAC/BTI hints treated as NOP. Unsupported encodings fail with their address and word.
-- A small Linux syscall layer: `write`, `read`, `readv`, `writev`, `openat`, `close`, `fstat`, `brk`, anonymous
-  `mmap`, `munmap`, `getpid`, `exit`/`exit_group`; unknown syscalls return `-ENOSYS`.
+  conditional compare/select, bitfield, multiply/divide including long and high-half forms, exclusive/ordered atomics,
+  logical immediates, shifted/extended register forms, scalar FP and a small NEON subset, TPIDR_EL0, and PAC/BTI hints
+  treated as NOP. Unsupported encodings fail with their address and word.
+- A Linux syscall layer for files, memory, clocks, signals, random data and thread lifecycle, plus a cooperative
+  round-robin guest scheduler with per-thread TLS and futex sleep/wake. Unknown syscalls return `-ENOSYS`.
 - Hand-assembled guest tests for Fibonacci, subroutines, literal loads, exact stdout/exit status and file I/O, plus
-  CI-built clang freestanding and static AArch64 musl `puts` guests (`hello from clang`, `hello from musl`).
+  CI-built clang freestanding and static AArch64 musl guests: `hello from clang`, `hello from musl`, and a two-pthread
+  mutex/join program that prints exactly `threads ok 100 3`.
 
 See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
 [docs/engine-direction.md](docs/engine-direction.md) for the architectural decision.
@@ -54,9 +56,11 @@ src/
 tests/
   guest_programs.rs       end-to-end E1/E2 checks
   guest/programs.rs       hand-assembled programs and expected results
-  e3_instructions.rs      hand-derived instruction proofs
+  e3_instructions.rs      hand-derived E3 instruction proofs
+  e4_threads.rs           hand-derived E4 instruction and atomic proofs
   guest/e3_hello.c        freestanding clang guest
   guest/e3_musl_hello.c   static AArch64 musl guest
+  guest/e4_threads.c      static musl pthread mutex/join guest
 docs/                     architecture decision and milestone evidence
 .github/workflows/ci.yml  formatting, clippy, tests, release build
 ```
@@ -67,11 +71,13 @@ compatibility claim without the E7 evidence.
 
 ## CI evidence
 
-**E0–E3 are green in run [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189)** at
-commit `e1ab004`: strict `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all unit, instruction and
-guest tests (25 + 9 + 7), a release build, the clang freestanding guest (`hello from clang`) and the CI-built static
-AArch64 musl guest (`hello from musl`, exit 0 after 952 instructions). The first E3 proof landed in run
-[49552634047](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49552634047) at commit `c673f70`; E0–E2 were first
-verified in run [49479868717](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49479868717) at commit `5e23abe`.
-Test logs are uploaded and the Linux binary is available as a build artifact. A green run is required before marking a
-roadmap milestone complete.
+**E0–E4 are green in run [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664)** at
+commit `27ccb13`: strict `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 30 unit + 9 E3 + 12 E4 +
+7 guest tests, a release build, the clang freestanding guest (`hello from clang`), the static AArch64 musl guest
+(`hello from musl`), and the static musl pthread guest (`threads ok 100 3`, exit 0 after 10,342 instructions). The
+first E4 pthread proof landed in run [49581312998](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49581312998)
+at commit `876b8fd`; E0–E3 were previously verified in run
+[49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
+run [49479868717](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49479868717) at commit `5e23abe`. Test logs
+are uploaded and the Linux binary is available as a build artifact. A green run is required before marking a roadmap
+milestone complete.
