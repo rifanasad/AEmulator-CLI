@@ -25,7 +25,7 @@ pub(crate) fn execute(machine: &mut Machine, insn: u32, pc: u64) -> Option<Resul
     if insn & 0x1FE0_0000 == 0x1A80_0000 {
         return Some(select(machine, insn));
     }
-    if insn & 0x1F80_0000 == 0x1380_0000 {
+    if insn & 0x1F80_0000 == 0x1300_0000 {
         return Some(bitfield(machine, insn));
     }
     if insn & 0x3B20_0000 == 0x3820_0000 && insn & 0x0C00 == 0x0800 {
