@@ -11,7 +11,6 @@
 ///
 /// Memory layout: code at 0x1000, output buffer at 0x2000 (ten u64 slots).
 /// After running until the final SVC, the buffer must contain fib(0)..fib(9).
-pub const FIBONACCI_CODE_ADDR: u64 = 0x1000;
 pub const FIBONACCI_BUFFER_ADDR: u64 = 0x2000;
 pub const FIBONACCI_EXPECTED: [u64; 10] = [0, 1, 1, 2, 3, 5, 8, 13, 21, 34];
 
@@ -72,7 +71,6 @@ pub const LITERAL: [u32; 6] = [
 /// Expected: stdout is exactly the file contents (up to 64 bytes) and exit code 0.
 /// Syscalls: openat = 56, read = 63, write = 64, close = 57, exit = 93.
 pub const READFILE_PATH_ADDR: u64 = 0x3000;
-pub const READFILE_BUFFER_ADDR: u64 = 0x4000;
 pub const READFILE_EXPECTED_EXIT: i32 = 0;
 
 pub const READFILE: [u32; 23] = [
@@ -105,7 +103,6 @@ pub const READFILE: [u32; 23] = [
 ///
 /// Memory layout: code at 0x1000, string at 0x3000.
 /// Expected: stdout exactly "hello\n" (6 bytes) and exit code 42.
-pub const HELLO_CODE_ADDR: u64 = 0x1000;
 pub const HELLO_STRING_ADDR: u64 = 0x3000;
 pub const HELLO_STRING: [u8; 6] = *b"hello\n";
 pub const HELLO_EXPECTED_EXIT: i32 = 42;
