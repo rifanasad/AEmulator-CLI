@@ -1,7 +1,5 @@
 use aemu_cli::catalog::MAX_CATALOG_BYTES;
-use aemu_cli::download::{
-    download_to_cache, fetch_catalog, sanitize_download_name, DownloadRequest, HttpClient, HttpResponse,
-};
+use aemu_cli::download::{download_to_cache, fetch_catalog, sanitize_download_name, DownloadRequest, HttpClient, HttpResponse};
 use aemu_cli::Error;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -79,7 +77,12 @@ fn catalog_fetch_follows_relative_redirects_and_enforces_its_limit() {
 #[test]
 fn https_redirect_to_http_is_rejected_before_the_second_request() {
     let client = FakeClient::default();
-    client.insert("https://example.com/rom.zip", 302, &[("Location", "http://example.com/rom.zip")], b"");
+    client.insert(
+        "https://example.com/rom.zip",
+        302,
+        &[("Location", "http://example.com/rom.zip")],
+        b"",
+    );
     let request = DownloadRequest {
         url: "https://example.com/rom.zip".to_string(),
         file_name: None,
@@ -144,7 +147,12 @@ fn short_bodies_and_wrong_hashes_leave_no_importable_file_or_partial() {
 #[test]
 fn html_and_text_responses_are_not_saved_as_firmware() {
     let client = FakeClient::default();
-    client.insert("https://example.com/rom.zip", 200, &[("Content-Type", "text/html")], b"<html></html>");
+    client.insert(
+        "https://example.com/rom.zip",
+        200,
+        &[("Content-Type", "text/html")],
+        b"<html></html>",
+    );
     let request = DownloadRequest {
         url: "https://example.com/rom.zip".to_string(),
         file_name: None,

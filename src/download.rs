@@ -91,7 +91,9 @@ fn get_with_redirects(client: &dyn HttpClient, url: &str, accept: &str, maximum:
                     .headers
                     .get("location")
                     .ok_or_else(|| Error::new("HTTP redirect has no Location header"))?;
-                let joined = current.join(location).map_err(|error| Error::new(format!("invalid redirect URL: {error}")))?;
+                let joined = current
+                    .join(location)
+                    .map_err(|error| Error::new(format!("invalid redirect URL: {error}")))?;
                 let next = parse_http_url(joined.as_str())?;
                 if current.scheme() == "https" && next.scheme() == "http" {
                     return bail("HTTPS redirect downgraded to HTTP");
@@ -166,7 +168,11 @@ pub fn download_to_cache(
     let result = stream_to_partial(response, &partial, content_length, expected_hash.as_deref(), progress);
     match result {
         Ok((bytes, sha256)) => match std::fs::rename(&partial, &target) {
-            Ok(()) => Ok(DownloadedFile { path: target, bytes, sha256 }),
+            Ok(()) => Ok(DownloadedFile {
+                path: target,
+                bytes,
+                sha256,
+            }),
             Err(error) => {
                 let _ = std::fs::remove_file(&partial);
                 Err(error.into())
@@ -202,7 +208,10 @@ fn stream_to_partial(
         output.write_all(&buffer[..count])?;
         hasher.update(&buffer[..count]);
         done += count as u64;
-        progress(DownloadProgress { done, total: content_length });
+        progress(DownloadProgress {
+            done,
+            total: content_length,
+        });
     }
     output.sync_all()?;
     drop(output);
@@ -235,7 +244,10 @@ fn reject_page_response(response: &HttpResponse, url_path: &str) -> Result<()> {
         }
     } else {
         let lower = url_path.to_ascii_lowercase();
-        if [".html", ".htm", ".txt", ".json", ".xml"].iter().any(|suffix| lower.ends_with(suffix)) {
+        if [".html", ".htm", ".txt", ".json", ".xml"]
+            .iter()
+            .any(|suffix| lower.ends_with(suffix))
+        {
             return bail("download URL looks like a page instead of firmware");
         }
     }
