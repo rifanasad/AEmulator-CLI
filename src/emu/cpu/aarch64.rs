@@ -1,4 +1,6 @@
-//! AArch64 architectural register state. Execution is added in milestone E1.
+//! AArch64 architectural register state and additional compiler-oriented instruction forms.
+
+pub mod extra;
 
 /// N, Z, C and V occupy bits 31..28 of PSTATE; only those four bits are stored here.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

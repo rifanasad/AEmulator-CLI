@@ -143,6 +143,9 @@ impl Machine {
         if insn & 0x3B000000 == 0x39000000 {
             return self.load_store(insn);
         }
+        if let Some(result) = crate::emu::cpu::aarch64::extra::execute(self, insn, pc) {
+            return result;
+        }
         bail(format!("unimplemented instruction {insn:#010x} at {pc:#x}"))
     }
 
@@ -306,13 +309,13 @@ fn sign_bit(is64: bool) -> u64 {
 }
 
 /// PC-relative targets are a signed immediate scaled by four, relative to the branch's own address.
-fn branch_target(pc: u64, immediate: u32, bits: u32) -> u64 {
+pub(crate) fn branch_target(pc: u64, immediate: u32, bits: u32) -> u64 {
     let scaled = (immediate as i64) << 2;
     let signed = (scaled << (64 - bits - 2)) >> (64 - bits - 2);
     pc.wrapping_add(signed as u64)
 }
 
-fn condition_met(regs: &Registers, cond: u8) -> bool {
+pub(crate) fn condition_met(regs: &Registers, cond: u8) -> bool {
     let f = &regs.nzcv;
     match cond {
         0 => f.zero,                               // EQ

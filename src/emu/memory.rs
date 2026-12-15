@@ -146,6 +146,12 @@ impl Memory {
         Ok(bytes[0])
     }
 
+    pub fn read_u16(&self, address: u64) -> Result<u16> {
+        let mut bytes = [0; 2];
+        self.read(address, &mut bytes)?;
+        Ok(u16::from_le_bytes(bytes))
+    }
+
     pub fn read_u32(&self, address: u64) -> Result<u32> {
         let mut bytes = [0; 4];
         self.read(address, &mut bytes)?;
@@ -160,6 +166,10 @@ impl Memory {
 
     pub fn write_u8(&mut self, address: u64, value: u8) -> Result<()> {
         self.write(address, &[value])
+    }
+
+    pub fn write_u16(&mut self, address: u64, value: u16) -> Result<()> {
+        self.write(address, &value.to_le_bytes())
     }
 
     pub fn write_u32(&mut self, address: u64, value: u32) -> Result<()> {

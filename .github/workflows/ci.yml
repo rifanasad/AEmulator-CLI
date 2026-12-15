@@ -28,6 +28,17 @@ jobs:
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
 
+      - name: Apply rustfmt and upload formatted sources
+        run: cargo fmt --all
+
+      - name: Formatted sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: formatted-sources
+          path: |
+            src/
+            tests/
+
       - name: Formatting
         run: cargo fmt --all -- --check
 

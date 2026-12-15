@@ -1,0 +1,314 @@
+//! Additional AArch64 forms needed by compiler-generated programs (milestone E3).
+//!
+//! The E1 interpreter in `machine.rs` tries its small core first, then offers the word here. Returning `None`
+//! means "not one of these encodings"; the caller still fails closed on genuinely unknown instructions.
+
+use crate::emu::machine::{branch_target, condition_met, Machine};
+use crate::error::{bail, Result};
+
+pub(crate) fn execute(machine: &mut Machine, insn: u32, pc: u64) -> Option<Result<bool>> {
+    if insn & 0x1F00_0000 == 0x1000_0000 {
+        return Some(address_relative(machine, insn, pc));
+    }
+    if insn & 0x7E00_0000 == 0x3400_0000 {
+        return Some(compare_branch(machine, insn, pc));
+    }
+    if insn & 0x3A00_0000 == 0x2800_0000 {
+        return Some(load_store_pair(machine, insn));
+    }
+    if insn & 0x1F00_0000 == 0x1B00_0000 {
+        return Some(multiply_add(machine, insn));
+    }
+    if insn & 0x1FE0_FC00 == 0x1AC0_0800 || insn & 0x1FE0_FC00 == 0x1AC0_0C00 {
+        return Some(divide(machine, insn));
+    }
+    if insn & 0x1FE0_0000 == 0x1A80_0000 {
+        return Some(select(machine, insn));
+    }
+    if insn & 0x1F80_0000 == 0x1380_0000 {
+        return Some(bitfield(machine, insn));
+    }
+    if insn & 0x3B00_0000 == 0x3820_0000 && insn & 0x0C00 == 0x0800 {
+        return Some(register_offset(machine, insn));
+    }
+    if insn & 0x3B00_0000 == 0x3800_0000 {
+        return Some(unscaled(machine, insn));
+    }
+    None
+}
+
+fn address_relative(machine: &mut Machine, insn: u32, pc: u64) -> Result<bool> {
+    let page = insn & 0x8000_0000 != 0;
+    let immediate = ((insn >> 29) & 3) | ((insn >> 3) & 0x001F_FFFC);
+    let signed = sign_extend(immediate as u64, 21);
+    let base = if page { pc & !0xFFF } else { pc };
+    let offset = if page { signed << 12 } else { signed };
+    let rd = (insn & 31) as u8;
+    machine.regs.set_x(rd, base.wrapping_add(offset as u64));
+    Ok(false)
+}
+
+fn compare_branch(machine: &mut Machine, insn: u32, pc: u64) -> Result<bool> {
+    let is64 = insn & 0x8000_0000 != 0;
+    let nonzero = insn & 0x0100_0000 != 0;
+    let rt = (insn & 31) as u8;
+    let value = if is64 { machine.regs.x(rt) } else { machine.regs.x(rt) & u32::MAX as u64 };
+    if (value != 0) == nonzero {
+        machine.regs.pc = branch_target(pc, (insn >> 5) & 0x7FFFF, 19);
+    }
+    Ok(false)
+}
+
+fn load_store_pair(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let size = (insn >> 30) & 3;
+    let is64 = match size {
+        0 => false,
+        2 => true,
+        _ => return bail("only 32-bit and 64-bit load/store-pair forms are implemented"),
+    };
+    let width = if is64 { 8u64 } else { 4u64 };
+    let load = insn & 0x0040_0000 != 0;
+    let mode = (insn >> 23) & 3;
+    if mode == 0 {
+        return bail("load/store-pair non-temporal forms are not implemented");
+    }
+    let imm7 = (insn >> 15) & 0x7F;
+    let offset = sign_extend(imm7, 7).wrapping_mul(width as i64) as u64;
+    let rn = ((insn >> 5) & 31) as u8;
+    let rt = (insn & 31) as u8;
+    let rt2 = ((insn >> 10) & 31) as u8;
+    let base = if rn == 31 { machine.regs.sp } else { machine.regs.x(rn) };
+    let address = if mode == 1 { base } else { base.wrapping_add(offset) };
+    for (index, register) in [rt, rt2].into_iter().enumerate() {
+        let at = address.wrapping_add(index as u64 * width);
+        if load {
+            let value = if is64 { machine.mem.read_u64(at)? } else { machine.mem.read_u32(at)? as u64 };
+            machine.regs.set_x(register, value);
+        } else {
+            let value = machine.regs.x(register);
+            if is64 {
+                machine.mem.write_u64(at, value)?;
+            } else {
+                machine.mem.write_u32(at, value as u32)?;
+            }
+        }
+    }
+    if mode != 2 {
+        let updated = if mode == 3 { address } else { base.wrapping_add(offset) };
+        if rn == 31 {
+            machine.regs.sp = updated;
+        } else {
+            machine.regs.set_x(rn, updated);
+        }
+    }
+    Ok(false)
+}
+
+fn multiply_add(machine: &mut Machine, insn: u32) -> Result<bool> {
+    if insn & 0x0020_0000 != 0 {
+        return bail("only multiply-add encodings with bit 21 clear are implemented");
+    }
+    let is64 = insn & 0x8000_0000 != 0;
+    let mask = if is64 { u64::MAX } else { u32::MAX as u64 };
+    let rm = machine.regs.x(((insn >> 16) & 31) as u8) & mask;
+    let ra = machine.regs.x(((insn >> 10) & 31) as u8) & mask;
+    let rn = machine.regs.x(((insn >> 5) & 31) as u8) & mask;
+    let rd = (insn & 31) as u8;
+    let product = rn.wrapping_mul(rm) & mask;
+    let result = if insn & 0x8000 != 0 {
+        ra.wrapping_sub(product) & mask // MSUB
+    } else {
+        ra.wrapping_add(product) & mask // MADD; MUL is the Ra = XZR alias
+    };
+    machine.regs.set_x(rd, result);
+    Ok(false)
+}
+
+fn divide(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let is64 = insn & 0x8000_0000 != 0;
+    let signed = insn & 0x0C00 == 0x0C00;
+    let rm = machine.regs.x(((insn >> 16) & 31) as u8);
+    let rn = machine.regs.x(((insn >> 5) & 31) as u8);
+    let rd = (insn & 31) as u8;
+    let result = if signed {
+        if is64 {
+            signed_divide(rn as i64, rm as i64) as u64
+        } else {
+            signed_divide((rn as u32 as i32) as i64, (rm as u32 as i32) as i64) as u32 as u64
+        }
+    } else if is64 {
+        if rm == 0 { 0 } else { rn / rm }
+    } else {
+        let (a, b) = (rn as u32, rm as u32);
+        if b == 0 { 0 } else { (a / b) as u64 }
+    };
+    machine.regs.set_x(rd, result);
+    Ok(false)
+}
+
+fn signed_divide(a: i64, b: i64) -> i64 {
+    if b == 0 {
+        0
+    } else if a == i64::MIN && b == -1 {
+        i64::MIN
+    } else {
+        a / b
+    }
+}
+
+fn select(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let is64 = insn & 0x8000_0000 != 0;
+    let mask = if is64 { u64::MAX } else { u32::MAX as u64 };
+    let invert = insn & 0x4000_0000 != 0;
+    let increment = insn & 0x0400 != 0;
+    let rm = machine.regs.x(((insn >> 16) & 31) as u8);
+    let rn = machine.regs.x(((insn >> 5) & 31) as u8);
+    let rd = (insn & 31) as u8;
+    let condition = (insn >> 12) & 15;
+    let otherwise = if invert {
+        if increment { rm.wrapping_neg() } else { !rm }
+    } else if increment {
+        rm.wrapping_add(1)
+    } else {
+        rm
+    };
+    let result = if condition_met(&machine.regs, condition as u8) { rn } else { otherwise };
+    machine.regs.set_x(rd, result & mask);
+    Ok(false)
+}
+
+fn bitfield(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let is64 = insn & 0x8000_0000 != 0;
+    let opc = (insn >> 29) & 3;
+    let length = if is64 { 64u32 } else { 32u32 };
+    let n = insn & 0x0040_0000 != 0;
+    if n != is64 {
+        return bail("bitfield N bit does not match its register width");
+    }
+    let immr = (insn >> 16) & 0x3F;
+    let imms = (insn >> 10) & 0x3F;
+    if immr >= length || imms >= length {
+        return bail("bitfield immediate is outside its register width");
+    }
+    let rn = machine.regs.x(((insn >> 5) & 31) as u8);
+    let rd = (insn & 31) as u8;
+    let mask = if is64 { u64::MAX } else { u32::MAX as u64 };
+    let source = rn & mask;
+    let (value, sign_position) = if imms >= immr {
+        let width = imms - immr + 1;
+        ((source >> immr) & low_mask(width), imms - immr)
+    } else {
+        let width = imms + 1;
+        ((source & low_mask(width)) << (length - immr), imms + length - immr)
+    };
+    let result = match opc {
+        0 => sign_extend_to_width(value, sign_position) & mask, // SBFM, including SBFIZ/SBFX/ASR immediate
+        1 => return bail("BFM is not implemented yet"),
+        2 => value & mask,                                     // UBFM, including UBFIZ/UBFX/LSL/LSR immediate
+        _ => return bail("reserved bitfield opcode"),
+    };
+    machine.regs.set_x(rd, result);
+    Ok(false)
+}
+
+fn register_offset(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let size = (insn >> 30) & 3;
+    let option = (insn >> 13) & 7;
+    let rm = machine.regs.x(((insn >> 16) & 31) as u8);
+    let mut offset = match option {
+        2 => rm & u32::MAX as u64,                    // UXTW
+        3 => rm,                                      // LSL / UXTX
+        6 => (rm as u32 as i32) as i64 as u64,        // SXTW
+        7 => rm,                                      // SXTX
+        _ => return bail("unsupported register-offset extension"),
+    };
+    if insn & 0x1000 != 0 {
+        offset <<= size;
+    }
+    let rn = ((insn >> 5) & 31) as u8;
+    let base = if rn == 31 { machine.regs.sp } else { machine.regs.x(rn) };
+    let address = base.wrapping_add(offset);
+    transfer(machine, insn, address)
+}
+
+fn unscaled(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let offset = sign_extend((insn >> 12) & 0x1FF, 9) as u64;
+    let rn = ((insn >> 5) & 31) as u8;
+    let base = if rn == 31 { machine.regs.sp } else { machine.regs.x(rn) };
+    transfer(machine, insn, base.wrapping_add(offset))
+}
+
+/// Shared by unscaled and register-offset forms. `opc` selects store, unsigned load, signed-to-32, signed-to-64.
+fn transfer(machine: &mut Machine, insn: u32, address: u64) -> Result<bool> {
+    let size = (insn >> 30) & 3;
+    let opc = (insn >> 22) & 3;
+    let rt = (insn & 31) as u8;
+    if opc == 0 {
+        let value = machine.regs.x(rt);
+        match size {
+            0 => machine.mem.write_u8(address, value as u8)?,
+            1 => machine.mem.write_u16(address, value as u16)?,
+            2 => machine.mem.write_u32(address, value as u32)?,
+            _ => machine.mem.write_u64(address, value)?,
+        }
+        return Ok(false);
+    }
+    let (value, signed) = match size {
+        0 => (machine.mem.read_u8(address)? as u64, 8),
+        1 => (machine.mem.read_u16(address)? as u64, 16),
+        2 => (machine.mem.read_u32(address)? as u64, 32),
+        _ => (machine.mem.read_u64(address)?, 64),
+    };
+    let result = match opc {
+        1 => value,
+        2 if size < 3 => sign_extend_to_width(value, signed - 1) & u32::MAX as u64,
+        2 => sign_extend_to_width(value, 31),
+        3 if size < 3 => sign_extend_to_width(value, signed - 1),
+        _ => return bail("invalid load opcode for its operand size"),
+    };
+    machine.regs.set_x(rt, result);
+    Ok(false)
+}
+
+fn low_mask(bits: u32) -> u64 {
+    if bits >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << bits) - 1
+    }
+}
+
+fn sign_extend(value: u64, bits: u32) -> i64 {
+    ((value << (64 - bits)) as i64) >> (64 - bits)
+}
+
+fn sign_extend_to_width(value: u64, sign_position: u32) -> u64 {
+    let width = sign_position + 1;
+    let mask = low_mask(width);
+    let truncated = value & mask;
+    if width < 64 && truncated & (1u64 << sign_position) != 0 {
+        truncated | !mask
+    } else {
+        truncated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_division_has_arm_edge_semantics() {
+        assert_eq!(0, signed_divide(10, 0));
+        assert_eq!(i64::MIN, signed_divide(i64::MIN, -1));
+        assert_eq!(-3, signed_divide(-12, 4));
+    }
+
+    #[test]
+    fn sign_extension_is_width_aware() {
+        assert_eq!(-1, sign_extend(0x7F, 7));
+        assert_eq!(127, sign_extend(0x3F, 7));
+        assert_eq!(u64::MAX, sign_extend_to_width(1, 0));
+        assert_eq!(0x7F, sign_extend_to_width(0x7F, 6));
+    }
+}
