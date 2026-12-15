@@ -76,6 +76,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          exec > >(tee guest-e3-musl.setup.log) 2>&1
+          set -x
           sudo dpkg --add-architecture arm64
           sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-dev:arm64
           clang --target=aarch64-linux-musl -static -O1 -o guest-e3-musl tests/guest/e3_musl_hello.c
@@ -109,6 +111,7 @@ jobs:
             guest-e3-clang.disassembly
             guest-e3-clang.out
             guest-e3-clang.run.log
+            guest-e3-musl.setup.log
             guest-e3-musl.out
             guest-e3-musl.run.log
             guest-e3-musl.disassembly
