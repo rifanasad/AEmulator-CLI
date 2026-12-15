@@ -68,7 +68,8 @@ jobs:
           clang --target=aarch64-linux-musl -fuse-ld=lld -O1 -ffreestanding -fno-builtin -fno-stack-protector \
             -nostdlib -static -Wl,-e,_start -Wl,--build-id=none -o guest-e3-clang tests/guest/e3_hello.c
           llvm-objdump -d guest-e3-clang > guest-e3-clang.disassembly
-          target/release/aemu exec guest-e3-clang 2>&1 | tee guest-e3-clang.out
+          target/release/aemu exec guest-e3-clang > guest-e3-clang.out 2> guest-e3-clang.run.log
+          cat guest-e3-clang.out guest-e3-clang.run.log
           test "$(cat guest-e3-clang.out)" = "hello from clang"
 
       - name: Binary size and start-up time
@@ -90,6 +91,7 @@ jobs:
             build.log
             guest-e3-clang.disassembly
             guest-e3-clang.out
+            guest-e3-clang.run.log
 
       - name: Upload the Linux binary
         uses: actions/upload-artifact@v4
