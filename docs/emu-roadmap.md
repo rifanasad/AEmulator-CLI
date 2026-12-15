@@ -18,6 +18,14 @@ belum teruji tidak akan menjadi kernel yang benar.
 5. **Jangan klaim tanpa bukti.** "Menjalankan X" berarti test CI yang menjalankan X lolos; boot Android baru
    diklaim ketika kriteria E7 benar-benar terpenuhi.
 
+## Bukti CI
+
+- **E0, E1, E2 — TERVERIFIKASI** pada run GitHub Actions **49479868717** (commit `5e23abe`): formatting, clippy
+  dengan warnings sebagai error, semua unit/guest test, dan release build sukses. E1 dibuktikan oleh program
+  Fibonacci, BL/RET dan LDR literal; E2 oleh `hello\n`/exit 42 serta baca-tulis file melalui guest syscall.
+  Selama verifikasi ditemukan dan diperbaiki mask decode move-wide serta satu encoding fixture MOVZ yang keliru;
+  koreksi fixture disertai derivasi bit, sesuai aturan audit dua arah.
+
 ## Tangga milestone
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,

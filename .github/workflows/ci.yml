@@ -28,18 +28,6 @@ jobs:
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
 
-      # Bootstrap only: CI is also the formatter because local build tools are forbidden on the device.
-      - name: Apply rustfmt and upload formatted sources
-        run: cargo fmt --all
-
-      - name: Formatted sources
-        uses: actions/upload-artifact@v4
-        with:
-          name: formatted-sources
-          path: |
-            src/
-            tests/
-
       - name: Formatting
         run: cargo fmt --all -- --check
 
@@ -69,8 +57,8 @@ jobs:
           test "$bytes" -lt 12000000
           /usr/bin/time -f 'aemu info took %e s' target/release/aemu info
 
-      - name: Upload logs on failure
-        if: failure()
+      - name: Upload logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: checks-logs

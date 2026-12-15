@@ -60,6 +60,7 @@ compatibility claim without the E7 evidence.
 
 ## CI evidence
 
-The workflow runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all unit and guest tests, and a
-release build. Test logs are uploaded on failure and the Linux binary is available as a build artifact. A green run
-is required before marking a roadmap milestone complete.
+**E0–E2 are green in run [49479868717](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49479868717)** at
+commit `5e23abe`. The workflow runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, all unit and
+guest tests, and a release build. Test logs are uploaded and the Linux binary is available as a build artifact. A
+green run is required before marking a roadmap milestone complete.
