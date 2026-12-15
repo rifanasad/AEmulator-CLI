@@ -455,9 +455,9 @@ fn unscaled(machine: &mut Machine, insn: u32) -> Result<bool> {
     let offset = sign_extend(((insn >> 12) & 0x1FF) as u64, 9) as u64;
     let rn = ((insn >> 5) & 31) as u8;
     let base = if rn == 31 { machine.regs.sp } else { machine.regs.x(rn) };
-    let mode = (insn >> 23) & 3;
+    let mode = (insn >> 10) & 3;
     if mode == 2 {
-        return bail("unsigned-offset load/store reached the unscaled decoder");
+        return bail("unprivileged load/store forms are not implemented");
     }
     let address = if mode == 1 { base } else { base.wrapping_add(offset) };
     if insn & 0x0400_0000 != 0 {
