@@ -18,7 +18,7 @@ pub enum Stop {
     StepLimit,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Machine {
     pub regs: Registers,
     pub mem: Memory,
@@ -214,7 +214,7 @@ impl Machine {
         let rm = self.regs.x(((insn >> 16) & 31) as u8);
         let rn = self.regs.x(((insn >> 5) & 31) as u8);
         let rd = (insn & 31) as u8;
-        self.arithmetic(rn, rm, rd, is64, subtract, set_flags)
+        self.arithmetic(rn, rm, rd, is64, subtract, set_flags).map(|_| false)
     }
 
     fn add_sub_immediate(&mut self, insn: u32) -> Result<bool> {
