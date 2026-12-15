@@ -146,7 +146,10 @@ fn print_catalog(catalog: &Catalog, query: Option<&str>) {
     for rom in matches {
         let size = rom.file_size_bytes.map(|size| size.to_string()).unwrap_or_else(|| "?".to_string());
         let url = rom.download_url.as_deref().unwrap_or("-");
-        println!("{}\t{}\t{}\t{}\t{}\t{}", rom.name, rom.device, rom.rom_version, rom.variant, size, url);
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            rom.name, rom.device, rom.rom_version, rom.variant, size, url
+        );
     }
 }
 
@@ -173,7 +176,9 @@ fn parse_rom_download_args(arguments: &[String]) -> Result<RomDownloadOptions> {
             }
             "--cache-dir" => {
                 index += 1;
-                cache_dir = Some(PathBuf::from(arguments.get(index).ok_or_else(|| Error::new("--cache-dir needs a value"))?));
+                cache_dir = Some(PathBuf::from(
+                    arguments.get(index).ok_or_else(|| Error::new("--cache-dir needs a value"))?,
+                ));
             }
             value if url.is_none() && !value.starts_with('-') => url = Some(value.to_string()),
             _ => return Err(Error::new(rom_usage())),
