@@ -25,17 +25,17 @@ pub(crate) fn execute(machine: &mut Machine, insn: u32, pc: u64) -> Option<Resul
     if insn & 0x3A00_0000 == 0x2800_0000 {
         return Some(load_store_pair(machine, insn));
     }
-    if insn == 0xD53B_00E5 {
+    if insn & 0xFFFF_FFE0 == 0xD53B_00E0 {
         let rt = (insn & 31) as u8;
         machine.regs.set_x(rt, 0); // DCZID_EL0 = 0 selects the ordinary memset path, not DC ZVA
         return Some(Ok(false));
     }
-    if insn == 0xD51B_D040 {
+    if insn & 0xFFFF_FFE0 == 0xD51B_D040 {
         let rt = (insn & 31) as u8;
         machine.regs.tpidr = machine.regs.x(rt);
         return Some(Ok(false));
     }
-    if insn == 0xD53B_D040 {
+    if insn & 0xFFFF_FFE0 == 0xD53B_D040 {
         let rt = (insn & 31) as u8;
         machine.regs.set_x(rt, machine.regs.tpidr);
         return Some(Ok(false));
