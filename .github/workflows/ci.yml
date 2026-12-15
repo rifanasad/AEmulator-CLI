@@ -80,7 +80,7 @@ jobs:
           set -x
           sudo dpkg --add-architecture arm64
           sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-dev:arm64
-          clang --target=aarch64-linux-musl -static -O1 \
+          clang --target=aarch64-linux-musl -fuse-ld=lld -static -O1 \
             -isystem /usr/include/aarch64-linux-musl -B/usr/lib/aarch64-linux-musl -L/usr/lib/aarch64-linux-musl \
             -o guest-e3-musl tests/guest/e3_musl_hello.c
           set +e
