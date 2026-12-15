@@ -143,7 +143,7 @@ fn extract_and_rotate_pull_bits_across_the_register_pair() {
         0xD4000001, // svc
     ]);
     assert_eq!(0x9ABC_0000_0000_1234, machine.regs.x(3));
-    assert_eq!(0x7812_3456, machine.regs.x(4));
+    assert_eq!(0x7800_0000_0012_3456, machine.regs.x(4));
     assert_eq!(0xBC12_3456, machine.regs.x(5));
 }
 

@@ -997,10 +997,7 @@ mod tests {
     #[test]
     fn add_with_carry_produces_arm_carry_and_overflow() {
         assert_eq!((0, true, false), add_with_carry(u64::MAX, 1, false, true));
-        assert_eq!(
-            (i64::MIN as u64, false, true),
-            add_with_carry(i64::MAX as u64, 1, false, true)
-        );
+        assert_eq!((i64::MIN as u64, false, true), add_with_carry(i64::MAX as u64, 1, false, true));
         assert_eq!((0, true, false), add_with_carry(u32::MAX as u64, 1, false, false));
         assert_eq!((13, false, false), add_with_carry(5, 7, true, true));
     }
