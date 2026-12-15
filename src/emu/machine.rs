@@ -718,7 +718,10 @@ mod tests {
         let sp = initialize_linux_stack(&mut memory, &arguments, &[(AT_PHDR, 0x4000_0040), (AT_BASE, 0)]).unwrap();
         assert_eq!(3, memory.read_u64(sp).unwrap());
         assert_eq!("ld.so", memory.read_c_string(memory.read_u64(sp + 8).unwrap(), 16).unwrap());
-        assert_eq!("--library-path", memory.read_c_string(memory.read_u64(sp + 16).unwrap(), 32).unwrap());
+        assert_eq!(
+            "--library-path",
+            memory.read_c_string(memory.read_u64(sp + 16).unwrap(), 32).unwrap()
+        );
         assert_eq!("./prog", memory.read_c_string(memory.read_u64(sp + 24).unwrap(), 16).unwrap());
         assert_eq!(0, memory.read_u64(sp + 32).unwrap());
         assert_eq!(0, memory.read_u64(sp + 40).unwrap());
@@ -764,7 +767,10 @@ mod tests {
         assert_eq!(56, auxv_value(&machine.mem, machine.regs.sp, 2, AT_PHENT).unwrap());
         assert_eq!(2, auxv_value(&machine.mem, machine.regs.sp, 2, AT_PHNUM).unwrap());
         assert_eq!(0, auxv_value(&machine.mem, machine.regs.sp, 2, AT_BASE).unwrap());
-        assert_eq!(DYNAMIC_BASE + 0x100, auxv_value(&machine.mem, machine.regs.sp, 2, AT_ENTRY).unwrap());
+        assert_eq!(
+            DYNAMIC_BASE + 0x100,
+            auxv_value(&machine.mem, machine.regs.sp, 2, AT_ENTRY).unwrap()
+        );
         let mut instruction = [0; 4];
         machine.mem.fetch(machine.regs.pc, &mut instruction).unwrap();
         assert_eq!(0xD503201F, u32::from_le_bytes(instruction));
