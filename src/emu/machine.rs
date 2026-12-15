@@ -131,6 +131,9 @@ impl Machine {
         self.mem.fetch(pc, &mut word)?;
         let insn = u32::from_le_bytes(word);
         self.regs.pc = pc.wrapping_add(4);
+        if std::env::var_os("AEMU_TRACE_RELOCS").is_some() {
+            self.trace_dynamic_relocation(pc);
+        }
         self.execute(insn, pc).map_err(|error| {
             Error::new(format!(
                 "{error} (instruction {insn:#010x} at {pc:#x}; x0={:#x} x1={:#x} x2={:#x} x3={:#x} x4={:#x} x5={:#x} x30={:#x})",
@@ -143,6 +146,41 @@ impl Machine {
                 self.regs.x(30)
             ))
         })
+    }
+
+    /// Temporary E5 diagnostic: follows only the `__environ` relocation through musl's lookup routines.
+    fn trace_dynamic_relocation(&self, pc: u64) {
+        let Some(offset) = pc.checked_sub(DYNAMIC_BASE) else {
+            return;
+        };
+        if !matches!(offset, 0x80FC0 | 0x80DA0 | 0x805B4 | 0x805C4 | 0x811DC | 0x81368) {
+            return;
+        }
+        if self.mem.read_u64(self.regs.x(26)).unwrap_or(0) != 0xCFFA8 {
+            return;
+        }
+        match offset {
+            0x80FC0 => eprintln!(
+                "trace reloc: dso={:#x} syms={:#x} strings={:#x} r_info={:#x}",
+                self.regs.x(24),
+                self.regs.x(19),
+                self.mem.read_u64(self.regs.x(24) + 0x60).unwrap_or(0),
+                self.mem.read_u64(self.regs.x(26) + 8).unwrap_or(0)
+            ),
+            0x80DA0 => eprintln!(
+                "trace find_sym: dso={:#x} name={} need_def={}",
+                self.regs.x(0),
+                self.mem.read_c_string(self.regs.x(1), 64).unwrap_or_else(|_| "<invalid>".to_string()),
+                self.regs.x(2)
+            ),
+            0x805B4 | 0x805C4 => eprintln!("trace gnu_lookup: result={:#x}", self.regs.x(0)),
+            0x811DC => eprintln!("trace find_sym result: sym={:#x} dso={:#x}", self.regs.x(0), self.regs.x(1)),
+            _ => eprintln!(
+                "trace symbolic write: address={:#x} value={:#x}",
+                self.regs.x(28).wrapping_add(self.regs.x(4)),
+                self.regs.x(1).wrapping_add(self.regs.x(12))
+            ),
+        }
     }
 
     pub(crate) fn compare(&mut self, a: u64, b: u64, is64: bool) -> Result<()> {

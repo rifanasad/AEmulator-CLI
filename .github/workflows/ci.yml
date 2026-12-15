@@ -122,7 +122,7 @@ jobs:
           if [ ! -e "$LDSO" ]; then LDSO=/usr/lib/aarch64-linux-musl/libc.so; fi
           test -e "$LDSO"
           set +e
-          target/release/aemu exec "$LDSO" --library-path /usr/lib/aarch64-linux-musl ./guest-e5-dynamic \
+          AEMU_TRACE_RELOCS=1 target/release/aemu exec "$LDSO" --library-path /usr/lib/aarch64-linux-musl ./guest-e5-dynamic \
             > guest-e5-dynamic.out 2> guest-e5-dynamic.run.log
           status=$?
           set -e
