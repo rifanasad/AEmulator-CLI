@@ -73,7 +73,7 @@ fn load_store_pair(machine: &mut Machine, insn: u32) -> Result<bool> {
         return bail("load/store-pair non-temporal forms are not implemented");
     }
     let imm7 = (insn >> 15) & 0x7F;
-    let offset = sign_extend(imm7, 7).wrapping_mul(width as i64) as u64;
+    let offset = sign_extend(imm7 as u64, 7).wrapping_mul(width as i64) as u64;
     let rn = ((insn >> 5) & 31) as u8;
     let rt = (insn & 31) as u8;
     let rt2 = ((insn >> 10) & 31) as u8;
@@ -232,7 +232,7 @@ fn register_offset(machine: &mut Machine, insn: u32) -> Result<bool> {
 }
 
 fn unscaled(machine: &mut Machine, insn: u32) -> Result<bool> {
-    let offset = sign_extend((insn >> 12) & 0x1FF, 9) as u64;
+    let offset = sign_extend(((insn >> 12) & 0x1FF) as u64, 9) as u64;
     let rn = ((insn >> 5) & 31) as u8;
     let base = if rn == 31 { machine.regs.sp } else { machine.regs.x(rn) };
     transfer(machine, insn, base.wrapping_add(offset))

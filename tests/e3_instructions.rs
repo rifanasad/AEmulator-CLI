@@ -1,0 +1,116 @@
+//! E3 instruction-level proofs for forms used by compiler output. Encodings and expectations are hand-derived.
+
+use aemu_cli::emu::machine::{Machine, Stop};
+use aemu_cli::emu::memory::{Memory, EXEC, READ, WRITE};
+
+fn run(code: &[u32]) -> Machine {
+    let mut memory = Memory::new();
+    memory.map(0x1000, 4096, READ | EXEC).unwrap();
+    memory.map(0x2000, 4096, READ | WRITE).unwrap();
+    memory.map(0x7000, 4096, READ | WRITE).unwrap();
+    let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_le_bytes()).collect();
+    memory.initialize(0x1000, &bytes).unwrap();
+    let mut machine = Machine::new(memory, 0x1000, 0x8000);
+    let (steps, stop) = machine.run(10_000).unwrap();
+    assert_eq!(Stop::Syscall, stop, "guest did not finish after {steps} instructions");
+    machine
+}
+
+fn words(machine: &Machine, count: usize) -> Vec<u64> {
+    (0..count).map(|index| machine.mem.read_u64(0x2000 + index as u64 * 8).unwrap()).collect()
+}
+
+#[test]
+fn adrp_computes_a_page_relative_address() {
+    let machine = run(&[
+        0xB0000004, // adrp x4, 0x2000 (at pc 0x1000: immlo = 1, immhi = 0)
+        0x91000084, // add  x4, x4, #0
+        0xD2824680, // movz x0, #0x1234
+        0xF9000080, // str  x0, [x4]
+        0xD4000001, // svc
+    ]);
+    assert_eq!(0x1234, machine.mem.read_u64(0x2000).unwrap());
+}
+
+#[test]
+fn stp_pre_index_and_ldp_post_index_restore_stack_and_values() {
+    let machine = run(&[
+        0xD2840004, // movz x4, #0x2000
+        0xD28000A0, // movz x0, #5
+        0xD28000E1, // movz x1, #7
+        0xA9BF07E0, // stp x0, x1, [sp, #-16]! (imm7 = -2, scaled by 8)
+        0xA8C10FE2, // ldp x2, x3, [sp], #16    (imm7 = 2)
+        0xF9000082, // str x2, [x4]
+        0xF9000483, // str x3, [x4, #8]
+        0xD4000001, // svc
+    ]);
+    assert_eq!([5, 7], words(&machine, 2).as_slice());
+    assert_eq!(0x8000, machine.regs.sp);
+}
+
+#[test]
+fn multiply_and_divide_cover_aliases_and_divide_by_zero() {
+    let machine = run(&[
+        0xD2840005, // movz x5, #0x2000
+        0xD28000C0, // movz x0, #6
+        0xD28000E1, // movz x1, #7
+        0x9B017C02, // mul  x2, x0, x1 = 42 (MADD with Ra = XZR)
+        0x9AC00843, // udiv x3, x2, x0 = 7
+        0x9AC10C44, // sdiv x4, x2, x1 = 6
+        0x9ADF0846, // udiv x6, x2, xzr = 0 (architectural divide-by-zero result)
+        0xF90000A2, // str x2, [x5]
+        0xF90004A3, // str x3, [x5, #8]
+        0xF90008A4, // str x4, [x5, #16]
+        0xF9000CA6, // str x6, [x5, #24]
+        0xD4000001, // svc
+    ]);
+    assert_eq!([42, 7, 6, 0], words(&machine, 4).as_slice());
+}
+
+#[test]
+fn conditional_select_and_increment_follow_nzcv() {
+    let machine = run(&[
+        0xD2840005, // movz x5, #0x2000
+        0xD2800000, // movz x0, #0
+        0xF100001F, // cmp  x0, #0
+        0xD2800DE2, // movz x2, #111
+        0xD2801BC3, // movz x3, #222
+        0x9A830041, // csel  x1, x2, x3, eq  => 111
+        0x9A831444, // csinc x4, x2, x3, ne  => 223 because NE is false
+        0xF90000A1, // str x1, [x5]
+        0xF90004A4, // str x4, [x5, #8]
+        0xD4000001, // svc
+    ]);
+    assert_eq!([111, 223], words(&machine, 2).as_slice());
+}
+
+#[test]
+fn unsigned_extract_and_signed_insert_match_manual_bit_math() {
+    let machine = run(&[
+        0xD2840005, // movz x5, #0x2000
+        0xD29579A0, // movz x0, #0xABCD
+        0xD3483C01, // ubfx x1, x0, #8, #8 (UBFM immr = 8, imms = 15) => 0xAB
+        0x93781C02, // sbfiz x2, x0, #8, #8 (SBFM immr = 56, imms = 7) => sign-extended 0xCD << 8
+        0xF90000A1, // str x1, [x5]
+        0xF90004A2, // str x2, [x5, #8]
+        0xD4000001, // svc
+    ]);
+    assert_eq!([0xAB, 0xFFFF_FFFF_FFFF_CD00], words(&machine, 2).as_slice());
+}
+
+#[test]
+fn register_offset_load_uses_the_unscaled_base_plus_register() {
+    let machine = run(&[
+        0xD2840004, // movz x4, #0x2000
+        0xD2800105, // movz x5, #8
+        0xD2800DE0, // movz x0, #111
+        0xF9000080, // str x0, [x4]
+        0xD2801BC1, // movz x1, #222
+        0xF9000481, // str x1, [x4, #8]
+        0xF8656886, // ldr x6, [x4, x5] (option = LSL, S = 0) => 222
+        0xD2840007, // movz x7, #0x2000
+        0xF90000E6, // str x6, [x7]
+        0xD4000001, // svc
+    ]);
+    assert_eq!(222, machine.mem.read_u64(0x2000).unwrap());
+}
