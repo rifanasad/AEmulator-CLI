@@ -9,23 +9,12 @@ pub struct Nzcv {
     pub overflow: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Registers {
     x: [u64; 31],
     pub sp: u64,
     pub pc: u64,
     pub nzcv: Nzcv,
-}
-
-impl Default for Registers {
-    fn default() -> Self {
-        Self {
-            x: [0; 31],
-            sp: 0,
-            pc: 0,
-            nzcv: Nzcv::default(),
-        }
-    }
 }
 
 impl Registers {
