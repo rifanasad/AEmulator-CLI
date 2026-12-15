@@ -21,17 +21,21 @@ interpreter. Do not claim that Android runs until every E7 acceptance check in `
    its commit message. Follow `rustfmt.toml` manually (edition 2021, maximum width 140); CI treats warnings as errors.
 8. **Evidence before claims.** Update `docs/emu-roadmap.md` only with a green branch run id. Do not skip milestones.
    Keep `main` untouched; this work stays on `feat/rust-android-port` until the user asks for a merge.
+9. **Guest relocations only.** Dynamic programs run through the guest dynamic linker, which maps libraries and resolves
+   symbols itself. The host supplies the initial ELF, argv/auxv and syscalls, never a host-side symbol resolver.
 
-## Layout at E0–E2
+## Layout at E0–E5
 
 - `src/emu/memory.rs`: sparse guest pages and permissions.
-- `src/emu/elf.rs`: checked ELF64 little-endian AArch64 parsing and loading.
+- `src/emu/elf.rs`: checked ELF64 little-endian AArch64 parsing and program-header metadata.
 - `src/emu/cpu/aarch64.rs`: architectural register state.
-- `src/emu/machine.rs`: static ELF loader, decoder and bounded interpreter.
-- `src/emu/linux.rs`: syscall ABI, dispatch and real/in-memory host-effect adapters.
+- `src/emu/machine.rs`: ET_EXEC/ET_DYN loader, argv/auxv, decoder and bounded interpreter.
+- `src/emu/linux.rs`: syscall ABI, cooperative thread scheduler and real/in-memory host-effect adapters.
 - `src/main.rs`: thin command-line shell.
 - `tests/guest/programs.rs`: hand-assembled guest programs with manually derived expected results.
 - `tests/guest_programs.rs`: end-to-end execution tests using those independent fixtures.
+- `tests/e3_instructions.rs` and `tests/e4_threads.rs`: hand-derived instruction, atomic and flag proofs.
+- `tests/guest/e5_dynamic_hello.c`: PIE guest relocated by the musl dynamic linker running inside the emulator.
 
 Read `docs/engine-direction.md` for the final product decision and `docs/emu-roadmap.md` for the only accepted
 sequence of work.
