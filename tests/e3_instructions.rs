@@ -130,6 +130,29 @@ fn neon_duplicate_and_qword_memory_round_trip() {
 }
 
 #[test]
+fn unscaled_signed_loads_match_their_opc_width() {
+    let machine = run(&[
+        0xD2840004, // movz x4, #0x2000
+        0x128FFFE0, // movn w0, #0x7FFF => 0xFFFF_8000
+        0xB9000080, // str  w0, [x4]
+        0xD2800102, // movz x2, #0x80
+        0x39001082, // strb w2, [x4, #4]
+        0xD2840088, // movz x8, #0x2004
+        0xB89FC107, // ldursw x7, [x8, #-4]          => 0xFFFF_FFFF_FFFF_8000
+        0x38800109, // ldursb x9, [x8]              => 0xFFFF_FFFF_FFFF_FF80
+        0x38C0010A, // ldursb w10, [x8]             => 0x0000_0000_FFFF_FF80
+        0x789FE10B, // ldursh x11, [x8, #-2]        => 0xFFFF_FFFF_FFFF_FFFF
+        0x78DFE10C, // ldursh w12, [x8, #-2]        => 0x0000_0000_FFFF_FFFF
+        0xD4000001, // svc
+    ]);
+    assert_eq!(0xFFFF_FFFF_FFFF_8000, machine.regs.x(7));
+    assert_eq!(0xFFFF_FFFF_FFFF_FF80, machine.regs.x(9));
+    assert_eq!(0x0000_0000_FFFF_FF80, machine.regs.x(10));
+    assert_eq!(0xFFFF_FFFF_FFFF_FFFF, machine.regs.x(11));
+    assert_eq!(0x0000_0000_FFFF_FFFF, machine.regs.x(12));
+}
+
+#[test]
 fn register_offset_load_uses_the_unscaled_base_plus_register() {
     let machine = run(&[
         0xD2840004, // movz x4, #0x2000

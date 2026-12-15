@@ -501,17 +501,24 @@ fn transfer(machine: &mut Machine, insn: u32, address: u64) -> Result<bool> {
         }
         return Ok(false);
     }
-    let (value, signed) = match size {
+    if size == 3 {
+        if opc == 2 {
+            return Ok(false); // PRFUM/PRFM: a prefetch hint with no architectural effect here
+        }
+        return bail("unallocated load encoding for a 64-bit operand");
+    }
+    if size == 2 && opc == 3 {
+        return bail("unallocated 32-bit signed load encoding");
+    }
+    let (value, width) = match size {
         0 => (machine.mem.read_u8(address)? as u64, 8),
         1 => (machine.mem.read_u16(address)? as u64, 16),
-        2 => (machine.mem.read_u32(address)? as u64, 32),
-        _ => (machine.mem.read_u64(address)?, 64),
+        _ => (machine.mem.read_u32(address)? as u64, 32),
     };
     let result = match opc {
         1 => value,
-        2 if size < 3 => sign_extend_to_width(value, signed - 1) & u32::MAX as u64,
-        2 => sign_extend_to_width(value, 31),
-        3 if size < 3 => sign_extend_to_width(value, signed - 1),
+        2 => sign_extend_to_width(value, width - 1),
+        3 => sign_extend_to_width(value, width - 1) & u32::MAX as u64,
         _ => return bail("invalid load opcode for its operand size"),
     };
     machine.regs.set_x(rt, result);

@@ -104,7 +104,6 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
                 Ok(()) => host.write(fd, &buffer),
                 Err(_) => -EFAULT,
             };
-            eprintln!("trace write fd={fd} count={count} result={result}");
             machine.regs.set_x(0, result as u64);
         }
         NR_READ => {
@@ -121,9 +120,7 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             }
         }
         NR_WRITEV => {
-            let (fd, iov, count) = (arg(0), arg(1), arg(2));
-            let result = writev(machine, host, fd, iov, count);
-            eprintln!("trace writev fd={fd} iov={iov:#x} count={count} result={result}");
+            let result = writev(machine, host, arg(0), arg(1), arg(2));
             machine.regs.set_x(0, result as u64);
         }
         NR_READV => {

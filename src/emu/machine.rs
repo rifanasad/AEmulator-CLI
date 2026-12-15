@@ -310,21 +310,13 @@ impl Machine {
             return crate::emu::cpu::aarch64::extra::vector_unsigned(self, insn);
         }
         let size = (insn >> 30) & 3;
-        let load = insn & 0x0040_0000 != 0;
+        let opc = (insn >> 22) & 3;
         let offset = (((insn >> 10) & 0xFFF) as u64) << size;
         let rn_index = ((insn >> 5) & 31) as u8;
         let base = if rn_index == 31 { self.regs.sp } else { self.regs.x(rn_index) };
         let address = base.wrapping_add(offset);
         let rt = (insn & 31) as u8;
-        if load {
-            let value = match size {
-                0 => self.mem.read_u8(address)? as u64,
-                1 => self.mem.read_u16(address)? as u64,
-                2 => self.mem.read_u32(address)? as u64,
-                _ => self.mem.read_u64(address)?,
-            };
-            self.regs.set_x(rt, value);
-        } else {
+        if opc == 0 {
             let value = self.regs.x(rt);
             match size {
                 0 => self.mem.write_u8(address, value as u8)?,
@@ -332,7 +324,31 @@ impl Machine {
                 2 => self.mem.write_u32(address, value as u32)?,
                 _ => self.mem.write_u64(address, value)?,
             }
+            return Ok(false);
         }
+        if size == 3 {
+            if opc == 2 {
+                return Ok(false); // PRFM: a prefetch hint with no architectural effect here
+            }
+            return bail("unallocated load encoding for a 64-bit operand");
+        }
+        if size == 2 && opc == 3 {
+            return bail("unallocated 32-bit signed load encoding");
+        }
+        let raw = match size {
+            0 => self.mem.read_u8(address)? as u64,
+            1 => self.mem.read_u16(address)? as u64,
+            _ => self.mem.read_u32(address)? as u64,
+        };
+        let width = 8 << size;
+        let signed = ((raw << (64 - width)) as i64 >> (64 - width)) as u64;
+        let value = match opc {
+            1 => raw,
+            2 => signed,
+            3 => signed & u32::MAX as u64,
+            _ => return bail("unallocated load opcode"),
+        };
+        self.regs.set_x(rt, value);
         Ok(false)
     }
 }
@@ -558,6 +574,32 @@ mod tests {
         run_until_svc(&mut machine);
         assert_eq!(111, machine.regs.x(0));
         assert_eq!(0x8000, machine.regs.sp);
+    }
+
+    #[test]
+    fn unsigned_immediate_loads_select_signedness_from_the_opc_field() {
+        let mut machine = machine_with_code(&[
+            0xD2840000, // movz x0, #0x2000
+            0xB9800002, // ldrsw x2, [x0]
+            0x39801003, // ldrsb x3, [x0, #4]
+            0x39C01005, // ldrsb w5, [x0, #4]
+            0x39401404, // ldrb  w4, [x0, #5]
+            0x79801006, // ldrsh x6, [x0, #8]
+            0x79C01007, // ldrsh w7, [x0, #8]
+            0xD4000001, // svc
+        ]);
+        machine.mem.write_u32(0x2000, 0xFFFF_8000).unwrap();
+        machine.mem.write_u8(0x2004, 0x80).unwrap();
+        machine.mem.write_u8(0x2005, 0xFF).unwrap();
+        machine.mem.write_u16(0x2008, 0x8001).unwrap();
+        run_until_svc(&mut machine);
+        assert_eq!(0xFFFF_FFFF_FFFF_8000, machine.regs.x(2));
+        assert_eq!(0xFFFF_FFFF_FFFF_FF80, machine.regs.x(3));
+        assert_eq!(0x0000_0000_FFFF_FF80, machine.regs.x(5));
+        assert_eq!(0xFF, machine.regs.x(4));
+        assert_eq!(0xFFFF_FFFF_FFFF_8001, machine.regs.x(6));
+        assert_eq!(0x0000_0000_FFFF_8001, machine.regs.x(7));
+        assert_eq!(0xFFFF_8000, machine.mem.read_u32(0x2000).unwrap());
     }
 
     #[test]
