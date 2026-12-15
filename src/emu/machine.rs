@@ -104,8 +104,11 @@ impl Machine {
     }
 
     fn execute(&mut self, insn: u32, pc: u64) -> Result<bool> {
-        if matches!(insn, 0xD503201F | 0xD503233F | 0xD503237F | 0xD50323BF | 0xD50323FF) {
-            return Ok(false); // NOP; pointer-authentication instructions are inert in this interpreter
+        if matches!(
+            insn,
+            0xD503201F | 0xD503233F | 0xD503237F | 0xD50323BF | 0xD50323FF | 0xD503241F | 0xD503245F | 0xD503249F | 0xD50324DF
+        ) {
+            return Ok(false); // NOP; pointer-authentication and branch-target landing pads are inert here
         }
         if insn & 0xFFE0001F == 0xD4000001 {
             return Ok(true); // SVC
