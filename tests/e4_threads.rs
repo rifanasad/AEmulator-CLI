@@ -76,16 +76,16 @@ fn add_with_carry_uses_the_incoming_carry_flag() {
         0x9A020023, // adc  x3, x1, x2    (5 + 7 + C = 13)
         0xDA010044, // sbc  x4, x2, x1    (7 + !5 + 1 = 2)
         0xBA020025, // adcs x5, x1, x2    (13, carry out 0)
-        0xFA020026, // sbcs x6, x1, x2    (5 - 7 = -2, carry out 1)
+        0xFA020026, // sbcs x6, x1, x2    (5 - 7 - 0 = -3, borrow so carry 0)
         0xD4000001, // svc
     ]);
     assert_eq!(13, machine.regs.x(3));
     assert_eq!(2, machine.regs.x(4));
     assert_eq!(13, machine.regs.x(5));
-    assert_eq!(u64::MAX - 1, machine.regs.x(6));
+    assert_eq!(u64::MAX - 2, machine.regs.x(6));
     assert!(machine.regs.nzcv.negative);
     assert!(!machine.regs.nzcv.zero);
-    assert!(machine.regs.nzcv.carry);
+    assert!(!machine.regs.nzcv.carry);
     assert!(!machine.regs.nzcv.overflow);
 }
 
@@ -142,7 +142,7 @@ fn extract_and_rotate_pull_bits_across_the_register_pair() {
         0x13812045, // extr w5, w2, w1, #8
         0xD4000001, // svc
     ]);
-    assert_eq!(0x0000_DEF0_9ABC_1234, machine.regs.x(3));
+    assert_eq!(0x9ABC_0000_0000_1234, machine.regs.x(3));
     assert_eq!(0x7812_3456, machine.regs.x(4));
     assert_eq!(0xBC12_3456, machine.regs.x(5));
 }

@@ -68,7 +68,7 @@ pub(crate) fn execute(machine: &mut Machine, insn: u32, pc: u64) -> Option<Resul
     if insn & 0x1FE0_FC00 == 0x1AC0_0800 || insn & 0x1FE0_FC00 == 0x1AC0_0C00 {
         return Some(divide(machine, insn));
     }
-    if insn & 0x1FE0_0000 == 0x1AC0_0000 {
+    if insn & 0x7FE0_0000 == 0x1AC0_0000 && ((insn >> 10) & 0x3F) >= 8 {
         return Some(data_processing_two_source(machine, insn));
     }
     if insn & 0x1FE0_0000 == 0x1A00_0000 && (insn >> 10) & 0x3F == 0 {
