@@ -95,15 +95,6 @@ impl Machine {
         let mut word = [0u8; 4];
         self.mem.fetch(pc, &mut word)?;
         let insn = u32::from_le_bytes(word);
-        if matches!(pc, 0x210CE0 | 0x210E20 | 0x210EA0 | 0x210D54 | 0x210D6C) {
-            eprintln!("trace pc={pc:#x} sp={:#x} x19={:#x} x20={:#x}", self.regs.sp, self.regs.x(19), self.regs.x(20));
-        }
-        if matches!(pc, 0x210D70 | 0x211340) {
-            eprintln!("trace pc={pc:#x} x0={:#x} x1={:#x} x19={:#x}", self.regs.x(0), self.regs.x(1), self.regs.x(19));
-        }
-        if matches!(pc, 0x211348 | 0x211374 | 0x2113EC | 0x2113F4 | 0x2113DC) {
-            eprintln!("trace pc={pc:#x} sp={:#x} x0={:#x} x3={:#x}", self.regs.sp, self.regs.x(0), self.regs.x(3));
-        }
         self.regs.pc = pc.wrapping_add(4);
         self.execute(insn, pc).map_err(|error| {
             Error::new(format!(
@@ -285,7 +276,8 @@ impl Machine {
         let rn = if rn_index == 31 { self.regs.sp } else { self.regs.x(rn_index) };
         let rd = (insn & 31) as u8;
         let rd_is_sp = rd == 31 && !set_flags;
-        let result = self.arithmetic(rn, imm, if rd_is_sp { 0 } else { rd }, is64, subtract, set_flags)?;
+        // A destination of SP must not also clobber a general register; register 31 discards writes in this context.
+        let result = self.arithmetic(rn, imm, if rd_is_sp { 31 } else { rd }, is64, subtract, set_flags)?;
         if rd_is_sp {
             self.regs.sp = result;
         }
@@ -553,6 +545,19 @@ mod tests {
         run_until_svc(&mut machine);
         assert_eq!(8, machine.regs.x(1));
         assert_eq!(0x10, machine.regs.x(2));
+    }
+
+    #[test]
+    fn sp_immediate_updates_do_not_clobber_general_registers() {
+        let mut machine = machine_with_code(&[
+            0xD2800DE0, // movz x0, #111
+            0xD100C3FF, // sub sp, sp, #0x30
+            0x9100C3FF, // add sp, sp, #0x30
+            0xD4000001, // svc
+        ]);
+        run_until_svc(&mut machine);
+        assert_eq!(111, machine.regs.x(0));
+        assert_eq!(0x8000, machine.regs.sp);
     }
 
     #[test]
