@@ -30,7 +30,18 @@ fn run_e1(code: &[u32]) -> Machine {
 
 #[test]
 fn e1_fibonacci_matches_hand_computed_values() {
-    let machine = run_e1(&guest::FIBONACCI);
+    let mut machine = raw_machine(&guest::FIBONACCI, &[]);
+    let (steps, stop) = machine.run(10_000).unwrap();
+    println!(
+        "fibonacci: steps={steps} stop={stop:?} pc={:#x} x0={} x1={} x2={} x3={} x4={:#x} nzcv={:?}",
+        machine.regs.pc,
+        machine.regs.x(0),
+        machine.regs.x(1),
+        machine.regs.x(2),
+        machine.regs.x(3),
+        machine.regs.x(4),
+        machine.regs.nzcv
+    );
     for (index, expected) in guest::FIBONACCI_EXPECTED.iter().enumerate() {
         let address = guest::FIBONACCI_BUFFER_ADDR + (index as u64) * 8;
         assert_eq!(
