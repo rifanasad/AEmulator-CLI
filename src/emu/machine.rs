@@ -170,7 +170,9 @@ impl Machine {
             0x80DA0 => eprintln!(
                 "trace find_sym: dso={:#x} name={} need_def={}",
                 self.regs.x(0),
-                self.mem.read_c_string(self.regs.x(1), 64).unwrap_or_else(|_| "<invalid>".to_string()),
+                self.mem
+                    .read_c_string(self.regs.x(1), 64)
+                    .unwrap_or_else(|_| "<invalid>".to_string()),
                 self.regs.x(2)
             ),
             0x805B4 | 0x805C4 => eprintln!("trace gnu_lookup: result={:#x}", self.regs.x(0)),
