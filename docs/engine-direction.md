@@ -58,3 +58,11 @@ dan diterima sebagai konsekuensi. Artinya:
   docs/emu-roadmap.md); keberhasilan awal diukur dari menjalankan binary guest kecil dengan benar, bukan boot
   Android.
 - Kerja berlangsung di branch `feat/rust-android-port`; `main` (CLI v0.1.0) tetap dijaga hijau.
+
+## DECISION REVISION (user, 2026-12-15, later clarification)
+
+Arah terakhir diperjelas: inti emulator tetap ditulis dari nol dalam Rust, tetapi komponen dan pengetahuan dari
+AEmulator-Plus boleh diambil dan di-porting dengan atribusi GPL. Yang boleh diambil antara lain rancangan supervisor
+pengganti init, broker binder userspace, protokol framebuffer/input, dan semantik device/syscall. Tidak ada binary
+engine jadi yang dibundel atau dimuat. Branch `feat/plus-engine` tidak dipakai; pekerjaan berlanjut pada
+`feat/rust-android-port`.
