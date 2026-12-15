@@ -11,5 +11,6 @@ pub mod catalog;
 pub mod download;
 pub mod emu;
 pub mod error;
+pub mod firmware;
 
 pub use error::{Error, Result};
