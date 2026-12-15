@@ -118,6 +118,17 @@ impl Machine {
             self.regs.pc = target;
             return Ok(false); // RET
         }
+        if insn & 0xFFFFFC1F == 0xD61F0000 {
+            let target = self.regs.x(((insn >> 5) & 31) as u8);
+            self.regs.pc = target;
+            return Ok(false); // BR
+        }
+        if insn & 0xFFFFFC1F == 0xD63F0000 {
+            let target = self.regs.x(((insn >> 5) & 31) as u8);
+            self.regs.set_x(30, pc.wrapping_add(4));
+            self.regs.pc = target;
+            return Ok(false); // BLR
+        }
         if insn & 0xFC000000 == 0x14000000 {
             self.regs.pc = branch_target(pc, insn & 0x03FF_FFFF, 26);
             return Ok(false); // B
