@@ -66,3 +66,156 @@ fn ordered_load_store_barriers_and_hints_are_architecturally_inert_here() {
     assert_eq!(18, machine.regs.x(6));
     assert_eq!(18, machine.mem.read_u64(0x2000).unwrap());
 }
+
+#[test]
+fn add_with_carry_uses_the_incoming_carry_flag() {
+    let machine = run(&[
+        0xD28000A1, // movz x1, #5
+        0xD28000E2, // movz x2, #7
+        0xEB01005F, // cmp  x2, x1        (7 - 5 sets C = 1)
+        0x9A020023, // adc  x3, x1, x2    (5 + 7 + C = 13)
+        0xDA010044, // sbc  x4, x2, x1    (7 + !5 + 1 = 2)
+        0xBA020025, // adcs x5, x1, x2    (13, carry out 0)
+        0xFA020026, // sbcs x6, x1, x2    (5 - 7 = -2, carry out 1)
+        0xD4000001, // svc
+    ]);
+    assert_eq!(13, machine.regs.x(3));
+    assert_eq!(2, machine.regs.x(4));
+    assert_eq!(13, machine.regs.x(5));
+    assert_eq!(u64::MAX - 1, machine.regs.x(6));
+    assert!(machine.regs.nzcv.negative);
+    assert!(!machine.regs.nzcv.zero);
+    assert!(machine.regs.nzcv.carry);
+    assert!(!machine.regs.nzcv.overflow);
+}
+
+#[test]
+fn register_controlled_shifts_take_the_amount_modulo_the_width() {
+    let machine = run(&[
+        0xD2900201, // movz x1, #0x8010
+        0xD2800082, // movz x2, #4
+        0x9AC22023, // lslv x3, x1, x2
+        0x9AC22424, // lsrv x4, x1, x2
+        0x9AC22825, // asrv x5, x1, x2
+        0x9AC22C26, // rorv x6, x1, x2
+        0x928001E7, // movn x7, #0xF       (all ones except low nibble)
+        0x9AC228E8, // asrv x8, x7, x2
+        0x9AC224E9, // lsrv x9, x7, x2
+        0x1AC2202A, // lslv w10, w1, w2
+        0x1AC228EB, // asrv w11, w7, w2
+        0xD4000001, // svc
+    ]);
+    assert_eq!(0x80100, machine.regs.x(3));
+    assert_eq!(0x801, machine.regs.x(4));
+    assert_eq!(0x801, machine.regs.x(5));
+    assert_eq!(0x801, machine.regs.x(6));
+    assert_eq!(u64::MAX, machine.regs.x(8));
+    assert_eq!(0x0FFF_FFFF_FFFF_FFFF, machine.regs.x(9));
+    assert_eq!(0x80100, machine.regs.x(10));
+    assert_eq!(0xFFFF_FFFF, machine.regs.x(11));
+}
+
+#[test]
+fn count_leading_zeros_reads_each_operand_width() {
+    let machine = run(&[
+        0x92800001, // movn x1, #0          (all ones)
+        0xDAC01022, // clz x2, x1           (0)
+        0xD2800023, // movz x3, #1
+        0xDAC01064, // clz x4, x3           (63)
+        0x5AC01065, // clz w5, w3           (31)
+        0xD4000001, // svc
+    ]);
+    assert_eq!(0, machine.regs.x(2));
+    assert_eq!(63, machine.regs.x(4));
+    assert_eq!(31, machine.regs.x(5));
+}
+
+#[test]
+fn extract_and_rotate_pull_bits_across_the_register_pair() {
+    let machine = run(&[
+        0xD28ACF01, // movz x1, #0x5678
+        0xF2A24681, // movk x1, #0x1234, lsl #16
+        0xD2935782, // movz x2, #0x9ABC
+        0xF2BBDE02, // movk x2, #0xDEF0, lsl #16
+        0x93C14043, // extr x3, x2, x1, #16
+        0x93C12024, // extr x4, x1, x1, #8   (ror x4, x1, #8)
+        0x13812045, // extr w5, w2, w1, #8
+        0xD4000001, // svc
+    ]);
+    assert_eq!(0x0000_DEF0_9ABC_1234, machine.regs.x(3));
+    assert_eq!(0x7812_3456, machine.regs.x(4));
+    assert_eq!(0xBC12_3456, machine.regs.x(5));
+}
+
+#[test]
+fn scalar_floating_point_arithmetic_and_fmov_round_trip() {
+    let machine = run(&[
+        0x1E2E1000, // fmov s0, #1.0
+        0x1E201001, // fmov s1, #2.0
+        0x1E212802, // fadd s2, s0, s1
+        0x1E203823, // fsub s3, s1, s0
+        0x1E210804, // fmul s4, s0, s1
+        0x1E201825, // fdiv s5, s1, s0
+        0x1E260046, // fmov w6, s2
+        0x1E6E1000, // fmov d0, #1.0
+        0x1E602801, // fadd d1, d0, d0
+        0x9E660028, // fmov x8, d1
+        0xD4000001, // svc
+    ]);
+    assert_eq!([0x4040_0000, 0], machine.regs.v(2));
+    assert_eq!([0x3F80_0000, 0], machine.regs.v(3));
+    assert_eq!([0x4000_0000, 0], machine.regs.v(4));
+    assert_eq!([0x4000_0000, 0], machine.regs.v(5));
+    assert_eq!(0x4040_0000, machine.regs.x(6));
+    assert_eq!([0x4000_0000_0000_0000, 0], machine.regs.v(1));
+    assert_eq!(0x4000_0000_0000_0000, machine.regs.x(8));
+}
+
+#[test]
+fn fmov_general_moves_scalar_bits_and_the_high_half_of_a_vector() {
+    let machine = run(&[
+        0xD2A7F001, // movz x1, #0x3F80, lsl #16
+        0x1E27002A, // fmov s10, w1
+        0x1E260142, // fmov w2, s10
+        0x9EAF002A, // fmov v10.d[1], x1
+        0x9EAE0143, // fmov x3, v10.d[1]
+        0x9E67002B, // fmov d11, x1
+        0x9E660164, // fmov x4, d11
+        0xD4000001, // svc
+    ]);
+    assert_eq!([0x3F80_0000, 0x3F80_0000], machine.regs.v(10));
+    assert_eq!(0x3F80_0000, machine.regs.x(2));
+    assert_eq!(0x3F80_0000, machine.regs.x(3));
+    assert_eq!([0x3F80_0000, 0], machine.regs.v(11));
+    assert_eq!(0x3F80_0000, machine.regs.x(4));
+}
+
+#[test]
+fn move_immediate_and_orr_build_vector_constants() {
+    let machine = run(&[
+        0x4F05E560, // movi v0.16b, #0xAB
+        0x4EA01C01, // orr  v1.16b, v0.16b, v0.16b    (mov v1.16b, v0.16b)
+        0x4F0767E2, // movi v2.4s, #0xFF, lsl #24
+        0x6F05E563, // movi v3.2d, #0xAB              (byte-replicated address constant)
+        0x4F07C7E4, // movi v4.4s, #0xFF, msl #8
+        0x0F05E565, // movi v5.8b, #0xAB
+        0xD4000001, // svc
+    ]);
+    assert_eq!([0xABAB_ABAB_ABAB_ABAB, 0xABAB_ABAB_ABAB_ABAB], machine.regs.v(0));
+    assert_eq!(machine.regs.v(0), machine.regs.v(1));
+    assert_eq!([0xFF00_0000_FF00_0000, 0xFF00_0000_FF00_0000], machine.regs.v(2));
+    assert_eq!([0xABAB_ABAB_ABAB_ABAB, 0xABAB_ABAB_ABAB_ABAB], machine.regs.v(3));
+    assert_eq!([0x0000_FFFF_0000_FFFF, 0x0000_FFFF_0000_FFFF], machine.regs.v(4));
+    assert_eq!([0xABAB_ABAB_ABAB_ABAB, 0], machine.regs.v(5));
+}
+
+#[test]
+fn fpcr_and_fpsr_read_as_zero() {
+    let machine = run(&[
+        0xD53B4400, // mrs x0, FPCR
+        0xD53B4421, // mrs x1, FPSR
+        0xD4000001, // svc
+    ]);
+    assert_eq!(0, machine.regs.x(0));
+    assert_eq!(0, machine.regs.x(1));
+}

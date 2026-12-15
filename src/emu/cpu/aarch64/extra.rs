@@ -68,6 +68,40 @@ pub(crate) fn execute(machine: &mut Machine, insn: u32, pc: u64) -> Option<Resul
     if insn & 0x1FE0_FC00 == 0x1AC0_0800 || insn & 0x1FE0_FC00 == 0x1AC0_0C00 {
         return Some(divide(machine, insn));
     }
+    if insn & 0x1FE0_0000 == 0x1AC0_0000 {
+        return Some(data_processing_two_source(machine, insn));
+    }
+    if insn & 0x1FE0_0000 == 0x1A00_0000 && (insn >> 10) & 0x3F == 0 {
+        return Some(add_sub_carry(machine, insn));
+    }
+    if insn & 0xFFFF_FC00 == 0xDAC0_1000 || insn & 0xFFFF_FC00 == 0x5AC0_1000 {
+        return Some(count_leading_zeros(machine, insn));
+    }
+    if insn & 0x7FA0_0000 == 0x1380_0000 {
+        return Some(extract_register(machine, insn));
+    }
+    if insn & 0x9FF8_0400 == 0x0F00_0400 {
+        return Some(move_immediate_vector(machine, insn));
+    }
+    if insn & 0xBF20_FC00 == 0x0E20_1C00 {
+        return Some(vector_orr(machine, insn));
+    }
+    if insn & 0xFFFF_FFE0 == 0xD53B_4400 || insn & 0xFFFF_FFE0 == 0xD53B_4420 {
+        machine.regs.set_x((insn & 31) as u8, 0); // FPCR/FPSR read as zero: default rounding, no exception flags
+        return Some(Ok(false));
+    }
+    if insn & 0xFFFF_FFE0 == 0xD51B_4400 || insn & 0xFFFF_FFE0 == 0xD51B_4420 {
+        return Some(Ok(false)); // FPCR/FPSR writes are accepted and ignored for the same reason
+    }
+    if insn & 0xFE20_CC00 == 0x1E20_0800 {
+        return Some(fp_two_source(machine, insn));
+    }
+    if insn & 0xFF20_1FE0 == 0x1E20_1000 {
+        return Some(move_immediate_fp(machine, insn));
+    }
+    if insn & 0x7F20_FC00 == 0x1E20_0000 {
+        return Some(move_general_fp(machine, insn));
+    }
     if insn & 0x1FE0_0000 == 0x1A80_0000 {
         return Some(select(machine, insn));
     }
@@ -492,6 +526,266 @@ fn signed_divide(a: i64, b: i64) -> i64 {
     }
 }
 
+/// LSLV/LSRV/ASRV/RORV: register-controlled shifts with the amount taken modulo the operand width.
+fn data_processing_two_source(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let is64 = insn & 0x8000_0000 != 0;
+    let rm = machine.regs.x(((insn >> 16) & 31) as u8);
+    let opcode = (insn >> 10) & 0x3F;
+    let rn = machine.regs.x(((insn >> 5) & 31) as u8);
+    let rd = (insn & 31) as u8;
+    let width = if is64 { 64u32 } else { 32u32 };
+    let amount = (rm % width as u64) as u32;
+    let mask = width_mask(is64);
+    let value = rn & mask;
+    let result = match opcode {
+        8 => (value << amount) & mask,
+        9 => value >> amount,
+        10 if is64 => ((value as i64) >> amount) as u64,
+        10 => ((value as u32 as i32) >> amount) as u32 as u64,
+        11 if is64 => value.rotate_right(amount),
+        11 => (value as u32).rotate_right(amount) as u64,
+        _ => return bail("unsupported data-processing two-source opcode"),
+    };
+    machine.regs.set_x(rd, result);
+    Ok(false)
+}
+
+/// ADC/SBC: add the pair and the incoming carry, with NOT on the second operand for SBC.
+fn add_sub_carry(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let is64 = insn & 0x8000_0000 != 0;
+    let subtract = insn & 0x4000_0000 != 0;
+    let set_flags = insn & 0x2000_0000 != 0;
+    let rm = machine.regs.x(((insn >> 16) & 31) as u8);
+    let rn = machine.regs.x(((insn >> 5) & 31) as u8);
+    let rd = (insn & 31) as u8;
+    let operand2 = if subtract { !rm & width_mask(is64) } else { rm };
+    let (result, carry, overflow) = add_with_carry(rn, operand2, machine.regs.nzcv.carry, is64);
+    machine.regs.set_x(rd, result);
+    if set_flags {
+        machine.regs.nzcv.negative = result & sign_bit(is64) != 0;
+        machine.regs.nzcv.zero = result == 0;
+        machine.regs.nzcv.carry = carry;
+        machine.regs.nzcv.overflow = overflow;
+    }
+    Ok(false)
+}
+
+/// AddWithCarry from the ARM ARM: unsigned sum of the masked operands plus the carry-in, with the carry-out
+/// taken from the bit above the operand width and overflow from the two's-complement sign agreement.
+fn add_with_carry(a: u64, b: u64, carry: bool, is64: bool) -> (u64, bool, bool) {
+    let width = if is64 { 64 } else { 32 };
+    let mask = width_mask(is64);
+    let a = a & mask;
+    let b = b & mask;
+    let sum = a as u128 + b as u128 + carry as u128;
+    let result = (sum as u64) & mask;
+    let carry_out = (sum >> width) != 0;
+    let overflow = ((a ^ result) & (b ^ result) & sign_bit(is64)) != 0;
+    (result, carry_out, overflow)
+}
+
+fn count_leading_zeros(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let is64 = insn & 0x8000_0000 != 0;
+    let rn = machine.regs.x(((insn >> 5) & 31) as u8);
+    let rd = (insn & 31) as u8;
+    let result = if is64 {
+        rn.leading_zeros() as u64
+    } else {
+        (rn as u32).leading_zeros() as u64
+    };
+    machine.regs.set_x(rd, result);
+    Ok(false)
+}
+
+/// EXTR extracts from the concatenation Xn:Xm (or Wn:Wm); ROR immediate is EXTR with Xn = Xm.
+fn extract_register(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let is64 = insn & 0x8000_0000 != 0;
+    let n = insn & 0x0040_0000 != 0;
+    if n != is64 {
+        return bail("EXTR N bit does not match its register width");
+    }
+    let rm = machine.regs.x(((insn >> 16) & 31) as u8);
+    let imms = (insn >> 10) & 0x3F;
+    let rn = machine.regs.x(((insn >> 5) & 31) as u8);
+    let rd = (insn & 31) as u8;
+    let result = if is64 {
+        if imms == 0 {
+            rm
+        } else {
+            (rm >> imms) | (rn << (64 - imms))
+        }
+    } else {
+        if imms >= 32 {
+            return bail("EXTR 32-bit immediate is outside its register width");
+        }
+        let concat = ((rn & u32::MAX as u64) << 32) | (rm & u32::MAX as u64);
+        (concat >> imms) & u32::MAX as u64
+    };
+    machine.regs.set_x(rd, result);
+    Ok(false)
+}
+
+/// MOVI/MVNI vector modified immediate. Only the MOVI-op (op = 0) and 64-bit MOVI (op = 1, cmode = 1110)
+/// forms are implemented; anything else fails closed instead of guessing an immediate.
+fn move_immediate_vector(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let q = insn & 0x4000_0000 != 0;
+    let op = insn & 0x2000_0000 != 0;
+    let cmode = (insn >> 12) & 15;
+    let imm8 = (((insn >> 16) & 7) << 5) | ((insn >> 5) & 31);
+    let expanded = expand_vector_immediate(op, cmode, imm8 as u64)?;
+    let vector = if q { [expanded, expanded] } else { [expanded, 0] };
+    machine.regs.set_v((insn & 31) as u8, vector);
+    Ok(false)
+}
+
+fn expand_vector_immediate(op: bool, cmode: u32, imm8: u64) -> Result<u64> {
+    if op {
+        if cmode == 0b1110 {
+            return Ok(imm8 * 0x0101_0101_0101_0101);
+        }
+        return bail("unallocated MOVI immediate encoding");
+    }
+    Ok(match cmode {
+        0b0000 | 0b0010 | 0b0100 | 0b0110 => {
+            let shift = (cmode >> 1) * 8;
+            let imm32 = imm8 << shift;
+            imm32 | (imm32 << 32)
+        }
+        0b1000 | 0b1010 => {
+            let shift = ((cmode >> 1) & 1) * 8;
+            let imm16 = imm8 << shift;
+            imm16 * 0x0001_0001_0001_0001
+        }
+        0b1100 | 0b1101 => {
+            let shift = if cmode & 1 != 0 { 16 } else { 8 };
+            let imm32 = (imm8 << shift) | ((1u64 << shift) - 1);
+            imm32 | (imm32 << 32)
+        }
+        0b1110 => imm8 * 0x0101_0101_0101_0101,
+        _ => return bail("unallocated MOVI immediate encoding"),
+    })
+}
+
+/// ORR (vector, register): the only three-same logical form the compiler helpers needed, including the MOV
+/// alias. Writes with Q = 0 clear the upper 64 bits.
+fn vector_orr(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let q = insn & 0x4000_0000 != 0;
+    let rm = machine.regs.v(((insn >> 16) & 31) as u8);
+    let rn = machine.regs.v(((insn >> 5) & 31) as u8);
+    let rd = (insn & 31) as u8;
+    let mut vector = [rn[0] | rm[0], rn[1] | rm[1]];
+    if !q {
+        vector[1] = 0;
+    }
+    machine.regs.set_v(rd, vector);
+    Ok(false)
+}
+
+/// Scalar FADD/FSUB/FMUL/FDIV: NaN-propagating IEEE arithmetic on one lane, with the upper bits cleared.
+fn fp_two_source(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let ftype = (insn >> 22) & 3;
+    let rm = ((insn >> 16) & 31) as u8;
+    let opcode = (insn >> 12) & 15;
+    let rn = ((insn >> 5) & 31) as u8;
+    let rd = (insn & 31) as u8;
+    match ftype {
+        0 => {
+            let a = f32::from_bits(machine.regs.v(rn)[0] as u32);
+            let b = f32::from_bits(machine.regs.v(rm)[0] as u32);
+            let value = match opcode {
+                0 => a * b,
+                1 => a / b,
+                2 => a + b,
+                3 => a - b,
+                _ => return bail("unsupported single-precision two-source opcode"),
+            };
+            machine.regs.set_v(rd, [value.to_bits() as u64, 0]);
+        }
+        1 => {
+            let a = f64::from_bits(machine.regs.v(rn)[0]);
+            let b = f64::from_bits(machine.regs.v(rm)[0]);
+            let value = match opcode {
+                0 => a * b,
+                1 => a / b,
+                2 => a + b,
+                3 => a - b,
+                _ => return bail("unsupported double-precision two-source opcode"),
+            };
+            machine.regs.set_v(rd, [value.to_bits(), 0]);
+        }
+        _ => return bail("unsupported floating-point two-source type"),
+    }
+    Ok(false)
+}
+
+/// FMOV scalar immediate: VFPExpandImm builds the 32-bit or 64-bit pattern from the sign, six/four-bit run
+/// exponent and four fraction bits.
+fn move_immediate_fp(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let ftype = (insn >> 22) & 3;
+    let imm8 = ((insn >> 13) & 0xFF) as u64;
+    let rd = (insn & 31) as u8;
+    let double = match ftype {
+        0 => false,
+        1 => true,
+        _ => return bail("unsupported FMOV immediate type"),
+    };
+    machine.regs.set_v(rd, [vfp_expand_imm(imm8, double), 0]);
+    Ok(false)
+}
+
+fn vfp_expand_imm(imm8: u64, double: bool) -> u64 {
+    let sign = (imm8 >> 7) & 1;
+    let bit6 = (imm8 >> 6) & 1;
+    let two = (imm8 >> 4) & 3;
+    let low = imm8 & 0xF;
+    if double {
+        let exponent = ((1 - bit6) << 10) | (bit6 * (0xFF << 2)) | two;
+        (sign << 63) | (exponent << 52) | (low << 48)
+    } else {
+        let exponent = ((1 - bit6) << 7) | (bit6 * (0x1F << 2)) | two;
+        (sign << 31) | (exponent << 23) | (low << 19)
+    }
+}
+
+/// FMOV general-purpose forms: scalar GPR <-> FP register, plus the D[1] half-vector transfers.
+fn move_general_fp(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let sf = insn & 0x8000_0000 != 0;
+    let ftype = (insn >> 22) & 3;
+    let rmode = (insn >> 19) & 3;
+    let opcode = (insn >> 16) & 7;
+    let rn = ((insn >> 5) & 31) as u8;
+    let rd = (insn & 31) as u8;
+    match (sf, ftype, rmode, opcode) {
+        (false, 0, 0, 6) => {
+            let value = machine.regs.v(rn)[0] & u32::MAX as u64;
+            machine.regs.set_x(rd, value);
+        }
+        (false, 0, 0, 7) => {
+            let value = machine.regs.x(rn) & u32::MAX as u64;
+            machine.regs.set_v(rd, [value, 0]);
+        }
+        (true, 1, 0, 6) => {
+            let value = machine.regs.v(rn)[0];
+            machine.regs.set_x(rd, value);
+        }
+        (true, 1, 0, 7) => {
+            let value = machine.regs.x(rn);
+            machine.regs.set_v(rd, [value, 0]);
+        }
+        (true, 2, 1, 6) => {
+            let value = machine.regs.v(rn)[1];
+            machine.regs.set_x(rd, value);
+        }
+        (true, 2, 1, 7) => {
+            let low = machine.regs.v(rd)[0];
+            let high = machine.regs.x(rn);
+            machine.regs.set_v(rd, [low, high]);
+        }
+        _ => return bail("unsupported FMOV general-purpose encoding"),
+    }
+    Ok(false)
+}
+
 fn select(machine: &mut Machine, insn: u32) -> Result<bool> {
     let is64 = insn & 0x8000_0000 != 0;
     let mask = if is64 { u64::MAX } else { u32::MAX as u64 };
@@ -637,6 +931,18 @@ fn transfer(machine: &mut Machine, insn: u32, address: u64) -> Result<bool> {
     Ok(false)
 }
 
+fn width_mask(is64: bool) -> u64 {
+    if is64 {
+        u64::MAX
+    } else {
+        u32::MAX as u64
+    }
+}
+
+fn sign_bit(is64: bool) -> u64 {
+    1u64 << if is64 { 63 } else { 31 }
+}
+
 fn low_mask(bits: u32) -> u64 {
     if bits >= 64 {
         u64::MAX
@@ -686,5 +992,41 @@ mod tests {
         assert_eq!(u64::MAX, sign_extend_to_width(1, 0));
         assert_eq!(u64::MAX, sign_extend_to_width(0x7F, 6));
         assert_eq!(0x3F, sign_extend_to_width(0x3F, 6));
+    }
+
+    #[test]
+    fn add_with_carry_produces_arm_carry_and_overflow() {
+        assert_eq!((0, true, false), add_with_carry(u64::MAX, 1, false, true));
+        assert_eq!(
+            (i64::MIN as u64, false, true),
+            add_with_carry(i64::MAX as u64, 1, false, true)
+        );
+        assert_eq!((0, true, false), add_with_carry(u32::MAX as u64, 1, false, false));
+        assert_eq!((13, false, false), add_with_carry(5, 7, true, true));
+    }
+
+    #[test]
+    fn vector_immediates_expand_by_lane_and_shift() {
+        assert_eq!(0x0000_00FF_0000_00FF, expand_vector_immediate(false, 0b0000, 0xFF).unwrap());
+        assert_eq!(0x0000_FF00_0000_FF00, expand_vector_immediate(false, 0b0010, 0xFF).unwrap());
+        assert_eq!(0x00FF_0000_00FF_0000, expand_vector_immediate(false, 0b0100, 0xFF).unwrap());
+        assert_eq!(0xFF00_0000_FF00_0000, expand_vector_immediate(false, 0b0110, 0xFF).unwrap());
+        assert_eq!(0x00AB_00AB_00AB_00AB, expand_vector_immediate(false, 0b1000, 0xAB).unwrap());
+        assert_eq!(0xAB00_AB00_AB00_AB00, expand_vector_immediate(false, 0b1010, 0xAB).unwrap());
+        assert_eq!(0x0000_FFFF_0000_FFFF, expand_vector_immediate(false, 0b1100, 0xFF).unwrap());
+        assert_eq!(0x00FF_FFFF_00FF_FFFF, expand_vector_immediate(false, 0b1101, 0xFF).unwrap());
+        assert_eq!(0xABAB_ABAB_ABAB_ABAB, expand_vector_immediate(false, 0b1110, 0xAB).unwrap());
+        assert_eq!(0xABAB_ABAB_ABAB_ABAB, expand_vector_immediate(true, 0b1110, 0xAB).unwrap());
+        assert!(expand_vector_immediate(false, 0b1111, 0).is_err());
+        assert!(expand_vector_immediate(true, 0b0000, 0).is_err());
+    }
+
+    #[test]
+    fn vfp_expand_imm_matches_the_arm_expansion() {
+        assert_eq!(0x3F80_0000, vfp_expand_imm(0x70, false));
+        assert_eq!(0x3FF0_0000_0000_0000, vfp_expand_imm(0x70, true));
+        assert_eq!(0x4000_0000, vfp_expand_imm(0x00, false));
+        assert_eq!(0x3F00_0000, vfp_expand_imm(0x60, false));
+        assert_eq!(0xBFF0_0000_0000_0000, vfp_expand_imm(0xF0, true));
     }
 }
