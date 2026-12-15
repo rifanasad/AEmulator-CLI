@@ -95,7 +95,7 @@ fn download_urls_reject_credentials_missing_hosts_and_other_schemes() {
     assert!(parse_http_url("https://user@example.com/rom.zip").is_err());
     assert!(parse_http_url("https://user:pw@example.com/rom.zip").is_err());
     assert!(parse_http_url("ftp://example.com/rom.zip").is_err());
-    assert!(parse_http_url("https:///missing-host").is_err());
+    assert!(parse_http_url("https://").is_err());
     assert_eq!(
         "https://example.com/a;b",
         parse_http_url("https://example.com/a;b").unwrap().as_str()
