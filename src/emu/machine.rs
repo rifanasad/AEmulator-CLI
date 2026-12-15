@@ -485,7 +485,7 @@ mod tests {
     fn shifted_register_forms_apply_their_shift_before_the_operation() {
         let mut machine = machine_with_code(&[
             0xD2800020, // movz x0, #1
-            0x8B0023E1, // add x1, xzr, x0, lsl #3 => 8
+            0x8B000FE1, // add x1, xzr, x0, lsl #3 => 8 (amount = 3 at bits 15..10)
             0xD2801000, // movz x0, #0x80
             0xAA400FE2, // mov x2, x0, lsr #3 => 0x10 (ORR with a shifted source)
             0xD4000001, // svc
