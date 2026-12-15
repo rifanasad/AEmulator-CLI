@@ -117,6 +117,9 @@ jobs:
             -L/usr/lib/aarch64-linux-musl -L/usr/lib/gcc-cross/aarch64-linux-gnu/15 \
             -Wl,--dynamic-linker,/lib/ld-musl-aarch64.so.1 \
             -o guest-e5-dynamic tests/guest/e5_dynamic_hello.c
+          llvm-readelf -h -l -d guest-e5-dynamic > guest-e5-dynamic.elf.txt
+          grep -q 'INTERP' guest-e5-dynamic.elf.txt
+          grep -q 'Shared library: \[libc.so\]' guest-e5-dynamic.elf.txt
           LDSO=/usr/lib/aarch64-linux-musl/ld-musl-aarch64.so.1
           if [ ! -e "$LDSO" ]; then LDSO=/lib/ld-musl-aarch64.so.1; fi
           if [ ! -e "$LDSO" ]; then LDSO=/usr/lib/aarch64-linux-musl/libc.so; fi
