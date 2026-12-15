@@ -205,13 +205,13 @@ impl Machine {
     fn logic_register(&mut self, insn: u32) -> Result<bool> {
         let is64 = insn & 0x8000_0000 != 0;
         let opc = (insn >> 29) & 3;
-        if insn & 0x0020_0000 != 0 {
-            return bail("logic-register encoding has its reserved N bit set");
-        }
         let mask = width_mask(is64);
         let shift = (insn >> 22) & 3;
         let amount = (insn >> 10) & 0x3F;
-        let rm = shift_register(self.regs.x(((insn >> 16) & 31) as u8), shift, amount, is64)?;
+        let mut rm = shift_register(self.regs.x(((insn >> 16) & 31) as u8), shift, amount, is64)?;
+        if insn & 0x0020_0000 != 0 {
+            rm = !rm & mask; // BIC/ORN/EON/BICS invert the second operand
+        }
         let rn = self.regs.x(((insn >> 5) & 31) as u8);
         let rd = (insn & 31) as u8;
         let result = match opc {
