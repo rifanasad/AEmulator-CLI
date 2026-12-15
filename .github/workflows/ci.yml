@@ -154,6 +154,7 @@ jobs:
         with:
           name: checks-logs
           path: |
+            Cargo.lock
             clippy.log
             tests.log
             build.log

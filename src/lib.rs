@@ -7,6 +7,7 @@
 //! Current milestones (see `docs/emu-roadmap.md`): E0 (buildable core, memory,
 //! ELF), E1 (AArch64 integer core), E2 (a minimal Linux syscall layer).
 
+pub mod catalog;
 pub mod emu;
 pub mod error;
 
