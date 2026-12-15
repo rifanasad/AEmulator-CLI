@@ -73,7 +73,9 @@ impl Catalog {
             .ok_or_else(|| crate::Error::new("ROM catalog JSON has no roms array"))?;
         let mut catalog = Catalog::default();
         if entries.len() > MAX_CATALOG_ROMS {
-            catalog.warnings.push(format!("ROM catalog was truncated to {MAX_CATALOG_ROMS} entries"));
+            catalog
+                .warnings
+                .push(format!("ROM catalog was truncated to {MAX_CATALOG_ROMS} entries"));
         }
         for (index, entry) in entries.iter().take(MAX_CATALOG_ROMS).enumerate() {
             let Some(object) = entry.as_object() else {
@@ -96,7 +98,9 @@ impl Catalog {
                 status: None,
             };
             if rom.name.is_empty() || rom.device.is_empty() {
-                catalog.warnings.push(format!("ROM entry {} has no name or device and was skipped", index + 1));
+                catalog
+                    .warnings
+                    .push(format!("ROM entry {} has no name or device and was skipped", index + 1));
                 continue;
             }
             let candidate = text(object, "download_url");
@@ -137,7 +141,9 @@ impl Catalog {
             }
         }
         if lines.next().is_some() {
-            catalog.warnings.push(format!("legacy rom.list was truncated to {MAX_CATALOG_ROMS} lines"));
+            catalog
+                .warnings
+                .push(format!("legacy rom.list was truncated to {MAX_CATALOG_ROMS} lines"));
         }
         Ok(catalog)
     }

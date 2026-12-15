@@ -2,7 +2,8 @@ use aemu_cli::catalog::{parse_http_url, Catalog, MAX_CATALOG_BYTES};
 
 #[test]
 fn json_catalog_preserves_order_metadata_and_damaged_entry_warnings() {
-    let catalog = Catalog::parse(br#"{
+    let catalog = Catalog::parse(
+        br#"{
       "roms": [
         {
           "variant": "AOSP",
@@ -27,7 +28,8 @@ fn json_catalog_preserves_order_metadata_and_damaged_entry_warnings() {
           "download_url": "https://example.com/ignored.zip"
         }
       ]
-    }"#)
+    }"#,
+    )
     .unwrap();
     assert_eq!(2, catalog.roms.len());
     assert_eq!(2, catalog.warnings.len());
@@ -41,12 +43,14 @@ fn json_catalog_preserves_order_metadata_and_damaged_entry_warnings() {
 
 #[test]
 fn search_is_case_insensitive_and_requires_every_term() {
-    let catalog = Catalog::parse(br#"{
+    let catalog = Catalog::parse(
+        br#"{
       "roms": [
         {"name":"Pixel Clean","device":"Pixel 7","rom_version":"15","notes":"Weekly build"},
         {"name":"Pixel Other","device":"Pixel 7","rom_version":"14","notes":"Monthly build"}
       ]
-    }"#)
+    }"#,
+    )
     .unwrap();
     assert_eq!(1, catalog.search("PIXEL weekly").len());
     assert_eq!("Pixel Clean", catalog.search("pixel WEEKLY")[0].name);
@@ -92,5 +96,8 @@ fn download_urls_reject_credentials_missing_hosts_and_other_schemes() {
     assert!(parse_http_url("https://user:pw@example.com/rom.zip").is_err());
     assert!(parse_http_url("ftp://example.com/rom.zip").is_err());
     assert!(parse_http_url("https:///missing-host").is_err());
-    assert_eq!("https://example.com/a;b", parse_http_url("https://example.com/a;b").unwrap().as_str());
+    assert_eq!(
+        "https://example.com/a;b",
+        parse_http_url("https://example.com/a;b").unwrap().as_str()
+    );
 }
