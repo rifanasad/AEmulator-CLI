@@ -393,15 +393,17 @@ fn logical_immediate(machine: &mut Machine, insn: u32) -> Result<bool> {
         1 => rn | immediate,
         _ => rn ^ immediate,
     };
+    if rd == 31 && opc != 3 {
+        machine.regs.sp = result;
+    } else {
+        // ANDS/BICS still write Rd; only the Rd = XZR form (TST) discards it. set_x handles that discard.
+        machine.regs.set_x(rd, result);
+    }
     if opc == 3 {
         machine.regs.nzcv.negative = result & (1u64 << if is64 { 63 } else { 31 }) != 0;
         machine.regs.nzcv.zero = result == 0;
         machine.regs.nzcv.carry = false;
         machine.regs.nzcv.overflow = false;
-    } else if rd == 31 {
-        machine.regs.sp = result;
-    } else {
-        machine.regs.set_x(rd, result);
     }
     Ok(false)
 }

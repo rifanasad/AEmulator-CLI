@@ -170,3 +170,28 @@ fn register_offset_load_uses_the_unscaled_base_plus_register() {
     ]);
     assert_eq!(222, machine.mem.read_u64(0x2000).unwrap());
 }
+
+#[test]
+fn ands_immediate_writes_its_destination_while_tst_only_updates_flags() {
+    let machine = run(&[
+        0xD2808021, // movz x1, #0x401
+        0x7200783B, // ands w27, w1, #0x7fffffff => w27 = 0x401, Z = 0
+        0x1A9F17E4, // cset w4, eq => 0
+        0xD2800002, // movz x2, #0
+        0x72007843, // ands w3, w2, #0x7fffffff => w3 = 0, Z = 1
+        0x1A9F17E5, // cset w5, eq => 1
+        0x7200783F, // ands wzr, w1, #0x7fffffff (TST: nonzero, Z = 0, no destination write)
+        0x1A9F17E6, // cset w6, eq => 0
+        0xD4000001, // svc
+    ]);
+    assert_eq!(0x401, machine.regs.x(27));
+    assert_eq!(0, machine.regs.x(3));
+    assert_eq!(0, machine.regs.x(4));
+    assert_eq!(1, machine.regs.x(5));
+    assert_eq!(0, machine.regs.x(6));
+    assert_eq!(0x8000, machine.regs.sp, "TST must not treat XZR as SP");
+    assert!(!machine.regs.nzcv.zero);
+    assert!(!machine.regs.nzcv.negative);
+    assert!(!machine.regs.nzcv.carry);
+    assert!(!machine.regs.nzcv.overflow);
+}
