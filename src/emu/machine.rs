@@ -170,11 +170,19 @@ impl Machine {
                     .unwrap_or_else(|_| "<invalid>".to_string()),
                 self.regs.x(2)
             ),
+            0x80FD0 | 0x811D8 | 0x80E80 if relocation == 0xCFFA8 => {
+                eprintln!("trace w27 checkpoint: pc={:#x} w27={:#x}", pc, self.regs.x(27))
+            }
             0x805B4 | 0x805C4 if relocation == 0xCFFA8 => {
-                eprintln!("trace gnu_lookup: result={:#x}", self.regs.x(0))
+                eprintln!("trace gnu_lookup: result={:#x} w27={:#x}", self.regs.x(0), self.regs.x(27))
             }
             0x811DC if relocation == 0xCFFA8 => {
-                eprintln!("trace find_sym result: sym={:#x} dso={:#x}", self.regs.x(0), self.regs.x(1))
+                eprintln!(
+                    "trace find_sym result: sym={:#x} dso={:#x} w27={:#x}",
+                    self.regs.x(0),
+                    self.regs.x(1),
+                    self.regs.x(27)
+                )
             }
             0x81028 | 0x81034 | 0x8103C | 0x81048 | 0x81050 | 0x81060 | 0x81220 | 0x81268 | 0x812A4 | 0x812D8 | 0x81080
                 if relocation == 0xCFFA8 =>
