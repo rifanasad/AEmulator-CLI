@@ -25,6 +25,14 @@ pub(crate) fn execute(machine: &mut Machine, insn: u32, pc: u64) -> Option<Resul
     if insn & 0x3A00_0000 == 0x2800_0000 {
         return Some(load_store_pair(machine, insn));
     }
+    if insn == 0xD53B_00E5 {
+        let rt = (insn & 31) as u8;
+        machine.regs.set_x(rt, 0); // DCZID_EL0 = 0 selects the ordinary memset path, not DC ZVA
+        return Some(Ok(false));
+    }
+    if insn & 0x1FE0_0000 == 0x1A40_0000 {
+        return Some(conditional_compare(machine, insn));
+    }
     if insn & 0x1F00_0000 == 0x1200_0000 {
         return Some(logical_immediate(machine, insn));
     }
@@ -196,6 +204,27 @@ fn load_store_pair(machine: &mut Machine, insn: u32) -> Result<bool> {
         } else {
             machine.regs.set_x(rn, updated);
         }
+    }
+    Ok(false)
+}
+
+fn conditional_compare(machine: &mut Machine, insn: u32) -> Result<bool> {
+    let is64 = insn & 0x8000_0000 != 0;
+    let condition = ((insn >> 12) & 15) as u8;
+    if condition_met(&machine.regs, condition) {
+        let operand = if insn & 0x0800 != 0 {
+            ((insn >> 16) & 31) as u64
+        } else {
+            machine.regs.x(((insn >> 16) & 31) as u8)
+        };
+        let rn = machine.regs.x(((insn >> 5) & 31) as u8);
+        machine.compare(rn, operand, is64)?;
+    } else {
+        let flags = insn & 15;
+        machine.regs.nzcv.negative = flags & 8 != 0;
+        machine.regs.nzcv.zero = flags & 4 != 0;
+        machine.regs.nzcv.carry = flags & 2 != 0;
+        machine.regs.nzcv.overflow = flags & 1 != 0;
     }
     Ok(false)
 }

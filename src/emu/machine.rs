@@ -99,6 +99,10 @@ impl Machine {
         self.execute(insn, pc)
     }
 
+    pub(crate) fn compare(&mut self, a: u64, b: u64, is64: bool) -> Result<()> {
+        self.arithmetic(a, b, 31, is64, true, true).map(|_| ())
+    }
+
     fn execute(&mut self, insn: u32, pc: u64) -> Result<bool> {
         if matches!(insn, 0xD503201F | 0xD503233F | 0xD503237F | 0xD50323BF | 0xD50323FF) {
             return Ok(false); // NOP; pointer-authentication instructions are inert in this interpreter
