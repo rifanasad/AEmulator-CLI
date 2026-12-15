@@ -1,6 +1,4 @@
-use aemu_cli::firmware::{
-    detect_image_format, import_img, normalize_archive_path, partition_for_name, verify_md5_source, ImageFormat,
-};
+use aemu_cli::firmware::{detect_image_format, import_img, normalize_archive_path, partition_for_name, verify_md5_source, ImageFormat};
 use std::path::PathBuf;
 
 fn temporary_directory(name: &str) -> PathBuf {
@@ -34,7 +32,10 @@ fn image_magic_distinguishes_ext4_sparse_boot_and_unknown() {
     std::fs::write(directory.join("boot.img"), b"ANDROID!boot").unwrap();
     std::fs::write(directory.join("other.img"), b"not a known image").unwrap();
     assert_eq!(ImageFormat::Ext4, detect_image_format(&directory.join("ext4.img")).unwrap());
-    assert_eq!(ImageFormat::AndroidSparse, detect_image_format(&directory.join("sparse.img")).unwrap());
+    assert_eq!(
+        ImageFormat::AndroidSparse,
+        detect_image_format(&directory.join("sparse.img")).unwrap()
+    );
     assert_eq!(ImageFormat::BootImage, detect_image_format(&directory.join("boot.img")).unwrap());
     assert_eq!(ImageFormat::Unknown, detect_image_format(&directory.join("other.img")).unwrap());
     let _ = std::fs::remove_dir_all(directory);
@@ -55,7 +56,10 @@ fn md5_sidecar_is_verified_before_a_raw_img_is_staged() {
     assert_eq!(1, imported.partitions.len());
     assert_eq!("system", imported.partitions[0].name);
     assert_eq!("partitions/system.img", imported.partitions[0].path);
-    assert_eq!(b"abc", std::fs::read(imported.root.join("partitions/system.img")).unwrap().as_slice());
+    assert_eq!(
+        b"abc",
+        std::fs::read(imported.root.join("partitions/system.img")).unwrap().as_slice()
+    );
     let metadata = std::fs::read_to_string(imported.root.join("image.json")).unwrap();
     assert!(metadata.contains("\"bootable\": false"));
     let _ = std::fs::remove_dir_all(directory);

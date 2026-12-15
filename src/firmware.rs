@@ -121,7 +121,10 @@ pub fn detect_image_format(path: &Path) -> Result<ImageFormat> {
 
 /// Validate a sidecar (`<md5>  image`) or an Odin trailer and return the archive plus its optional byte limit.
 pub fn verify_md5_source(path: &Path) -> Result<(PathBuf, Option<u64>, Option<String>)> {
-    if !path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".md5")) {
+    if !path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".md5"))
+    {
         return Ok((path.to_path_buf(), None, None));
     }
     if has_tar_magic(path)? {
@@ -138,11 +141,18 @@ pub fn verify_md5_source(path: &Path) -> Result<(PathBuf, Option<u64>, Option<St
                     if actual.eq_ignore_ascii_case(expected) {
                         return Ok((path.to_path_buf(), Some(prefix), Some("MD5 trailer verified".to_string())));
                     }
-                    return bail(format!("MD5 trailer mismatch in {}: computed {actual}, expected {expected}", path.display()));
+                    return bail(format!(
+                        "MD5 trailer mismatch in {}: computed {actual}, expected {expected}",
+                        path.display()
+                    ));
                 }
             }
         }
-        return Ok((path.to_path_buf(), None, Some("no valid MD5 trailer; treating the file as TAR".to_string())));
+        return Ok((
+            path.to_path_buf(),
+            None,
+            Some("no valid MD5 trailer; treating the file as TAR".to_string()),
+        ));
     }
 
     let mut sidecar_file = std::fs::File::open(path)?;
@@ -171,7 +181,10 @@ pub fn verify_md5_source(path: &Path) -> Result<(PathBuf, Option<u64>, Option<St
     }
     let actual = md5_file_prefix(&archive, archive.metadata()?.len())?;
     if !actual.eq_ignore_ascii_case(expected) {
-        return bail(format!("MD5 mismatch for {}: computed {actual}, expected {expected}", archive.display()));
+        return bail(format!(
+            "MD5 mismatch for {}: computed {actual}, expected {expected}",
+            archive.display()
+        ));
     }
     Ok((archive, None, Some("MD5 sidecar verified".to_string())))
 }
@@ -214,7 +227,10 @@ fn hex_digest(bytes: &[u8]) -> String {
 pub fn import_img(source: &Path, images_dir: &Path) -> Result<ImportedFirmware> {
     let metadata = source.metadata()?;
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_FIRMWARE_FILE_BYTES {
-        return bail(format!("raw IMG {} is empty, not a file, or exceeds the size limit", source.display()));
+        return bail(format!(
+            "raw IMG {} is empty, not a file, or exceeds the size limit",
+            source.display()
+        ));
     }
     let (staging, final_root) = staging_directory(images_dir)?;
     let result = import_img_to_staging(source, &staging);
@@ -223,7 +239,11 @@ pub fn import_img(source: &Path, images_dir: &Path) -> Result<ImportedFirmware> 
             let outcome = (|| {
                 write_image_json(&staging, &partitions, &warnings)?;
                 std::fs::rename(&staging, &final_root)?;
-                Ok(ImportedFirmware { root: final_root, partitions, warnings })
+                Ok(ImportedFirmware {
+                    root: final_root,
+                    partitions,
+                    warnings,
+                })
             })();
             if outcome.is_err() {
                 let _ = std::fs::remove_dir_all(&staging);
@@ -238,7 +258,10 @@ pub fn import_img(source: &Path, images_dir: &Path) -> Result<ImportedFirmware> 
 }
 
 fn import_img_to_staging(source: &Path, staging: &Path) -> Result<(Vec<PartitionImage>, Vec<String>)> {
-    let source_name = source.file_name().unwrap_or_else(|| std::ffi::OsStr::new("system.img")).to_string_lossy();
+    let source_name = source
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("system.img"))
+        .to_string_lossy();
     let Some(partition) = partition_for_name(&source_name) else {
         return Ok((Vec::new(), vec![format!("{} is not guest firmware and was skipped", source_name)]));
     };
@@ -251,7 +274,15 @@ fn import_img_to_staging(source: &Path, staging: &Path) -> Result<(Vec<Partition
     if format == ImageFormat::Unknown {
         warnings.push("image format is not ext4, Android sparse, or Android boot; stored without a bootability claim".to_string());
     }
-    Ok((vec![PartitionImage { name: partition, path: relative, size: bytes, format }], warnings))
+    Ok((
+        vec![PartitionImage {
+            name: partition,
+            path: relative,
+            size: bytes,
+            format,
+        }],
+        warnings,
+    ))
 }
 
 fn copy_bounded(source: &Path, destination: &Path) -> Result<u64> {
@@ -302,6 +333,9 @@ fn write_image_json(staging: &Path, partitions: &[PartitionImage], warnings: &[S
         "partitions": partitions,
         "warnings": warnings,
     });
-    std::fs::write(staging.join("image.json"), serde_json::to_vec_pretty(&document).map_err(|error| Error::new(error.to_string()))?)?;
+    std::fs::write(
+        staging.join("image.json"),
+        serde_json::to_vec_pretty(&document).map_err(|error| Error::new(error.to_string()))?,
+    )?;
     Ok(())
 }
