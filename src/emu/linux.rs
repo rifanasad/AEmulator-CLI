@@ -182,7 +182,9 @@ fn mmap(machine: &mut Machine, state: &mut LinuxState, address: u64, length: u64
     let permissions = (prot & 7) as u8; // PROT_READ/WRITE/EXEC share the memory module's bit values
     let fixed = flags & 0x10 != 0; // MAP_FIXED
     let base = if address != 0 && fixed { address } else { state.next_mmap };
-    let rounded = (length + 4095) & !4095;
+    let Some(rounded) = length.checked_add(4095).map(|value| value & !4095) else {
+        return (-EINVAL) as u64;
+    };
     match machine.mem.map(base, rounded, permissions) {
         Ok(()) => {
             if base == state.next_mmap {

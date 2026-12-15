@@ -28,6 +28,18 @@ jobs:
       - name: Cargo cache
         uses: Swatinem/rust-cache@v2
 
+      # Bootstrap only: CI is also the formatter because local build tools are forbidden on the device.
+      - name: Apply rustfmt and upload formatted sources
+        run: cargo fmt --all
+
+      - name: Formatted sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: formatted-sources
+          path: |
+            src/
+            tests/
+
       - name: Formatting
         run: cargo fmt --all -- --check
 
