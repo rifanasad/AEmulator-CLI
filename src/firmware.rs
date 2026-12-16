@@ -39,8 +39,15 @@ pub struct PartitionImage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedFile {
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedFirmware {
     pub root: PathBuf,
+    pub files: Vec<ImportedFile>,
     pub partitions: Vec<PartitionImage>,
     pub warnings: Vec<String>,
 }
@@ -237,10 +244,11 @@ pub fn import_img(source: &Path, images_dir: &Path) -> Result<ImportedFirmware> 
     match result {
         Ok((partitions, warnings)) => {
             let outcome = (|| {
-                write_image_json(&staging, &partitions, &warnings)?;
+                write_image_json(&staging, &[], &partitions, &warnings)?;
                 std::fs::rename(&staging, &final_root)?;
                 Ok(ImportedFirmware {
                     root: final_root,
+                    files: Vec::new(),
                     partitions,
                     warnings,
                 })
@@ -315,7 +323,11 @@ fn staging_directory(images_dir: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((staging, final_root))
 }
 
-fn write_image_json(staging: &Path, partitions: &[PartitionImage], warnings: &[String]) -> Result<()> {
+fn write_image_json(staging: &Path, files: &[ImportedFile], partitions: &[PartitionImage], warnings: &[String]) -> Result<()> {
+    let files: Vec<serde_json::Value> = files
+        .iter()
+        .map(|file| serde_json::json!({ "path": file.path, "size": file.size }))
+        .collect();
     let partitions: Vec<serde_json::Value> = partitions
         .iter()
         .map(|partition| {
@@ -330,6 +342,7 @@ fn write_image_json(staging: &Path, partitions: &[PartitionImage], warnings: &[S
     let document = serde_json::json!({
         "schema": 1,
         "bootable": false,
+        "rootfs": files,
         "partitions": partitions,
         "warnings": warnings,
     });
@@ -338,4 +351,243 @@ fn write_image_json(staging: &Path, partitions: &[PartitionImage], warnings: &[S
         serde_json::to_vec_pretty(&document).map_err(|error| Error::new(error.to_string()))?,
     )?;
     Ok(())
+}
+
+/// Detect and import ZIP, TAR/Odin (including MD5 variants), or a raw IMG into one normalized staging layout.
+pub fn import_firmware(source: &Path, images_dir: &Path) -> Result<ImportedFirmware> {
+    let (archive, limit, _) = verify_md5_source(source)?;
+    if has_zip_magic(&archive)? {
+        return import_archive(&archive, images_dir, limit, ArchiveKind::Zip);
+    }
+    if has_tar_magic(&archive)? || is_tar_name(&archive) {
+        return import_archive(&archive, images_dir, limit, ArchiveKind::Tar);
+    }
+    import_img(&archive, images_dir)
+}
+
+#[derive(Clone, Copy)]
+enum ArchiveKind {
+    Zip,
+    Tar,
+}
+
+fn import_archive(source: &Path, images_dir: &Path, limit: Option<u64>, kind: ArchiveKind) -> Result<ImportedFirmware> {
+    let (staging, final_root) = staging_directory(images_dir)?;
+    let result = match kind {
+        ArchiveKind::Zip => import_zip_to_staging(source, &staging),
+        ArchiveKind::Tar => import_tar_to_staging(source, &staging, limit),
+    };
+    match result {
+        Ok((files, partitions, warnings)) => {
+            let outcome = (|| {
+                write_image_json(&staging, &files, &partitions, &warnings)?;
+                std::fs::rename(&staging, &final_root)?;
+                Ok(ImportedFirmware {
+                    root: final_root,
+                    files,
+                    partitions,
+                    warnings,
+                })
+            })();
+            if outcome.is_err() {
+                let _ = std::fs::remove_dir_all(&staging);
+            }
+            outcome
+        }
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            Err(error)
+        }
+    }
+}
+
+type StagedImport = (Vec<ImportedFile>, Vec<PartitionImage>, Vec<String>);
+
+fn import_zip_to_staging(source: &Path, staging: &Path) -> Result<StagedImport> {
+    let file = std::fs::File::open(source)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|error| Error::new(format!("invalid ZIP firmware: {error}")))?;
+    if archive.len() > MAX_FIRMWARE_ENTRIES {
+        return bail(format!("ZIP contains more than {MAX_FIRMWARE_ENTRIES} entries"));
+    }
+    let mut files = Vec::new();
+    let mut partitions = Vec::new();
+    let mut warnings = Vec::new();
+    let mut total = 0u64;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|error| Error::new(format!("invalid ZIP entry {index}: {error}")))?;
+        let raw_name = entry.name().to_string();
+        let normalized = normalize_archive_path(&raw_name)?;
+        if entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+            return bail(format!("ZIP symlink {normalized} is not supported yet"));
+        }
+        if entry.is_dir() || raw_name.ends_with('/') {
+            continue;
+        }
+        if !entry.is_file() {
+            return bail(format!("ZIP special entry {normalized} is not a regular file"));
+        }
+        let Some(target) = archive_target(&normalized) else {
+            warnings.push(format!("skipped non-firmware entry {normalized}"));
+            continue;
+        };
+        let bytes = write_archive_entry(&mut entry, &staging.join(&target.relative), entry.size(), &mut total)?;
+        record_staged_entry(&staging, target, bytes, &mut files, &mut partitions)?;
+    }
+    validate_staged_firmware(&files, &partitions)?;
+    Ok((files, partitions, warnings))
+}
+
+fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>) -> Result<StagedImport> {
+    let file = std::fs::File::open(source)?;
+    let reader: Box<dyn Read> = match limit {
+        Some(limit) => Box::new(file.take(limit)),
+        None => Box::new(file),
+    };
+    let mut archive = tar::Archive::new(reader);
+    let entries = archive.entries().map_err(|error| Error::new(format!("invalid TAR firmware: {error}")))?;
+    let mut files = Vec::new();
+    let mut partitions = Vec::new();
+    let mut warnings = Vec::new();
+    let mut total = 0u64;
+    for (index, entry) in entries.enumerate() {
+        if index >= MAX_FIRMWARE_ENTRIES {
+            return bail(format!("TAR contains more than {MAX_FIRMWARE_ENTRIES} entries"));
+        }
+        let mut entry = entry.map_err(|error| Error::new(format!("invalid TAR entry {index}: {error}")))?;
+        let raw_name = entry.path().map_err(|error| Error::new(format!("invalid TAR path: {error}")))?.to_string_lossy().into_owned();
+        let normalized = normalize_archive_path(&raw_name)?;
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_dir() {
+            continue;
+        }
+        if !entry_type.is_file() {
+            return bail(format!("TAR link or special entry {normalized} is not a regular file"));
+        }
+        let Some(target) = archive_target(&normalized) else {
+            warnings.push(format!("skipped non-firmware entry {normalized}"));
+            continue;
+        };
+        let bytes = write_archive_entry(&mut entry, &staging.join(&target.relative), entry.size(), &mut total)?;
+        record_staged_entry(&staging, target, bytes, &mut files, &mut partitions)?;
+    }
+    validate_staged_firmware(&files, &partitions)?;
+    Ok((files, partitions, warnings))
+}
+
+struct ArchiveTarget {
+    relative: String,
+    partition: Option<String>,
+}
+
+fn archive_target(normalized: &str) -> Option<ArchiveTarget> {
+    if normalized.starts_with("META-INF/") {
+        return None;
+    }
+    if !normalized.contains('/') && [".img", ".win", ".md5"].iter().any(|suffix| normalized.to_ascii_lowercase().ends_with(suffix)) {
+        let partition = partition_for_name(normalized)?;
+        return Some(ArchiveTarget {
+            relative: format!("partitions/{partition}.img"),
+            partition: Some(partition),
+        });
+    }
+    let segments: Vec<&str> = normalized.split('/').collect();
+    for (index, segment) in segments.iter().enumerate() {
+        let mapped = match *segment {
+            "system" => Some("system"),
+            "vendor" => Some("vendor"),
+            "oem" => Some("oem"),
+            "product" => Some("system/product"),
+            "system_ext" => Some("system/system_ext"),
+            "preload" => Some("preload"),
+            "odm" | "cust" | "carrier" => Some(*segment),
+            other if other.starts_with("my_") || other.starts_with("mi_") => Some(other),
+            _ => None,
+        };
+        if let Some(mapped) = mapped {
+            let suffix = segments[index + 1..].join("/");
+            let relative = if suffix.is_empty() { mapped.to_string() } else { format!("{mapped}/{suffix}") };
+            return Some(ArchiveTarget {
+                relative: format!("root/{relative}"),
+                partition: None,
+            });
+        }
+    }
+    if normalized == "build.prop" || normalized.starts_with("bin/") {
+        return Some(ArchiveTarget {
+            relative: format!("root/system/{normalized}"),
+            partition: None,
+        });
+    }
+    None
+}
+
+fn write_archive_entry<R: Read>(reader: &mut R, destination: &Path, declared: u64, total: &mut u64) -> Result<u64> {
+    if declared > MAX_FIRMWARE_FILE_BYTES || total.saturating_add(declared) > MAX_FIRMWARE_TOTAL_BYTES {
+        return bail("firmware entry or archive exceeds the 16-GiB limit");
+    }
+    std::fs::create_dir_all(destination.parent().ok_or_else(|| Error::new("firmware destination has no parent"))?)?;
+    let mut output = std::fs::File::create(destination)?;
+    let mut buffer = [0u8; 1024 * 1024];
+    let mut written = 0u64;
+    while written < declared {
+        let wanted = (declared - written).min(buffer.len() as u64) as usize;
+        let count = reader.read(&mut buffer[..wanted])?;
+        if count == 0 {
+            return bail("archive entry ended before its declared size");
+        }
+        output.write_all(&buffer[..count])?;
+        written += count as u64;
+        *total += count as u64;
+    }
+    let mut trailing = [0u8; 1];
+    if reader.read(&mut trailing)? != 0 {
+        return bail("archive entry contains more data than its declared size");
+    }
+    Ok(written)
+}
+
+fn record_staged_entry(
+    staging: &Path,
+    target: ArchiveTarget,
+    bytes: u64,
+    files: &mut Vec<ImportedFile>,
+    partitions: &mut Vec<PartitionImage>,
+) -> Result<()> {
+    if let Some(partition) = target.partition {
+        let format = detect_image_format(&staging.join(&target.relative))?;
+        partitions.push(PartitionImage {
+            name: partition,
+            path: target.relative,
+            size: bytes,
+            format,
+        });
+    } else {
+        files.push(ImportedFile {
+            path: target.relative.trim_start_matches("root/").to_string(),
+            size: bytes,
+        });
+    }
+    Ok(())
+}
+
+fn validate_staged_firmware(files: &[ImportedFile], partitions: &[PartitionImage]) -> Result<()> {
+    if !files.is_empty() && !files.iter().any(|file| file.path == "system/build.prop") {
+        return bail("firmware rootfs has no system/build.prop");
+    }
+    if files.is_empty() && partitions.is_empty() {
+        return bail("no firmware rootfs or partition images were found");
+    }
+    Ok(())
+}
+
+fn has_zip_magic(path: &Path) -> Result<bool> {
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(4).read_to_end(&mut bytes)?;
+    Ok(bytes == b"PK\x03\x04")
+}
+
+fn is_tar_name(path: &Path) -> bool {
+    let name = path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    [".tar", ".md5", ".win"].iter().any(|suffix| name.ends_with(suffix))
 }
