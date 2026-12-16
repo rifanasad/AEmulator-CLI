@@ -138,7 +138,11 @@ updater-script symlink analysis are green in run
 [49892541929](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49892541929) at commit `7bb765c`, bringing the
 suite to 164 tests; that run proves ZIP/TAR symlink metadata, bounded `symlink(...)` parsing, guest-root target
 containment, archive precedence over ext4, deterministic `image.json` ordering, staging cleanup, and the absence of
-host symlinks. E6 is **not complete**: no automatic expansion unless requested, no updater-script mode/`set_perm`
+host symlinks. Shared symlink-target validation is green in run
+[49895500723](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49895500723) at commit `927eb33`, bringing the
+suite to 167 tests; ext4 and archive/importer symlink metadata now use one bounded target validator and guest-root
+containment resolver, with unit and ext4 regression coverage for backslash, control characters, escaping targets, and
+valid relative targets. E6 is **not complete**: no automatic expansion unless requested, no updater-script mode/`set_perm`
 application, no bootable VM claim, and no device `ioctl`/mmap or full device bus/input yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run

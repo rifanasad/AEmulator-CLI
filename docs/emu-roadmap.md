@@ -92,6 +92,10 @@ akan menjadi kernel yang benar.
   (commit `7bb765c`): entry symlink ZIP/TAR, parser bounded 4 MiB per script dan 16 MiB total, containment target,
   precedence arsip di atas ext4, urutan deterministik, cleanup staging, dan total test 164. Tidak ada host symlink
   yang dibuat pada pass ini.
+  Validasi target symlink bersama hijau pada run **49895500723** (commit `927eb33`): ext4 dan archive/importer kini
+  memakai satu validator target bounded dan resolver containment guest-root; unit test dan regresi ext4 mencakup
+  backslash, kontrol karakter, target escape, dan target relatif valid; total test 167. Ini masih metadata-only dan
+  belum menjadi klaim bootable.
   **E6 belum selesai**: penerapan mode/`set_perm` updater-script, analyzer/`image.json` bootable, bus
   device/console/fb0/input penuh, `ioctl`/mmap device, input event node, dan snapshot belum ada. Property store
   masih belum guest-visible.
