@@ -617,9 +617,7 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
                 Ok(length) => length,
                 Err(_) => return (-EINVAL) as u64,
             };
-            let Ok(requested) = i64::try_from(offset) else {
-                return (-EINVAL) as u64; // offsets above i64::MAX are never a valid seek target
-            };
+            let requested = offset as i64; // off_t is signed in the syscall ABI; u64 bits are two's-complement
             let base: i128 = match whence {
                 0 => 0,                                                      // SEEK_SET
                 1 => i64::try_from(entry.offset()).unwrap_or(length).into(), // SEEK_CUR

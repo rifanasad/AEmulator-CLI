@@ -412,10 +412,10 @@ fn lseek_framebuffer_offsets_and_clamps() {
     assert_eq!((-EINVAL) as u64, fixture.guest_lseek(fd, (-1i64) as u64, 1));
     assert_eq!(Some(0), fixture.device_offset(fd), "a negative target leaves the offset unchanged");
 
-    assert_eq!(2, fixture.guest_lseek(fd, 1, 2), "SEEK_END plus one clamps to byte length");
-    assert_eq!(Some(2), fixture.device_offset(fd));
+    assert_eq!(1, fixture.guest_lseek(fd, (-1i64) as u64, 2), "negative SEEK_END decodes as a signed offset");
+    assert_eq!(Some(1), fixture.device_offset(fd));
     assert_eq!((-EINVAL) as u64, fixture.guest_lseek(fd, 0, 3));
-    assert_eq!(Some(2), fixture.device_offset(fd), "an invalid whence leaves the offset unchanged");
+    assert_eq!(Some(1), fixture.device_offset(fd), "an invalid whence leaves the offset unchanged");
 }
 
 #[test]
