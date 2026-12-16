@@ -38,7 +38,9 @@ impl FrameBuffer {
             .and_then(|pixels| pixels.checked_mul(format.bytes_per_pixel() as u64))
             .ok_or_else(|| crate::Error::new("framebuffer dimensions overflow its byte length"))?;
         if length > MAX_FRAMEBUFFER_BYTES as u64 || length > usize::MAX as u64 {
-            return bail(format!("framebuffer {width}x{height} exceeds the {MAX_FRAMEBUFFER_BYTES}-byte limit"));
+            return bail(format!(
+                "framebuffer {width}x{height} exceeds the {MAX_FRAMEBUFFER_BYTES}-byte limit"
+            ));
         }
         Ok(Self {
             width,
@@ -114,7 +116,10 @@ impl FrameBuffer {
 
     pub fn pixel_argb(&self, x: u32, y: u32) -> Result<u32> {
         if x >= self.width || y >= self.height {
-            return bail(format!("framebuffer coordinate ({x}, {y}) is outside {}x{}", self.width, self.height));
+            return bail(format!(
+                "framebuffer coordinate ({x}, {y}) is outside {}x{}",
+                self.width, self.height
+            ));
         }
         let index = (y as usize * self.width as usize + x as usize) * self.format.bytes_per_pixel();
         let argb = match self.format {
