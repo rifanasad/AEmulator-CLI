@@ -257,7 +257,7 @@ fn parse_import_images_dir(arguments: &[String]) -> Result<PathBuf> {
         }
         index += 1;
     }
-    directory.ok_or_else(default_images_dir)
+    directory.unwrap_or_else(default_images_dir)
 }
 
 fn default_images_dir() -> PathBuf {
