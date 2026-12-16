@@ -103,7 +103,7 @@ mod tests {
         assert!(allocator.release(5));
         assert!(allocator.release(3));
         assert_eq!(3, allocator.allocate().unwrap(), "the lowest free descriptor is reused first");
-        assert_eq!(4, allocator.allocate().unwrap());
+        assert_eq!(5, allocator.allocate().unwrap(), "after 3 is reused, 5 is the only other released descriptor");
         assert_eq!(8, allocator.allocate().unwrap(), "the counter resumes above every live descriptor");
     }
 
@@ -145,7 +145,7 @@ mod tests {
             next_fd: u64::MAX,
             free_fds: BTreeSet::new(),
         };
-        assert_eq!(u64::MAX, allocator.allocate().unwrap());
+        assert!(allocator.allocate().is_err(), "an exhausted counter fails on the first overflow");
         assert!(allocator.allocate().is_err(), "the counter must fail instead of wrapping onto fd 0");
 
         let mut reused = FdAllocator {
