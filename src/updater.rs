@@ -38,7 +38,8 @@ impl ParsedScript {
 
     fn finish(mut self) -> Self {
         if self.omitted_warnings > 0 {
-            self.warnings.push(format!("{} additional updater-script warnings omitted", self.omitted_warnings));
+            self.warnings
+                .push(format!("{} additional updater-script warnings omitted", self.omitted_warnings));
         }
         self
     }
@@ -72,9 +73,7 @@ fn updater_keyword_at(bytes: &[u8], index: usize) -> Option<(UpdaterKeyword, usi
     for (name, keyword) in candidates {
         if bytes[index..].starts_with(name.as_bytes()) {
             let after = index + name.len();
-            if (index == 0 || !is_updater_identifier(bytes[index - 1]))
-                && (after == bytes.len() || !is_updater_identifier(bytes[after]))
-            {
+            if (index == 0 || !is_updater_identifier(bytes[index - 1])) && (after == bytes.len() || !is_updater_identifier(bytes[after])) {
                 return Some((keyword, after));
             }
         }
@@ -215,7 +214,9 @@ fn parse_symlink_arguments(args: &[String], existing: usize, parsed: &mut Parsed
             }
         };
         if normalized_link == "image.json" || normalized_link.starts_with("partitions/") {
-            parsed.push_warning(format!("skipped updater-script symlink for reserved firmware path {normalized_link}"));
+            parsed.push_warning(format!(
+                "skipped updater-script symlink for reserved firmware path {normalized_link}"
+            ));
             continue;
         }
         let resolved_target = symlink::validate_target_for_link(&normalized_link, target, MAX_SYMLINK_TARGET_BYTES);
@@ -252,12 +253,7 @@ fn parse_octal_mode(text: &str) -> Option<u32> {
     Some(mode)
 }
 
-fn parse_mode_arguments(
-    keyword: UpdaterKeyword,
-    args: &[String],
-    existing_modes: usize,
-    parsed: &mut ParsedScript,
-) -> bool {
+fn parse_mode_arguments(keyword: UpdaterKeyword, args: &[String], existing_modes: usize, parsed: &mut ParsedScript) -> bool {
     let (mode_text, paths, recursive) = match keyword {
         UpdaterKeyword::SetPerm => {
             if args.len() < 4 {
@@ -382,9 +378,8 @@ pub fn apply_modes(root: &Path, rules: &[ModeRule], files: &[&str]) -> Result<()
 
 fn apply_mode(root: &Path, relative: &str, rule: &ModeRule) -> Result<()> {
     let path = root.join(relative);
-    let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
-        Error::new(format!("updater-script mode could not inspect {relative}: {error}"))
-    })?;
+    let metadata = std::fs::symlink_metadata(&path)
+        .map_err(|error| Error::new(format!("updater-script mode could not inspect {relative}: {error}")))?;
     if !metadata.is_file() {
         return Ok(());
     }
@@ -528,7 +523,10 @@ mod tests {
         assert_eq!("system/bin/tool", parsed.modes[1].path);
         assert_eq!("system/bin/tool2", parsed.modes[2].path);
         assert_eq!(2, parsed.warnings.len());
-        assert!(parsed.warnings.iter().all(|warning| warning.contains("skipped updater-script mode rule")));
+        assert!(parsed
+            .warnings
+            .iter()
+            .all(|warning| warning.contains("skipped updater-script mode rule")));
     }
 
     #[test]
@@ -569,11 +567,7 @@ mod tests {
 
     #[test]
     fn script_parser_enforces_the_rule_budget() {
-        let parsed = parse_script(
-            "set_perm(0, 0, 0755, \"/system/bin/tool\");\n",
-            0,
-            MAX_FIRMWARE_ENTRIES,
-        );
+        let parsed = parse_script("set_perm(0, 0, 0755, \"/system/bin/tool\");\n", 0, MAX_FIRMWARE_ENTRIES);
         assert!(parsed.modes.is_empty());
         assert_eq!(1, parsed.warnings.len());
         assert!(parsed.warnings[0].contains("more than 100000 mode rules"));
@@ -655,10 +649,7 @@ mod tests {
             let mode = std::fs::metadata(root.join(relative)).unwrap().permissions().mode();
             assert_eq!(0o100644, mode, "{relative}");
         }
-        assert_eq!(
-            0o040700,
-            std::fs::metadata(root.join("system/etc")).unwrap().permissions().mode()
-        );
+        assert_eq!(0o040700, std::fs::metadata(root.join("system/etc")).unwrap().permissions().mode());
         let _ = std::fs::remove_dir_all(directory);
     }
 
