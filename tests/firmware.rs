@@ -1,4 +1,5 @@
 use aemu_cli::firmware::{detect_image_format, import_img, normalize_archive_path, partition_for_name, verify_md5_source, ImageFormat};
+use md5::Digest;
 use std::path::PathBuf;
 
 fn temporary_directory(name: &str) -> PathBuf {
