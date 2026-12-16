@@ -614,7 +614,7 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
         };
     };
     match entry.kind() {
-        DeviceKind::Console => (-ESPIPE) as u64,
+        DeviceKind::Console | DeviceKind::Properties => (-ESPIPE) as u64,
         DeviceKind::Framebuffer => {
             let length = match i64::try_from(machine.devices.framebuffer.bytes().len()) {
                 Ok(length) => length,
@@ -741,7 +741,7 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
         // Every virtual device is a character device; the console has no size, the framebuffer reports its byte length.
         Some(entry) => {
             let size = match entry.kind() {
-                DeviceKind::Console => 0,
+                DeviceKind::Console | DeviceKind::Properties => 0,
                 DeviceKind::Framebuffer => machine.devices.framebuffer.bytes().len() as u64,
             };
             (0o020620u32, size)
@@ -918,7 +918,12 @@ impl Host for StdHost {
             if dirfd != AT_FDCWD {
                 return -EBADF;
             }
-            let access = DeviceAccess::from_flags(flags);
+            // The host-seeded property snapshot is read-only no matter which open mode the guest requests.
+            let access = if kind == DeviceKind::Properties {
+                DeviceAccess::ReadOnly
+            } else {
+                DeviceAccess::from_flags(flags)
+            };
             let fd = match self.fds.allocate() {
                 Ok(fd) => fd,
                 Err(_) => return -ENOMEM,
@@ -1111,7 +1116,12 @@ impl Host for MemoryHost {
             if dirfd != AT_FDCWD {
                 return -EBADF;
             }
-            let access = DeviceAccess::from_flags(flags);
+            // The host-seeded property snapshot is read-only no matter which open mode the guest requests.
+            let access = if kind == DeviceKind::Properties {
+                DeviceAccess::ReadOnly
+            } else {
+                DeviceAccess::from_flags(flags)
+            };
             let fd = match self.fds.allocate() {
                 Ok(fd) => fd,
                 Err(_) => return -ENOMEM,

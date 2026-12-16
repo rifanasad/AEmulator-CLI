@@ -223,8 +223,8 @@ impl PropertyStore {
         if value.is_empty() || value.len() > PROPERTY_VALUE_MAX {
             return bail("property value is empty or longer than 92 bytes");
         }
-        if value.bytes().any(|byte| byte == 0 || byte == b'\n') {
-            return bail("property value contains NUL or newline");
+        if value.chars().any(char::is_control) {
+            return bail("property value contains a control character");
         }
         if !self.properties.contains_key(name) && self.properties.len() >= MAX_PROPERTIES {
             return bail("property store has reached its 1024-entry limit");
@@ -244,18 +244,35 @@ impl PropertyStore {
     pub fn is_empty(&self) -> bool {
         self.properties.is_empty()
     }
+
+    /// Deterministic read-only guest bytes. Each bounded line is `name=value\\n`; the store's own limits keep this
+    /// far below `MAX_DEVICE_STREAM_BYTES`.
+    pub fn snapshot(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for (name, value) in &self.properties {
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.push(b'=');
+            bytes.extend_from_slice(value.as_bytes());
+            bytes.push(b'\n');
+        }
+        bytes
+    }
 }
 
 /// Virtual device paths a guest may open. Only exact matches are virtual, so `/dev//console`, `/dev/console/` and
 /// `./dev/console` stay host paths.
 pub const CONSOLE_PATH: &str = "/dev/console";
 pub const FRAMEBUFFER_PATH: &str = "/dev/graphics/fb0";
+/// The exact virtual file through which the host-seeded property snapshot is visible. Android's real property area is
+/// not exposed here; this is a bounded read-only compatibility surface.
+pub const PROPERTIES_PATH: &str = "/dev/__properties__";
 
 /// Which virtual device a descriptor was opened on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceKind {
     Console,
     Framebuffer,
+    Properties,
 }
 
 impl DeviceKind {
@@ -264,6 +281,7 @@ impl DeviceKind {
         match path {
             CONSOLE_PATH => Some(Self::Console),
             FRAMEBUFFER_PATH => Some(Self::Framebuffer),
+            PROPERTIES_PATH => Some(Self::Properties),
             _ => None,
         }
     }
@@ -359,6 +377,7 @@ impl Transfer {
 pub struct Devices {
     pub console: SerialConsole,
     pub framebuffer: FrameBuffer,
+    pub properties: PropertyStore,
 }
 
 impl Devices {
@@ -366,6 +385,7 @@ impl Devices {
         Self {
             console: SerialConsole::new(),
             framebuffer: Self::default_framebuffer(),
+            properties: PropertyStore::new(),
         }
     }
 
@@ -379,6 +399,7 @@ impl Devices {
     /// bytes and advances the descriptor offset, so a transfer past the end is short instead of fatal.
     pub fn write(&mut self, entry: &DeviceEntry, bytes: &[u8]) -> Result<Transfer> {
         match entry.kind {
+            DeviceKind::Properties => bail("the property snapshot is read-only"),
             DeviceKind::Console => {
                 self.console.write(bytes)?;
                 Ok(Transfer {
@@ -403,6 +424,15 @@ impl Devices {
     /// offset and advances it, returning a short count at its end.
     pub fn read(&mut self, entry: &DeviceEntry, output: &mut [u8]) -> Result<Transfer> {
         match entry.kind {
+            DeviceKind::Properties => {
+                let snapshot = self.properties.snapshot();
+                let start = Self::checked_start(entry.offset)?;
+                let available = snapshot.len().saturating_sub(start);
+                let count = output.len().min(available);
+                output[..count].copy_from_slice(&snapshot[start..start + count]);
+                let offset = Self::advanced_offset(entry.offset, count)?;
+                Ok(Transfer { count, offset })
+            }
             DeviceKind::Console => Ok(Transfer {
                 count: self.console.read(output),
                 offset: entry.offset,
@@ -510,6 +540,7 @@ mod tests {
         assert!(properties.set("empty.value", "").is_err());
         assert!(properties.set("too.long.value", &"x".repeat(PROPERTY_VALUE_MAX + 1)).is_err());
         assert!(properties.set("bad.value", "line\nbreak").is_err());
+        assert!(properties.set("bad.value", "tab\tbreak").is_err());
         for index in 0..MAX_PROPERTIES {
             assert!(limited.set(&format!("prop.{index}"), "1").is_ok());
         }

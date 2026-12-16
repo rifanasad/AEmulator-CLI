@@ -3,7 +3,7 @@
 //! 2 bytes, console strings are compared byte for byte, and an over-long framebuffer transfer at offset 1 moves
 //! exactly one byte.
 
-use aemu_cli::emu::device::{DeviceKind, CONSOLE_PATH, FRAMEBUFFER_PATH};
+use aemu_cli::emu::device::{DeviceKind, CONSOLE_PATH, FRAMEBUFFER_PATH, PROPERTIES_PATH};
 use aemu_cli::emu::linux::{
     handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_LSEEK, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV,
     NR_WRITE, NR_WRITEV,
@@ -193,6 +193,56 @@ fn framebuffer_open_fstat_and_transfer_round_trip() {
     assert_eq!(surface, buffer.as_slice());
     assert_eq!(Some(2), fixture.device_offset(reader));
     assert!(fixture.host.writes.is_empty());
+}
+
+#[test]
+fn property_store_is_a_read_only_guest_snapshot() {
+    let mut fixture = Fixture::new();
+    fixture
+        .machine
+        .devices
+        .properties
+        .set("ro.build.version.sdk", "33")
+        .unwrap();
+    fixture.machine.devices.properties.set("ro.product.model", "from-scratch").unwrap();
+
+    let fd = fixture.guest_open(PROPERTIES_PATH, AT_FDCWD, O_RDONLY);
+    assert_eq!(3, fd, "the first descriptor of a fresh host is 3");
+    assert_eq!(Some(DeviceKind::Properties), fixture.device_kind(fd));
+    let entry = fixture.host.device_entry(fd).unwrap();
+    assert!(!entry.allows_write(), "the property snapshot has no guest write lease");
+
+    let (mode, size) = fixture.guest_fstat(fd);
+    assert_eq!(CHAR_DEVICE_MODE, mode, "the property snapshot is a character device");
+    assert_eq!(0, size, "a nonseekable property stream reports no file size");
+
+    let expected: &[u8] = b"ro.build.version.sdk=33\nro.product.model=from-scratch\n";
+    let (returned, buffer) = fixture.guest_read(fd, expected.len() + 8);
+    assert_eq!(expected.len() as u64, returned, "the snapshot returns its exact bytes");
+    assert_eq!(expected, buffer.as_slice());
+    assert_eq!(Some(expected.len() as u64), fixture.device_offset(fd));
+
+    let (end, drained) = fixture.guest_read(fd, 8);
+    assert_eq!(0, end, "a completed snapshot reports end of input");
+    assert!(drained.is_empty());
+
+    assert_eq!(
+        (-EBADF) as u64,
+        fixture.guest_write(fd, b"ro.external=true\n"),
+        "the guest cannot mutate the host-seeded property store"
+    );
+    assert!(fixture.host.writes.is_empty(), "property reads never reach the host log");
+}
+
+#[test]
+fn property_store_lseek_and_pread_are_espipe() {
+    let mut fixture = Fixture::new();
+    fixture.machine.devices.properties.set("ro.test", "1").unwrap();
+    let fd = fixture.guest_open(PROPERTIES_PATH, AT_FDCWD, O_RDONLY);
+
+    assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 0, 0));
+    assert_eq!((-ESPIPE) as u64, fixture.guest_pread(fd, 8, 0));
+    assert_eq!(Some(0), fixture.device_offset(fd), "failed repositioning leaves the snapshot cursor");
 }
 
 #[test]
