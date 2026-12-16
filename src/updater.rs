@@ -522,9 +522,9 @@ mod tests {
             0,
         );
         assert_eq!(3, parsed.modes.len());
-        assert_eq!("system/build.prop", parsed.modes[0].path);
-        assert_eq!("system/bin/tool", parsed.modes[1].path);
-        assert_eq!("system/bin/tool2", parsed.modes[2].path);
+        assert_eq!("system/bin/tool", parsed.modes[0].path);
+        assert_eq!("system/bin/tool2", parsed.modes[1].path);
+        assert_eq!("system/build.prop", parsed.modes[2].path);
         assert_eq!(2, parsed.warnings.len());
         assert!(parsed
             .warnings
@@ -614,8 +614,9 @@ mod tests {
             0,
             0,
         );
-        assert_eq!(1, parsed.modes.len());
+        assert_eq!(2, parsed.modes.len());
         assert_eq!("system/bin/tool", parsed.modes[0].path);
+        assert_eq!("system/missing", parsed.modes[1].path);
         assert_eq!(2, parsed.warnings.len());
         assert!(parsed.warnings.iter().all(|warning| warning.contains("reserved firmware path")));
     }
@@ -648,7 +649,8 @@ mod tests {
             },
         ];
         apply_modes(&root, &rules, &["system/bin/tool", "system/etc/config", "system/etc/sub/nested"]).unwrap();
-        for relative in ["system/bin/tool", "system/etc/config", "system/etc/sub/nested"] {
+        assert_eq!(0o100755, std::fs::metadata(root.join("system/bin/tool")).unwrap().permissions().mode());
+        for relative in ["system/etc/config", "system/etc/sub/nested"] {
             let mode = std::fs::metadata(root.join(relative)).unwrap().permissions().mode();
             assert_eq!(0o100644, mode, "{relative}");
         }
