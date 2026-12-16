@@ -537,7 +537,10 @@ fn ext4_symlink_target_containment_matches_archive_rules() {
     builder.write_symlink(5, b"../system/bin/mksh");
     builder.write_dir(2, 2, &[(5, 7, "link")]);
     let extracted = run_extract("ext4-symlink-relative", &builder.finish(), "vendor", default_limits());
-    assert_eq!(vec![("vendor/link", "../system/bin/mksh")], symlink_paths(&extracted.extraction().symlinks));
+    assert_eq!(
+        vec![("vendor/link", "../system/bin/mksh")],
+        symlink_paths(&extracted.extraction().symlinks)
+    );
     assert!(extracted.extraction().warnings.is_empty(), "{:?}", extracted.extraction().warnings);
     extracted.cleanup();
 }

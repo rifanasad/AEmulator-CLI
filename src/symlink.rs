@@ -54,8 +54,8 @@ pub fn validate_target_for_link(link: &str, target: &str, max_bytes: u64) -> Res
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_target, validate_target};
     use super::MAX_SYMLINK_TARGET_BYTES;
+    use super::{resolve_target, validate_target};
 
     #[test]
     fn target_validation_rejects_unsafe_values() {
