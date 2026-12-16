@@ -170,7 +170,6 @@ impl FrameBuffer {
             put_u32(&mut bytes, base, offset);
             put_u32(&mut bytes, base + 4, length);
         }
-        put_u32(&mut bytes, 48, self.line_length());
         bytes
     }
 
