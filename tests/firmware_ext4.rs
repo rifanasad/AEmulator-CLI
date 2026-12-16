@@ -521,12 +521,12 @@ fn ext4_symlink_target_containment_matches_archive_rules() {
     let mut builder = Ext4Builder::new(4096, 256);
     builder.write_symlink(5, b"..\\escape");
     builder.write_dir(2, 2, &[(5, 7, "link")]);
-    assert_extract_error("ext4-symlink-backslash", &builder.finish(), "unsafe character");
+    assert_extract_error("ext4-symlink-backslash", &builder.finish(), "unsafe control character");
 
     let mut builder = Ext4Builder::new(4096, 256);
     builder.write_symlink(5, b"/bin/sh\nx");
     builder.write_dir(2, 2, &[(5, 7, "link")]);
-    assert_extract_error("ext4-symlink-control", &builder.finish(), "unsafe character");
+    assert_extract_error("ext4-symlink-control", &builder.finish(), "unsafe control character");
 
     let mut builder = Ext4Builder::new(4096, 256);
     builder.write_symlink(5, b"../../escape");
