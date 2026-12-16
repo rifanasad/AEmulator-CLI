@@ -3,9 +3,7 @@
 //! 2 bytes, console strings are compared byte for byte, and an over-long framebuffer transfer at offset 1 moves
 //! exactly one byte.
 
-use aemu_cli::emu::device::{
-    DeviceKind, InputEvent, EV_ABS, EV_KEY, EV_SYN, INPUT_PATH, PROPERTIES_PATH, CONSOLE_PATH, FRAMEBUFFER_PATH,
-};
+use aemu_cli::emu::device::{DeviceKind, InputEvent, CONSOLE_PATH, EV_ABS, EV_KEY, EV_SYN, FRAMEBUFFER_PATH, INPUT_PATH, PROPERTIES_PATH};
 use aemu_cli::emu::linux::{
     handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_LSEEK, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV,
     NR_WRITE, NR_WRITEV,
@@ -267,11 +265,7 @@ fn input_event_node_reads_whole_host_seeded_events() {
     assert_eq!(0, size, "a nonseekable input stream reports no file size");
 
     // A 64-bit Linux guest reads struct input_event as two timeval words plus type/code/value: 24 bytes.
-    let first: Vec<u8> = down
-        .to_bytes()
-        .into_iter()
-        .chain(move_x.to_bytes())
-        .collect();
+    let first: Vec<u8> = down.to_bytes().into_iter().chain(move_x.to_bytes()).collect();
     let (returned, buffer) = fixture.guest_read(fd, 49);
     assert_eq!(48, returned, "a 49-byte request is rounded down to two whole events");
     assert_eq!(first, buffer.as_slice());
