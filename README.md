@@ -22,6 +22,11 @@ The released `main` branch remains the separate machine-control CLI. This branch
   CI-built clang freestanding and musl guests: `hello from clang`, `hello from musl`, a two-pthread mutex/join program
   that prints exactly `threads ok 100 3`, and a PIE dynamically linked by the guest musl ldso
   (`hello from dynamic musl`).
+- Early E6 ROM workflows: offline-tested JSON and legacy `rom.list` catalog parsing with local AND search,
+  bounded HTTP downloads with redirect limits and SHA-256 verification, plus firmware staging import for
+  ZIP, TAR, `TAR.MD5`, Odin `.md5` names and raw IMG. Imported `image.json` is staging metadata and sets
+  `bootable: false`; ext4 filesystem extraction, Android sparse expansion, boot/ramdisk analysis and virtual devices
+  are not implemented yet.
 
 See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
 [docs/engine-direction.md](docs/engine-direction.md) for the architectural decision.
@@ -38,6 +43,10 @@ target/release/aemu info
 target/release/aemu elf ./program
 target/release/aemu exec --max-steps 10000000 ./program
 target/release/aemu exec /lib/ld-musl-aarch64.so.1 --library-path /usr/lib/aarch64-linux-musl ./dynamic-program
+target/release/aemu rom list
+target/release/aemu rom search "pixel 15"
+target/release/aemu rom download https://example.com/rom.zip --sha256 <64-hex> --import
+target/release/aemu rom import ./rom.zip --images-dir ./images
 ```
 
 `aemu exec` runs an AArch64 ELF and forwards argv and its file/console syscalls to the host. The second form runs the
@@ -57,11 +66,18 @@ src/
     linux.rs              syscall ABI plus real and in-memory hosts
     cpu/aarch64.rs        architectural register state
     cpu/aarch64/extra.rs  compiler instruction families used from E3
+  catalog.rs             ROM catalog JSON and rom.list parsing/search
+  download.rs            bounded HTTP downloads and SHA-256 verification
+  firmware.rs            ZIP/TAR/Odin/IMG staging import primitives
 tests/
   guest_programs.rs       end-to-end E1/E2 checks
   guest/programs.rs       hand-assembled programs and expected results
   e3_instructions.rs      hand-derived E3 instruction proofs
   e4_threads.rs           hand-derived E4 instruction and atomic proofs
+  catalog.rs              offline catalog parser and AND search checks
+  download.rs             fake-HTT redirect, integrity and partial-file checks
+  firmware.rs             path, partition, MD5 and raw-image checks
+  firmware_archive.rs     ZIP/TAR/Odin fixture checks
   guest/e3_hello.c        freestanding clang guest
   guest/e3_musl_hello.c   static AArch64 musl guest
   guest/e4_threads.c      static musl pthread mutex/join guest
@@ -80,7 +96,12 @@ compatibility claim without the E7 evidence.
 commit `426523a`: strict `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, 32 unit + 10 E3 + 12 E4 +
 7 guest tests, a release build, and all clang/static-musl/pthread guests. The E5 guest is verified as PIE with
 `PT_INTERP` and `DT_NEEDED libc.so`; the guest musl dynamic linker maps and relocates it, producing exactly
-`hello from dynamic musl` and exiting 0 after 29,416 instructions. E4 was verified in run
+`hello from dynamic musl` and exiting 0 after 29,416 instructions. Early E6 ROM catalog, download and firmware
+import foundations are green in run
+[49699750193](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49699750193) at commit `00f7af8`; that run runs
+84 tests offline, including ZIP/TAR/Odin fixtures, MD5 sidecar/trailer validation, fake-HTTP downloads and CLI
+argument checks. E6 is **not complete**: no device bus, no ext4 extraction, no sparse expansion and no bootable VM
+claim yet. E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
 run [49479868717](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49479868717) at commit `5e23abe`. Test logs

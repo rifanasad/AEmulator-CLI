@@ -24,8 +24,11 @@ interpreter. Do not claim that Android runs until every E7 acceptance check in `
 9. **Guest relocations only.** Dynamic programs run through the guest dynamic linker, which maps libraries and resolves
    symbols itself. The host supplies the initial ELF, argv/auxv and syscalls, never a host-side symbol resolver.
 
-## Layout at E0–E5
+## Layout at E0–E5 plus early E6
 
+- `src/catalog.rs`: ROM catalog JSON/`rom.list` parsing and local AND search.
+- `src/download.rs`: bounded HTTP redirect/download and SHA-256 verification for ROM files.
+- `src/firmware.rs`: safe firmware staging, partition mapping, image magic and MD5 validation.
 - `src/emu/memory.rs`: sparse guest pages and permissions.
 - `src/emu/elf.rs`: checked ELF64 little-endian AArch64 parsing and program-header metadata.
 - `src/emu/cpu/aarch64.rs`: architectural register state.
@@ -35,6 +38,8 @@ interpreter. Do not claim that Android runs until every E7 acceptance check in `
 - `tests/guest/programs.rs`: hand-assembled guest programs with manually derived expected results.
 - `tests/guest_programs.rs`: end-to-end execution tests using those independent fixtures.
 - `tests/e3_instructions.rs` and `tests/e4_threads.rs`: hand-derived instruction, atomic and flag proofs.
+- `tests/catalog.rs`, `tests/download.rs`, `tests/firmware.rs` and `tests/firmware_archive.rs`: offline ROM catalog,
+  HTTP-integrity, path/partition/MD5 and ZIP/TAR/Odin fixture checks.
 - `tests/guest/e5_dynamic_hello.c`: PIE guest relocated by the musl dynamic linker running inside the emulator.
 
 Read `docs/engine-direction.md` for the final product decision and `docs/emu-roadmap.md` for the only accepted

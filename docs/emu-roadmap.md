@@ -53,12 +53,18 @@ akan menjadi kernel yang benar.
   `/lib/ld-musl-aarch64.so.1 --library-path /usr/lib/aarch64-linux-musl ./guest-e5-dynamic`; dynamic linker guest
   yang memetakan program/libc dan melakukan seluruh relocasi, bukan loader host. Output persis
   `hello from dynamic musl`, exit 0 setelah 29.416 instruksi. Cakupan: load bias ET_DYN, argv dan auxv lengkap untuk
-  ldso, file-backed `mmap`/`pread64`, serta `MAP_FIXED` yang mengganti isi dan izin mapping. Bug decoder yang ditemukan lewat trace
+  ldso, file-backed `mmap`/`pread64`, serta `MAP_FIXED` yang mengganti isi dan izin mapping.
+  Bug decoder yang ditemukan lewat trace
   relocasi juga diperbaiki: `ANDS/BICS` immediate sebelumnya hanya mengubah flag dan tidak menulis `Rd` (`w27` tipe
   `GLOB_DAT` tetap nol); test regresi membuktikan penulisan tujuan dan perilaku `TST` (`Rd = XZR`). Subset NEON/FP
   yang dipakai binary nyata tetap dilindungi test DUP, load/store vektor, MOVI/ORR, FMOV dan scalar FP.
-
-## Tangga milestone
+- **E6 (parsial) — katalog ROM, download, dan fondasi importer: TERVERIFIKASI** pada run GitHub Actions
+  **49699750193** (commit `00f7af8`): strict fmt, clippy `-D warnings`, 84 test, dan guest E3/E4/E5 tetap hijau.
+  Terbukti: JSON/`rom.list` Plus dengan warning record rusak, pencarian lokal AND, ZIP/TAR/Odin fixture,
+  MD5 sidecar dan trailer, batas traversal/special file/ukuran, redirect HTTPS→HTTP ditolak, `Content-Length`,
+  SHA-256 streaming, `.part` tidak dijadikan berkas final, serta `aemu rom import` dan `rom download --import`.
+  **E6 belum selesai**: Android sparse structural decode/expansion, ext4 extraction, symlink/updater-script,
+  analyzer/`image.json` bootable, bus device/console/fb0/input, dan snapshot belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
