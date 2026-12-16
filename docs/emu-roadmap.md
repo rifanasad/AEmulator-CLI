@@ -84,9 +84,13 @@ akan menjadi kernel yang benar.
   target negatif dan whence invalid `EINVAL` tanpa menggeser posisi, stream stdio `ESPIPE`, fd tak dikenal `EBADF`,
   dan proof clamp positif `SEEK_END` framebuffer dipulihkan; total test 123 dan guest E3/E4/E5 tetap hijau.
   Known issue clamp positif `SEEK_END` dari gate sebelumnya sudah dipulihkan dan ditutup pada pass ini.
-  **E6 belum selesai**: ext4 extraction, symlink/updater-script,
-  analyzer/`image.json` bootable, bus device/console/fb0/input penuh,
-  `ioctl`/mmap device, input event node, dan snapshot belum ada. Property store masih belum guest-visible.
+  Ekstraksi rootfs ext4 hijau pada run **49885679740** (commit `8406db1`): reader from-scratch untuk direktori
+  linear/htree, extent depth-2/uninit/overlap/siklus, pointer legacy, fast/slow symlink, system-as-root,
+  64-bit GDT, collision arsip, budget byte/entry global, dan warning cap; total test 152 dan guest E3/E4/E5 tetap
+  hijau. Ekstraksi hanya menyimpan symlink sebagai metadata `image.json`, bukan membuat host symlink.
+  **E6 belum selesai**: analisis symlink/updater-script archive, analyzer/`image.json` bootable, bus
+  device/console/fb0/input penuh, `ioctl`/mmap device, input event node, dan snapshot belum ada. Property store
+  masih belum guest-visible.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

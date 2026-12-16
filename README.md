@@ -129,9 +129,13 @@ descriptor `lseek` semantics are green in run
 [49815009134](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49815009134) at commit `5e6414e`, bringing the
 suite to 123 tests; that run proves SEEK_SET/CUR/END on in-memory and real host files, past-end seeks reading zero
 bytes, negative-target and invalid-whence EINVAL leaving the position unchanged, stdio streams returning ESPIPE,
-unknown descriptors EBADF, and the restored positive `SEEK_END` framebuffer clamp. E6 is **not complete**: no
-automatic expansion unless requested, no ext4 extraction, no bootable VM claim, and no device `ioctl`/mmap or
-full device bus/input yet.
+unknown descriptors EBADF, and the restored positive `SEEK_END` framebuffer clamp. Ext4 rootfs extraction is green
+in run [49885679740](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49885679740) at commit `8406db1`,
+bringing the suite to 152 tests; that run proves hand-built 1/4 KiB ext4 images, htree directories, extent trees
+with uninitialized and malformed branches, legacy pointers, fast/slow symlinks, system-as-root mappings, 64-bit
+GDT checks, archive collision handling, global staging budgets, and bounded warnings. E6 is **not complete**: no
+automatic expansion unless requested, no archive symlink/updater-script analysis, no bootable VM claim, and no
+device `ioctl`/mmap or full device bus/input yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
