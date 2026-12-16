@@ -354,8 +354,14 @@ fn framebuffer_private_mmap_is_a_read_only_snapshot() {
     assert_eq!((-EACCES) as u64, writable_private, "writable private snapshots are not claimed");
 
     let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDONLY);
-    assert_eq!((-ENXIO) as u64, fixture.syscall(NR_MMAP, [0, 2, READ as u64, MAP_PRIVATE, console, 0]));
-    assert_eq!((-EINVAL) as u64, fixture.syscall(NR_MMAP, [0, 2, READ as u64, MAP_PRIVATE, fd, 4096]));
+    assert_eq!(
+        (-ENXIO) as u64,
+        fixture.syscall(NR_MMAP, [0, 2, READ as u64, MAP_PRIVATE, console, 0])
+    );
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(NR_MMAP, [0, 2, READ as u64, MAP_PRIVATE, fd, 4096])
+    );
 }
 
 #[test]
