@@ -48,6 +48,7 @@ pub const NR_RSEQ: u64 = 293;
 const ENOENT: i64 = 2;
 const EIO: i64 = 5;
 const EBADF: i64 = 9;
+const EACCES: i64 = 13;
 const EAGAIN: i64 = 11;
 const ENOMEM: i64 = 12;
 const EFAULT: i64 = 14;
@@ -761,10 +762,15 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
     }
 }
 
+const MAP_SHARED: u64 = 1;
+const MAP_PRIVATE: u64 = 2;
+const MAP_FIXED: u64 = 0x10;
+
 fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, arguments: [u64; 6]) -> u64 {
     let [address, length, prot, flags, fd, offset] = arguments;
-    if host.device_entry(fd).is_some() {
-        return (-ENOSYS) as u64; // no device surface is mappable yet, so the request fails before any mapping
+    let device_kind = host.device_entry(fd).map(|entry| entry.kind());
+    if let Some(kind) = device_kind {
+        return device_mmap(machine, state, kind, address, length, prot, flags, offset);
     }
     if length == 0 || (fd != u64::MAX && offset & 4095 != 0) {
         return (-EINVAL) as u64;
@@ -801,6 +807,74 @@ fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, ar
             let _ = machine.mem.unmap(base, rounded);
             return error as u64;
         }
+    }
+    if advance {
+        state.next_mmap += rounded;
+    }
+    base
+}
+
+/// Maps a bounded device surface. Only the framebuffer is available, as a read-only `MAP_PRIVATE` snapshot; its
+/// bytes are copied once, so guest stores do not reach the live device and shared mappings fail instead of pretending
+/// to be backed. Non-framebuffer devices remain outside the mapping surface.
+fn device_mmap(
+    machine: &mut Machine,
+    state: &mut LinuxState,
+    kind: DeviceKind,
+    address: u64,
+    length: u64,
+    prot: u64,
+    flags: u64,
+    offset: u64,
+) -> u64 {
+    if kind != DeviceKind::Framebuffer {
+        return (-ENXIO) as u64;
+    }
+    if length == 0 || offset != 0 {
+        return (-EINVAL) as u64;
+    }
+    if flags & MAP_SHARED != 0 {
+        return (-ENOSYS) as u64;
+    }
+    if flags & MAP_PRIVATE == 0 {
+        return (-EINVAL) as u64;
+    }
+    if prot != READ as u64 {
+        return (-EACCES) as u64;
+    }
+    let framebuffer = machine.devices.framebuffer.bytes().to_vec();
+    if length > framebuffer.len() as u64 {
+        return (-EINVAL) as u64;
+    }
+    let Some(rounded) = length.checked_add(4095).map(|value| value & !4095) else {
+        return (-EINVAL) as u64;
+    };
+    let fixed = flags & MAP_FIXED != 0;
+    if fixed && address & 4095 != 0 {
+        return (-EINVAL) as u64;
+    }
+    let base = if fixed || (address != 0 && address & 4095 == 0 && machine.mem.is_range_free(address, rounded)) {
+        address
+    } else {
+        state.next_mmap
+    };
+    let advance = !fixed && base == state.next_mmap;
+    if advance && state.next_mmap.checked_add(rounded).is_none() {
+        return (-ENOMEM) as u64;
+    }
+    if !fixed && !machine.mem.is_range_free(base, rounded) {
+        return (-ENOMEM) as u64;
+    }
+    if fixed && machine.mem.unmap(base, rounded).is_err() {
+        return (-EINVAL) as u64;
+    }
+    if machine.mem.map(base, rounded, READ).is_err() {
+        return (-ENOMEM) as u64;
+    }
+    let copy_length = rounded.min(framebuffer.len() as u64) as usize;
+    if machine.mem.initialize(base, &framebuffer[..copy_length]).is_err() {
+        let _ = machine.mem.unmap(base, rounded);
+        return (-EFAULT) as u64;
     }
     if advance {
         state.next_mmap += rounded;

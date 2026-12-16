@@ -14,6 +14,8 @@ use aemu_cli::emu::memory::{Memory, READ, WRITE};
 /// The syscall module keeps `AT_FDCWD` private, so the tests restate the AArch64 ABI value.
 const AT_FDCWD: i64 = -100;
 const EBADF: i64 = 9;
+const EACCES: i64 = 13;
+const ENXIO: i64 = 6;
 const EINVAL: i64 = 22;
 const ENOENT: i64 = 2;
 const ENOSYS: i64 = 38;
@@ -30,6 +32,7 @@ const O_PATH: u64 = 0x20_0000;
 const CHAR_DEVICE_MODE: u32 = 0o020620;
 const REGULAR_FILE_MODE: u32 = 0o100644;
 const MAP_PRIVATE: u64 = 2;
+const MAP_SHARED: u64 = 1;
 const BUMP_PAGE: u64 = 0x0000_0000_1000_0000;
 
 /// One guest page per purpose, so a mistaken address is visible in the failure.
@@ -332,13 +335,40 @@ fn pread_on_a_device_descriptor_reports_espipe() {
 }
 
 #[test]
-fn mmap_on_a_device_descriptor_reports_enosys() {
+fn framebuffer_private_mmap_is_a_read_only_snapshot() {
     let mut fixture = Fixture::new();
-    let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
+    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(2, fixture.guest_write(fd, &[0xAB, 0xCD]));
+
+    let base = fixture.syscall(NR_MMAP, [0, 2, READ as u64, MAP_PRIVATE, fd, 0]);
+    assert_ne!(0, base, "a successful framebuffer mmap has an address");
+    assert!(base & 4095 == 0, "device mappings are page aligned");
+    let mut mapped = [0u8; 4];
+    fixture.machine.mem.read(base, &mut mapped).unwrap();
+    assert_eq!([0xAB, 0xCD, 0, 0], mapped);
+    assert!(fixture.machine.mem.write_u8(base, 0x11).is_err(), "the snapshot is read-only");
+
+    let shared = fixture.syscall(NR_MMAP, [0, 2, (READ | WRITE) as u64, MAP_SHARED, fd, 0]);
+    assert_eq!((-ENOSYS) as u64, shared, "writable shared framebuffer mappings are not claimed yet");
+    let writable_private = fixture.syscall(NR_MMAP, [0, 2, WRITE as u64, MAP_PRIVATE, fd, 0]);
+    assert_eq!((-EACCES) as u64, writable_private, "writable private snapshots are not claimed");
+
+    let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDONLY);
+    assert_eq!((-ENXIO) as u64, fixture.syscall(NR_MMAP, [0, 2, READ as u64, MAP_PRIVATE, console, 0]));
+    assert_eq!((-EINVAL) as u64, fixture.syscall(NR_MMAP, [0, 2, READ as u64, MAP_PRIVATE, fd, 4096]));
+}
+
+#[test]
+fn mmap_on_a_non_framebuffer_device_is_not_claimed() {
+    let mut fixture = Fixture::new();
+    let properties = fixture.guest_open(PROPERTIES_PATH, AT_FDCWD, O_RDONLY);
+    let input = fixture.guest_open(INPUT_PATH, AT_FDCWD, O_RDONLY);
     let pages_before = fixture.machine.mem.allocated_pages();
 
-    let returned = fixture.syscall(NR_MMAP, [0, 4096, READ as u64, MAP_PRIVATE, console, 0]);
-    assert_eq!((-ENOSYS) as u64, returned, "no device surface is mappable yet");
+    for fd in [properties, input] {
+        let returned = fixture.syscall(NR_MMAP, [0, 4096, READ as u64, MAP_PRIVATE, fd, 0]);
+        assert_eq!((-ENXIO) as u64, returned, "only the framebuffer snapshot is mappable");
+    }
     assert_eq!(pages_before, fixture.machine.mem.allocated_pages(), "the failed mmap maps nothing");
     assert!(fixture.machine.mem.is_range_free(BUMP_PAGE, 4096));
 }
