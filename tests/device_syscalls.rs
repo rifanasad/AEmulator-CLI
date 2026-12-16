@@ -198,12 +198,7 @@ fn framebuffer_open_fstat_and_transfer_round_trip() {
 #[test]
 fn property_store_is_a_read_only_guest_snapshot() {
     let mut fixture = Fixture::new();
-    fixture
-        .machine
-        .devices
-        .properties
-        .set("ro.build.version.sdk", "33")
-        .unwrap();
+    fixture.machine.devices.properties.set("ro.build.version.sdk", "33").unwrap();
     fixture.machine.devices.properties.set("ro.product.model", "from-scratch").unwrap();
 
     let fd = fixture.guest_open(PROPERTIES_PATH, AT_FDCWD, O_RDONLY);
@@ -242,7 +237,11 @@ fn property_store_lseek_and_pread_are_espipe() {
 
     assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 0, 0));
     assert_eq!((-ESPIPE) as u64, fixture.guest_pread(fd, 8, 0));
-    assert_eq!(Some(0), fixture.device_offset(fd), "failed repositioning leaves the snapshot cursor");
+    assert_eq!(
+        Some(0),
+        fixture.device_offset(fd),
+        "failed repositioning leaves the snapshot cursor"
+    );
 }
 
 #[test]
