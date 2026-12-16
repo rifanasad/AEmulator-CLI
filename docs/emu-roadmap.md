@@ -67,8 +67,9 @@ akan menjadi kernel yang benar.
   block size, chunk RAW/FILL/DONT_CARE/CRC32, jumlah blok per chunk, total blok, dan data harus berada di file.
   Expander terbatas ke raw image juga hijau pada run **49709396484** (commit `9c76bcb`): RAW disalin, FILL dan
   DONT_CARE dimaterialisasi, CRC32 dilewati, hasil akhir byte tepat, dan output stale dihapus saat gagal.
-  Total test terakhir: 89.
-  **E6 belum selesai**: auto-expansion saat staging, ext4 extraction, symlink/updater-script,
+  Total test terakhir: 91 setelah opsi `--expand` pada raw IMG dan TAR ikut hijau pada run **49713239328**
+  (commit `669a1dd`). Ekspansi hanya terjadi bila eksplisit diminta; default tetap menyimpan sparse image asli.
+  **E6 belum selesai**: ext4 extraction, symlink/updater-script,
   analyzer/`image.json` bootable, bus device/console/fb0/input, dan snapshot belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,

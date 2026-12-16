@@ -49,6 +49,7 @@ target/release/aemu rom list
 target/release/aemu rom search "pixel 15"
 target/release/aemu rom download https://example.com/rom.zip --sha256 <64-hex> --import
 target/release/aemu rom import ./rom.zip --images-dir ./images
+target/release/aemu rom import ./sparse-system.img --images-dir ./images --expand
 ```
 
 `aemu exec` runs an AArch64 ELF and forwards argv and its file/console syscalls to the host. The second form runs the
@@ -106,7 +107,9 @@ argument checks. Android sparse structural validation is additionally green in r
 [49705124984](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49705124984) at commit `238006d`, bringing the
 suite to 87 tests. Bounded sparse expansion and output-cleanup behavior are additionally green in run
 [49709396484](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49709396484) at commit `9c76bcb`, bringing the
-suite to 89 tests. E6 is **not complete**: no automatic sparse expansion during staging, ext4 extraction, device bus,
+suite to 89 tests. Explicit `--expand` support in raw IMG and TAR import is green in run
+[49713239328](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49713239328) at commit `669a1dd`, bringing the
+suite to 91 tests. E6 is **not complete**: no automatic expansion unless requested, no ext4 extraction, device bus,
 or bootable VM claim yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
