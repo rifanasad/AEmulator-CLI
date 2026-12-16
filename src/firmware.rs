@@ -3,7 +3,7 @@
 
 use crate::error::{bail, Error, Result};
 use md5::{Digest, Md5};
-use std::io::{Read, Seek, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -263,6 +263,134 @@ pub fn validate_android_sparse(path: &Path) -> Result<AndroidSparseSummary> {
         total_chunks,
         expanded_bytes: expanded as u64,
     })
+}
+
+/// Expand a structurally valid Android sparse image into a dense raw image. CRC32 chunks are skipped, FILL and
+/// DONT_CARE chunks are materialized, and the destination is removed if any declared chunk is truncated or wrong.
+pub fn expand_android_sparse(source: &Path, destination: &Path) -> Result<AndroidSparseSummary> {
+    if source == destination {
+        return bail("Android sparse destination must differ from its source");
+    }
+    let summary = validate_android_sparse(source)?;
+    let file_length = source.metadata()?.len();
+    let mut file = std::fs::File::open(source)?;
+    let mut header = [0u8; ANDROID_SPARSE_HEADER_SIZE as usize];
+    file.read_exact(&mut header)?;
+    let header_size = u64::from(u32::from(u16_from_le(header[8..10].try_into().expect("two-byte header size"))));
+    let chunk_header_size = u32::from(u16_from_le(header[10..12].try_into().expect("two-byte chunk header size")));
+    let known_chunk_header_size = ANDROID_SPARSE_CHUNK_HEADER_SIZE as u32;
+
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut output = std::fs::File::create(destination)?;
+    let mut written = 0u64;
+    let result = (|| {
+        let mut cursor = header_size;
+        for index in 0..summary.total_chunks {
+            let chunk_header_end = cursor
+                .checked_add(u64::from(chunk_header_size))
+                .ok_or_else(|| Error::new("Android sparse chunk header offset wraps around"))?;
+            if chunk_header_end > file_length {
+                return bail(format!("Android sparse chunk {index} header extends beyond the file"));
+            }
+            file.seek(io::SeekFrom::Start(cursor))?;
+            let mut chunk_header = [0u8; ANDROID_SPARSE_CHUNK_HEADER_SIZE as usize];
+            file.read_exact(&mut chunk_header)?;
+            if chunk_header_size > known_chunk_header_size {
+                skip_bytes(&file, u64::from(chunk_header_size - known_chunk_header_size))?;
+            }
+            cursor = chunk_header_end;
+            let chunk_type = u16_from_le(chunk_header[0..2].try_into().expect("two-byte chunk type"));
+            let chunk_blocks = u32_from_le(chunk_header[4..8].try_into().expect("four-byte chunk block count"));
+            let total_chunk_bytes = u32_from_le(chunk_header[8..12].try_into().expect("four-byte chunk byte count"));
+            let chunk_output_bytes = u64::from(chunk_blocks) * u64::from(summary.block_size);
+            let data_end = cursor
+                .checked_add(u64::from(total_chunk_bytes - chunk_header_size))
+                .ok_or_else(|| Error::new("Android sparse data offset wraps around"))?;
+            if data_end > file_length {
+                return bail(format!("Android sparse chunk {index} data extends beyond the file"));
+            }
+            match chunk_type {
+                ANDROID_SPARSE_RAW => {
+                    let mut chunk_reader = (&file).take(u64::from(total_chunk_bytes - chunk_header_size));
+                    copy_exact(&mut chunk_reader, &mut output, chunk_output_bytes)?;
+                    if chunk_reader.limit() != 0 {
+                        return bail(format!("Android sparse chunk {index} RAW data is truncated"));
+                    }
+                    written += chunk_output_bytes;
+                }
+                ANDROID_SPARSE_FILL => {
+                    let mut fill = [0u8; 4];
+                    file.read_exact(&mut fill)?;
+                    write_pattern(&mut output, &fill, chunk_output_bytes)?;
+                    skip_bytes(&file, u64::from(total_chunk_bytes - chunk_header_size - 4))?;
+                    written += chunk_output_bytes;
+                }
+                ANDROID_SPARSE_DONT_CARE => {
+                    write_pattern(&mut output, &[0u8; 1], chunk_output_bytes)?;
+                    written += chunk_output_bytes;
+                }
+                ANDROID_SPARSE_CRC32 => skip_bytes(&file, u64::from(total_chunk_bytes - chunk_header_size))?,
+                _ => return bail(format!("Android sparse chunk type {chunk_type:#x} is unsupported")),
+            }
+            cursor = data_end;
+        }
+        if written != summary.expanded_bytes {
+            return bail("Android sparse expansion produced the wrong byte count");
+        }
+        output.sync_all()?;
+        Ok(())
+    })();
+    drop(output);
+    if result.is_err() {
+        let _ = std::fs::remove_file(destination);
+    }
+    result.map(|()| summary)
+}
+
+fn copy_exact(source: &mut impl Read, destination: &mut impl Write, length: u64) -> Result<()> {
+    let mut remaining = length;
+    let mut buffer = [0u8; 1024 * 1024];
+    while remaining > 0 {
+        let wanted = remaining.min(buffer.len() as u64) as usize;
+        let count = source.read(&mut buffer[..wanted])?;
+        if count == 0 {
+            return bail("Android sparse RAW chunk ended early");
+        }
+        destination.write_all(&buffer[..count])?;
+        remaining -= count as u64;
+    }
+    Ok(())
+}
+
+fn write_pattern(output: &mut impl Write, pattern: &[u8], length: u64) -> Result<()> {
+    let mut unit = vec![0u8; 64 * 1024];
+    if pattern.is_empty() {
+        return bail("Android sparse FILL pattern is empty");
+    }
+    for chunk in unit.chunks_exact_mut(pattern.len()) {
+        chunk.copy_from_slice(pattern);
+    }
+    let mut remaining = length;
+    while remaining > 0 {
+        let wanted = remaining.min(unit.len() as u64) as usize;
+        output.write_all(&unit[..wanted])?;
+        remaining -= wanted as u64;
+    }
+    Ok(())
+}
+
+fn skip_bytes(mut source: impl Read, length: u64) -> Result<()> {
+    if length == 0 {
+        return Ok(());
+    }
+    let mut reader = source.take(length);
+    io::copy(&mut reader, &mut io::sink())?;
+    if reader.limit() != 0 {
+        return bail("Android sparse data is truncated while skipping a chunk");
+    }
+    Ok(())
 }
 
 /// Validate a sidecar (`<md5>  image`) or an Odin trailer and return the archive plus its optional byte limit.

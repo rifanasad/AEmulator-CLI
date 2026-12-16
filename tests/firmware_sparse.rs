@@ -1,4 +1,4 @@
-use aemu_cli::firmware::{import_img, validate_android_sparse, AndroidSparseSummary, PartitionImage};
+use aemu_cli::firmware::{expand_android_sparse, import_img, validate_android_sparse, AndroidSparseSummary, PartitionImage};
 use std::path::{Path, PathBuf};
 
 fn temporary_directory(name: &str) -> PathBuf {
@@ -98,6 +98,48 @@ fn validate_with(bytes: &[u8]) -> aemu_cli::Result<AndroidSparseSummary> {
     let result = validate_android_sparse(&image);
     let _ = std::fs::remove_dir_all(directory);
     result
+}
+
+#[test]
+fn expand_android_sparse_materializes_raw_fill_dont_care_and_skips_crc32() {
+    let directory = temporary_directory("expand");
+    let source = directory.join("system.img");
+    let destination = directory.join("system.raw.img");
+    std::fs::write(
+        &source,
+        sparse_image(
+            16,
+            4,
+            &[
+                (0xCAC1, 2, (1..=32).collect()),
+                (0xCAC2, 1, vec![0x44, 0x33, 0x22, 0x11]),
+                (0xCAC3, 1, Vec::new()),
+                (0xCAC4, 0, vec![0x78, 0x56, 0x34, 0x12]),
+            ],
+        ),
+    )
+    .unwrap();
+    let summary = expand_android_sparse(&source, &destination).unwrap();
+    assert_eq!(64, summary.expanded_bytes);
+    let expanded = std::fs::read(&destination).unwrap();
+    assert_eq!((1..=32).collect::<Vec<u8>>(), expanded[..32]);
+    let fill = [0x44, 0x33, 0x22, 0x11];
+    let expected_fill: Vec<u8> = (0..16).map(|index| fill[index % 4]).collect();
+    assert_eq!(expected_fill, expanded[32..48]);
+    assert_eq!([0u8; 16], expanded[48..64]);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn expand_android_sparse_removes_the_destination_when_validation_fails() {
+    let directory = temporary_directory("expand-failure");
+    let source = directory.join("bad.img");
+    let destination = directory.join("bad.raw.img");
+    std::fs::write(&source, sparse_image(16, 2, &[(0xCAC1, 2, vec![1; 31])])).unwrap();
+    std::fs::write(&destination, b"stale").unwrap();
+    assert!(expand_android_sparse(&source, &destination).is_err());
+    assert!(!destination.exists());
+    let _ = std::fs::remove_dir_all(directory);
 }
 
 #[test]
