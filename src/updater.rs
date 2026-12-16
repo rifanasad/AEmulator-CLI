@@ -139,15 +139,13 @@ fn parse_updater_arguments(bytes: &[u8], cursor: &mut usize, quoted_only: bool) 
                 *cursor += 1;
                 break;
             }
-            Some(b'"') => match parse_updater_quoted(bytes, cursor) {
-                Some(value) => {
-                    if args.len() > MAX_FIRMWARE_ENTRIES {
-                        return None;
-                    }
-                    args.push(value);
+            Some(b'"') => {
+                let value = parse_updater_quoted(bytes, cursor)?;
+                if args.len() > MAX_FIRMWARE_ENTRIES {
+                    return None;
                 }
-                None => return None,
-            },
+                args.push(value);
+            }
             Some(b',') => *cursor += 1,
             Some(_) if !quoted_only => {
                 let value = parse_updater_bare(bytes, cursor)?;
@@ -233,7 +231,7 @@ fn parse_symlink_arguments(args: &[String], existing: usize, parsed: &mut Parsed
     true
 }
 
-fn metadata_parts<'a>(args: &'a [String], recursive: bool) -> Option<(&'a String, &'a str)> {
+fn metadata_parts(args: &[String], recursive: bool) -> Option<(&String, &str)> {
     let key = if recursive { "fmode" } else { "mode" };
     let index = args.iter().position(|argument| argument == key)?;
     if index == 0 || index + 1 >= args.len() {
