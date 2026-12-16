@@ -24,9 +24,9 @@ The released `main` branch remains the separate machine-control CLI. This branch
   (`hello from dynamic musl`).
 - Early E6 ROM workflows: offline-tested JSON and legacy `rom.list` catalog parsing with local AND search,
   bounded HTTP downloads with redirect limits and SHA-256 verification, plus firmware staging import for
-  ZIP, TAR, `TAR.MD5`, Odin `.md5` names and raw IMG. Imported `image.json` is staging metadata and sets
-  `bootable: false`; ext4 filesystem extraction, Android sparse expansion, boot/ramdisk analysis and virtual devices
-  are not implemented yet.
+  ZIP, TAR, `TAR.MD5`, Odin `.md5` names and raw IMG. Android sparse magic, header, chunk type and payload-size
+  structure is validated before import, but sparse expansion, ext4 filesystem extraction, boot/ramdisk analysis and
+  virtual devices are not implemented yet. Imported `image.json` is staging metadata and sets `bootable: false`.
 
 See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
 [docs/engine-direction.md](docs/engine-direction.md) for the architectural decision.
@@ -100,8 +100,10 @@ commit `426523a`: strict `cargo fmt --check`, `cargo clippy --all-targets -- -D 
 import foundations are green in run
 [49699750193](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49699750193) at commit `00f7af8`; that run runs
 84 tests offline, including ZIP/TAR/Odin fixtures, MD5 sidecar/trailer validation, fake-HTTP downloads and CLI
-argument checks. E6 is **not complete**: no device bus, no ext4 extraction, no sparse expansion and no bootable VM
-claim yet. E4 was verified in run
+argument checks. Android sparse structural validation is additionally green in run
+[49705124984](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49705124984) at commit `238006d`, bringing the
+suite to 87 tests. E6 is **not complete**: no sparse expansion, ext4 extraction, device bus, or bootable VM claim yet.
+E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
 run [49479868717](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49479868717) at commit `5e23abe`. Test logs

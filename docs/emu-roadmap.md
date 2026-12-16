@@ -63,7 +63,10 @@ akan menjadi kernel yang benar.
   Terbukti: JSON/`rom.list` Plus dengan warning record rusak, pencarian lokal AND, ZIP/TAR/Odin fixture,
   MD5 sidecar dan trailer, batas traversal/special file/ukuran, redirect HTTPS→HTTP ditolak, `Content-Length`,
   SHA-256 streaming, `.part` tidak dijadikan berkas final, serta `aemu rom import` dan `rom download --import`.
-  **E6 belum selesai**: Android sparse structural decode/expansion, ext4 extraction, symlink/updater-script,
+  Validator struktural Android sparse hijau terpisah pada run **49705124984** (commit `238006d`): magic/version,
+  block size, chunk RAW/FILL/DONT_CARE/CRC32, jumlah blok per chunk, total blok, dan data harus berada di file.
+  Total test terakhir: 87.
+  **E6 belum selesai**: sparse expansion, ext4 extraction, symlink/updater-script,
   analyzer/`image.json` bootable, bus device/console/fb0/input, dan snapshot belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
