@@ -31,7 +31,8 @@ The released `main` branch remains the separate machine-control CLI. This branch
   descriptors now allocate the lowest free fd and reuse numbers after close, enforce `O_RDONLY`/`O_WRONLY`/`O_RDWR`
   access with `EBADF`, and expose signed `lseek` for the framebuffer; console and stdio streams return `ESPIPE`, while
   host-backed regular files seek through the Host trait (including past the end). `pread64` on the console returns
-  `ESPIPE`, device `mmap` returns `ENOSYS`, and near-miss paths stay host files. Ext4 filesystem
+  `ESPIPE`, framebuffer `mmap` is a bounded read-only `MAP_PRIVATE` snapshot while non-framebuffer device mappings
+  return `ENXIO`, and near-miss paths stay host files. Ext4 filesystem
   extraction, archive/updater-script symlink metadata, and bounded updater-script mode rules (`set_perm`,
   `set_perm_recursive`, `set_metadata`, and `set_metadata_recursive`) are present; modes apply only to staged regular
   files, map partition layout prefixes, and never follow host symlinks. The property store is guest-visible as a
@@ -161,8 +162,12 @@ The basic input event node is green in run
 the suite to 183 tests; that run proves `/dev/input/event0` drains bounded host-seeded AArch64 evdev records as
 whole 24-byte events, denies guest writes, and keeps `lseek`/`pread` at `ESPIPE`. It does not yet provide evdev
 capability ioctls or the full device bus.
-E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, and no device `ioctl`/mmap or
-full device bus/input yet.
+The first framebuffer mapping is green in run
+[49930444958](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49930444958) at commit `a9de5ca`, bringing
+the suite to 184 tests; that run proves a bounded read-only `MAP_PRIVATE` snapshot of `/dev/graphics/fb0`,
+rejects shared or writable mappings, returns `ENXIO` for other devices, and validates offset/length bounds.
+E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no framebuffer `ioctl`, no
+shared-live framebuffer mapping, and no full device bus/input yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

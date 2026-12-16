@@ -113,7 +113,12 @@ akan menjadi kernel yang benar.
   record utuh, batas antrian 4.096, timestamp bounded, write ditolak, dan `lseek`/`pread` tetap `ESPIPE`; total
   test 183. Ini belum mencakup evdev `ioctl` capability query atau bus input penuh.
   **E6 belum selesai**: analyzer/`image.json` bootable, bus device/console/fb0/input penuh,
-  `ioctl`/mmap device, dan snapshot belum ada.
+  Mmap framebuffer pertama hijau pada run **49930444958** (commit `a9de5ca`): `MAP_PRIVATE` read-only dari
+  `/dev/graphics/fb0` menyalin byte framebuffer bounded ke halaman guest; mapping bersama atau writable ditolak
+  dengan `ENOSYS`/`EACCES`, device lain `ENXIO`, offset nonzero dan panjang melebihi framebuffer `EINVAL`. Total
+  test 184. Ini snapshot, bukan framebuffer shared-live; `ioctl` framebuffer masih belum ada.
+  **E6 belum selesai**: analyzer/`image.json` bootable, bus device/console/fb0/input penuh,
+  `ioctl` device, snapshot penuh, dan framebuffer shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
