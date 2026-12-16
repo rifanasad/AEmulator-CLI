@@ -166,8 +166,13 @@ The first framebuffer mapping is green in run
 [49930444958](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49930444958) at commit `a9de5ca`, bringing
 the suite to 184 tests; that run proves a bounded read-only `MAP_PRIVATE` snapshot of `/dev/graphics/fb0`,
 rejects shared or writable mappings, returns `ENXIO` for other devices, and validates offset/length bounds.
-E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no framebuffer `ioctl`, no
-shared-live framebuffer mapping, and no full device bus/input yet.
+Framebuffer information ioctls are green in run
+[49935109328](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49935109328) at commit `1a99cdf`, bringing
+the suite to 186 tests; that run proves exact AArch64 LP64 `FBIOGET_VSCREENINFO` and `FBIOGET_FSCREENINFO` layouts,
+RGB565 bitfields, packed/truecolor metadata, line length, and fail-closed `ENOTTY`/`EFAULT` paths. Mutating ioctls,
+panning, colormap ioctls, and evdev capability ioctls remain absent.
+E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no mutating framebuffer
+ioctls, no shared-live framebuffer mapping, and no full device bus/input yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

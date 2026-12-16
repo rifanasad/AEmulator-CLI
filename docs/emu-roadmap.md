@@ -117,8 +117,13 @@ akan menjadi kernel yang benar.
   `/dev/graphics/fb0` menyalin byte framebuffer bounded ke halaman guest; mapping bersama atau writable ditolak
   dengan `ENOSYS`/`EACCES`, device lain `ENXIO`, offset nonzero dan panjang melebihi framebuffer `EINVAL`. Total
   test 184. Ini snapshot, bukan framebuffer shared-live; `ioctl` framebuffer masih belum ada.
+  Framebuffer ioctl info hijau pada run **49935109328** (commit `1a99cdf`): `FBIOGET_VSCREENINFO` dan
+  `FBIOGET_FSCREENINFO` mengembalikan layout AArch64 LP64 eksak (`fb_var_screeninfo` 160 byte,
+  `fb_fix_screeninfo` 80 byte), termasuk RGB565 bitfield, line length, packed-pixel type, truecolor visual, dan
+  `aemu-fb0`; request asing/device lain `ENOTTY`, buffer invalid `EFAULT`; total test 186. Hanya dua query
+  information ini yang diklaim; ioctl mutasi, panning, colormap, dan evdev capability ioctl belum ada.
   **E6 belum selesai**: analyzer/`image.json` bootable, bus device/console/fb0/input penuh,
-  `ioctl` device, snapshot penuh, dan framebuffer shared-live belum ada.
+  ioctl mutasi/evdev capability, snapshot penuh, dan framebuffer shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
