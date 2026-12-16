@@ -88,7 +88,11 @@ akan menjadi kernel yang benar.
   linear/htree, extent depth-2/uninit/overlap/siklus, pointer legacy, fast/slow symlink, system-as-root,
   64-bit GDT, collision arsip, budget byte/entry global, dan warning cap; total test 152 dan guest E3/E4/E5 tetap
   hijau. Ekstraksi hanya menyimpan symlink sebagai metadata `image.json`, bukan membuat host symlink.
-  **E6 belum selesai**: analisis symlink/updater-script archive, analyzer/`image.json` bootable, bus
+  Metadata symlink archive dan analisis statement `symlink(...)` pada updater-script hijau pada run **49892541929**
+  (commit `7bb765c`): entry symlink ZIP/TAR, parser bounded 4 MiB per script dan 16 MiB total, containment target,
+  precedence arsip di atas ext4, urutan deterministik, cleanup staging, dan total test 164. Tidak ada host symlink
+  yang dibuat pada pass ini.
+  **E6 belum selesai**: penerapan mode/`set_perm` updater-script, analyzer/`image.json` bootable, bus
   device/console/fb0/input penuh, `ioctl`/mmap device, input event node, dan snapshot belum ada. Property store
   masih belum guest-visible.
 

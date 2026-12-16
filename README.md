@@ -133,9 +133,13 @@ unknown descriptors EBADF, and the restored positive `SEEK_END` framebuffer clam
 in run [49885679740](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49885679740) at commit `8406db1`,
 bringing the suite to 152 tests; that run proves hand-built 1/4 KiB ext4 images, htree directories, extent trees
 with uninitialized and malformed branches, legacy pointers, fast/slow symlinks, system-as-root mappings, 64-bit
-GDT checks, archive collision handling, global staging budgets, and bounded warnings. E6 is **not complete**: no
-automatic expansion unless requested, no archive symlink/updater-script analysis, no bootable VM claim, and no
-device `ioctl`/mmap or full device bus/input yet.
+GDT checks, archive collision handling, global staging budgets, and bounded warnings. Archive symlink and
+updater-script symlink analysis are green in run
+[49892541929](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49892541929) at commit `7bb765c`, bringing the
+suite to 164 tests; that run proves ZIP/TAR symlink metadata, bounded `symlink(...)` parsing, guest-root target
+containment, archive precedence over ext4, deterministic `image.json` ordering, staging cleanup, and the absence of
+host symlinks. E6 is **not complete**: no automatic expansion unless requested, no updater-script mode/`set_perm`
+application, no bootable VM claim, and no device `ioctl`/mmap or full device bus/input yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
