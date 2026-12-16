@@ -271,7 +271,13 @@ pub fn expand_android_sparse(source: &Path, destination: &Path) -> Result<Androi
     if source == destination {
         return bail("Android sparse destination must differ from its source");
     }
-    let summary = validate_android_sparse(source)?;
+    let summary = match validate_android_sparse(source) {
+        Ok(summary) => summary,
+        Err(error) => {
+            let _ = std::fs::remove_file(destination);
+            return Err(error);
+        }
+    };
     let file_length = source.metadata()?.len();
     let mut file = std::fs::File::open(source)?;
     let mut header = [0u8; ANDROID_SPARSE_HEADER_SIZE as usize];
