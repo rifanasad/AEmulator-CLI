@@ -26,10 +26,11 @@ The released `main` branch remains the separate machine-control CLI. This branch
   bounded HTTP downloads with redirect limits and SHA-256 verification, plus firmware staging import for
   ZIP, TAR, `TAR.MD5`, Odin `.md5` names and raw IMG. Android sparse structure is validated and the bounded
   `expand_android_sparse` API materializes dense RAW/FILL/DONT_CARE output with cleanup on failure. Importer still
-  stores the original sparse image unless expansion is explicitly requested. A bounded framebuffer, virtual UART and
-  property store exist as core primitives, but they are not exposed through a guest device bus/syscall yet. Ext4
-  filesystem extraction, boot/ramdisk analysis and virtual devices are not implemented yet. Imported `image.json` is
-  staging metadata and sets `bootable: false`.
+  stores the original sparse image unless expansion is explicitly requested. Guest device files now exist for exact
+  `/dev/console` and `/dev/graphics/fb0`, with bounded open/write/read/writev/readv/fstat/close routing; device
+  `pread64` returns `ESPIPE`, device `mmap` returns `ENOSYS`, and near-miss paths stay host files. Ext4 filesystem
+  extraction, boot/ramdisk analysis, the full device bus/input path, and property guest visibility remain unfinished.
+  Imported `image.json` is staging metadata and sets `bootable: false`.
 
 See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
 [docs/engine-direction.md](docs/engine-direction.md) for the architectural decision.
@@ -70,6 +71,7 @@ src/
     linux.rs              syscall ABI plus real and in-memory hosts
     cpu/aarch64.rs        architectural register state
     cpu/aarch64/extra.rs  compiler instruction families used from E3
+    device.rs             bounded virtual UART, framebuffer, and property store
   catalog.rs             ROM catalog JSON and rom.list parsing/search
   download.rs            bounded HTTP downloads and SHA-256 verification
   firmware.rs            ZIP/TAR/Odin/IMG staging import primitives
@@ -79,9 +81,11 @@ tests/
   e3_instructions.rs      hand-derived E3 instruction proofs
   e4_threads.rs           hand-derived E4 instruction and atomic proofs
   catalog.rs              offline catalog parser and AND search checks
-  download.rs             fake-HTT redirect, integrity and partial-file checks
+  download.rs             fake-HTTP redirect, integrity and partial-file checks
+  device_syscalls.rs      hand-derived device syscall ABI checks
   firmware.rs             path, partition, MD5 and raw-image checks
   firmware_archive.rs     ZIP/TAR/Odin fixture checks
+  firmware_sparse.rs      Android sparse validation and expansion checks
   guest/e3_hello.c        freestanding clang guest
   guest/e3_musl_hello.c   static AArch64 musl guest
   guest/e4_threads.c      static musl pthread mutex/join guest
@@ -110,8 +114,11 @@ suite to 87 tests. Bounded sparse expansion and output-cleanup behavior are addi
 [49709396484](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49709396484) at commit `9c76bcb`, bringing the
 suite to 89 tests. Explicit `--expand` support in raw IMG and TAR import is green in run
 [49713239328](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49713239328) at commit `669a1dd`, bringing the
-suite to 91 tests. E6 is **not complete**: no automatic expansion unless requested, no ext4 extraction, device bus,
-or bootable VM claim yet.
+suite to 91 tests. First guest device-file routing is green in run
+[49729473726](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49729473726) at commit `9da1088`, bringing the
+suite to 105 tests; that run proves exact `/dev/console` and `/dev/graphics/fb0` open/write/read/writev/readv/
+fstat/close, short framebuffer transfers, ESPIPE pread, ENOSYS mmap, and host path fallback. E6 is **not complete**:
+no automatic expansion unless requested, no ext4 extraction, no bootable VM claim, and no `ioctl`/mmap device yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

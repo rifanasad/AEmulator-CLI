@@ -70,10 +70,13 @@ akan menjadi kernel yang benar.
   Total test terakhir: 91 setelah opsi `--expand` pada raw IMG dan TAR ikut hijau pada run **49713239328**
   (commit `669a1dd`). Ekspansi hanya terjadi bila eksplisit diminta; default tetap menyimpan sparse image asli.
   Primitif device inti hijau pada run **49718076881** (commit `c3eea0a`): framebuffer RGB565/RGBX, serial UART
-  bounding, dan property store bergaya Android; total test 95. Belum ada bus device/endpoint syscall, jadi init
-  guest belum memakainya.
+  bounding, dan property store bergaya Android; total test 95. Device-file syscall pertama hijau pada run
+  **49729473726** (commit `9da1088`): path exact `/dev/console` dan `/dev/graphics/fb0`, satu alokator fd Host,
+  `open/write/read/writev/readv/fstat/close`, short-count fb, `pread64` device `ESPIPE`, `mmap` device `ENOSYS`,
+  near-path fallback ke Host, dan 10 bukti syscall hand-derived; total test 105 dan guest E3/E4/E5 tetap hijau.
   **E6 belum selesai**: ext4 extraction, symlink/updater-script,
-  analyzer/`image.json` bootable, bus device/console/fb0/input, dan snapshot belum ada.
+  analyzer/`image.json` bootable, bus device/console/fb0/input penuh,
+  `ioctl`/mmap device, input event node, dan snapshot belum ada. Property store masih belum guest-visible.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
