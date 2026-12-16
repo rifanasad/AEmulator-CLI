@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use aemu_cli::error::Result;
-use aemu_cli::ext4::{extract_ext4_image, Ext4Extraction, Ext4ExtractLimits};
+use aemu_cli::ext4::{extract_ext4_image, Ext4ExtractLimits, Ext4Extraction};
 use aemu_cli::firmware::{MAX_FIRMWARE_ENTRIES, MAX_FIRMWARE_FILE_BYTES, MAX_FIRMWARE_TOTAL_BYTES};
 use std::collections::HashSet;
 use std::io::{Cursor, Write};
@@ -208,13 +208,7 @@ pub fn encode_dirents(block_size: usize, filetype: bool, entries: &[(u32, u8, &[
     out
 }
 
-pub fn dir_block_with(
-    block_size: usize,
-    filetype: bool,
-    dir_ino: u32,
-    parent_ino: u32,
-    children: &[(u32, u8, &[u8])],
-) -> Vec<u8> {
+pub fn dir_block_with(block_size: usize, filetype: bool, dir_ino: u32, parent_ino: u32, children: &[(u32, u8, &[u8])]) -> Vec<u8> {
     let mut entries: Vec<(u32, u8, &[u8])> = Vec::with_capacity(children.len() + 2);
     entries.push((dir_ino, 2, b"."));
     entries.push((parent_ino, 2, b".."));

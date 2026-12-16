@@ -240,13 +240,7 @@ fn validate_mount(mount: &str) -> Result<()> {
         return bail("ext4 mount name is empty");
     }
     for part in mount.split('/') {
-        if part.is_empty()
-            || part == "."
-            || part == ".."
-            || part.contains('\0')
-            || part.contains('\\')
-            || part.contains(':')
-        {
+        if part.is_empty() || part == "." || part == ".." || part.contains('\0') || part.contains('\\') || part.contains(':') {
             return bail(format!("ext4 mount name has an unsafe path component: {mount}"));
         }
     }
@@ -259,9 +253,7 @@ fn is_care_map(relative: &str) -> bool {
 
 fn skip_system_as_root_entry(relative: &str, kind: InodeKind) -> bool {
     match kind {
-        InodeKind::File => {
-            relative == "init" || relative == "sbin/adbd" || relative.starts_with("sbin/ueventd")
-        }
+        InodeKind::File => relative == "init" || relative == "sbin/adbd" || relative.starts_with("sbin/ueventd"),
         InodeKind::Symlink => relative == "init",
         InodeKind::Directory | InodeKind::Other => false,
     }
@@ -304,11 +296,7 @@ impl Ext4Volume {
         let blocks_per_group = le_u32(&sb, 0x20)?;
         let inodes_per_group = le_u32(&sb, 0x28)?;
         let rev_level = le_u32(&sb, 0x4C)?;
-        let inode_size = if rev_level == 0 {
-            128
-        } else {
-            u32::from(le_u16(&sb, 0x58)?)
-        };
+        let inode_size = if rev_level == 0 { 128 } else { u32::from(le_u16(&sb, 0x58)?) };
         let incompat = le_u32(&sb, 0x60)?;
         let ro_compat = le_u32(&sb, 0x64)?;
         if inodes_count == 0 || blocks_per_group == 0 || inodes_per_group == 0 {
@@ -351,10 +339,7 @@ impl Ext4Volume {
         if block_count <= u64::from(first_data_block) + 1 {
             return bail("ext4 filesystem has no group descriptor block");
         }
-        let block_groups = ceil_div(
-            u128::from(block_count - u64::from(first_data_block)),
-            u128::from(blocks_per_group),
-        );
+        let block_groups = ceil_div(u128::from(block_count - u64::from(first_data_block)), u128::from(blocks_per_group));
         let inode_groups = ceil_div(u128::from(inodes_count), u128::from(inodes_per_group));
         let group_count_wide = block_groups.max(inode_groups);
         if group_count_wide > u128::from(u32::MAX) {
@@ -416,7 +401,9 @@ impl Ext4Volume {
     }
 
     fn read_exact_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<()> {
-        let end = offset.checked_add(buffer.len() as u64).ok_or_else(|| Error::new("ext4 read offset overflows"))?;
+        let end = offset
+            .checked_add(buffer.len() as u64)
+            .ok_or_else(|| Error::new("ext4 read offset overflows"))?;
         if end > self.file_len {
             return bail("ext4 read extends beyond the image");
         }
@@ -591,8 +578,7 @@ impl Ext4Volume {
         let raw = self.list_dir_raw(dir)?;
         let mut entries = Vec::with_capacity(raw.len());
         for entry in raw {
-            let name = validate_dir_name(&entry.raw_name)
-                .map_err(|reason| Error::new(format!("ext4 directory entry name {reason}")))?;
+            let name = validate_dir_name(&entry.raw_name).map_err(|reason| Error::new(format!("ext4 directory entry name {reason}")))?;
             entries.push(Ext4DirEntry {
                 ino: entry.ino,
                 file_type: entry.file_type,
@@ -628,13 +614,7 @@ impl Ext4Volume {
         Ok(self.lookup("system/build.prop")?.is_some() || self.lookup("system/framework")?.is_some())
     }
 
-    fn add_legacy_block(
-        &mut self,
-        pointer: u32,
-        logical: &mut u64,
-        nblocks: u64,
-        extents: &mut Vec<Extent>,
-    ) -> Result<()> {
+    fn add_legacy_block(&mut self, pointer: u32, logical: &mut u64, nblocks: u64, extents: &mut Vec<Extent>) -> Result<()> {
         if *logical >= nblocks {
             return Ok(());
         }
@@ -645,9 +625,7 @@ impl Ext4Volume {
             }
             let mut merged = false;
             if let Some(last) = extents.last_mut() {
-                if last.logical + u64::from(last.length) == *logical
-                    && last.physical + u64::from(last.length) == physical
-                {
+                if last.logical + u64::from(last.length) == *logical && last.physical + u64::from(last.length) == physical {
                     last.length = last
                         .length
                         .checked_add(1)
@@ -670,14 +648,7 @@ impl Ext4Volume {
         Ok(())
     }
 
-    fn walk_indirect(
-        &mut self,
-        block: u32,
-        depth: u32,
-        logical: &mut u64,
-        nblocks: u64,
-        extents: &mut Vec<Extent>,
-    ) -> Result<()> {
+    fn walk_indirect(&mut self, block: u32, depth: u32, logical: &mut u64, nblocks: u64, extents: &mut Vec<Extent>) -> Result<()> {
         if depth == 0 || depth > MAX_EXT4_INDIRECT_DEPTH {
             return bail("ext4 indirect block depth is invalid");
         }
@@ -959,9 +930,7 @@ fn push_children(
 ) -> Result<()> {
     let entries = volume.list_dir_raw(directory)?;
     for entry in entries {
-        *entry_count = entry_count
-            .checked_add(1)
-            .ok_or_else(|| Error::new("ext4 entry count overflows"))?;
+        *entry_count = entry_count.checked_add(1).ok_or_else(|| Error::new("ext4 entry count overflows"))?;
         if *entry_count > max_entries {
             return bail(format!("ext4 image contains more than {max_entries} entries"));
         }
@@ -979,11 +948,7 @@ fn push_children(
                 continue;
             }
         };
-        let relative = if parent.is_empty() {
-            name
-        } else {
-            format!("{parent}/{name}")
-        };
+        let relative = if parent.is_empty() { name } else { format!("{parent}/{name}") };
         if relative.split('/').count() > MAX_EXT4_PATH_DEPTH || relative.len() > MAX_EXT4_PATH_BYTES {
             return bail(format!("ext4 path exceeds the supported depth or length: {relative}"));
         }
@@ -1051,7 +1016,9 @@ pub fn extract_ext4_image(
             format!("{mount}/{relative}")
         };
         if mapped.len() > MAX_EXT4_PATH_BYTES || mapped.split('/').count() > MAX_EXT4_PATH_DEPTH {
-            return bail(format!("ext4 path exceeds {MAX_EXT4_PATH_BYTES} bytes or {MAX_EXT4_PATH_DEPTH} components"));
+            return bail(format!(
+                "ext4 path exceeds {MAX_EXT4_PATH_BYTES} bytes or {MAX_EXT4_PATH_DEPTH} components"
+            ));
         }
         if inode.flags & EXT4_ENCRYPT_FL != 0 {
             warning_sink.push(format!("skipped encrypted ext4 entry {mapped}"));
@@ -1118,12 +1085,10 @@ pub fn extract_ext4_image(
                     .ok_or_else(|| Error::new("ext4 file destination has no parent directory"))?;
                 std::fs::create_dir_all(parent)?;
                 let mut output = OpenOptions::new().write(true).create_new(true).open(&destination)?;
-                let copied = volume
-                    .copy_inode(&inode, &mut output, limits.max_file_bytes)
-                    .and_then(|written| {
-                        output.flush()?;
-                        Ok(written)
-                    });
+                let copied = volume.copy_inode(&inode, &mut output, limits.max_file_bytes).and_then(|written| {
+                    output.flush()?;
+                    Ok(written)
+                });
                 let written = match copied {
                     Ok(written) if written == inode.size => written,
                     Ok(_) => {

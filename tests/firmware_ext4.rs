@@ -2,8 +2,8 @@ mod support;
 
 use aemu_cli::ext4::{Ext4ExtractLimits, Ext4ExtractedFile, Ext4ExtractedSymlink, Ext4Volume};
 use aemu_cli::firmware::{import_firmware, import_img};
-use support::*;
 use std::collections::HashSet;
+use support::*;
 
 fn file_paths(files: &[Ext4ExtractedFile]) -> Vec<&str> {
     files.iter().map(|file| file.path.as_str()).collect()
@@ -50,7 +50,10 @@ fn one_kib_blocks_and_legacy_direct_pointers_extract_system_files() {
     let extracted = run_extract("one-kib", &image, "system", default_limits());
     let outcome = extracted.extraction();
     assert!(!outcome.system_as_root);
-    assert_eq!(vec!["system/bin/app", "system/build.prop", "system/init"], file_paths(&outcome.files));
+    assert_eq!(
+        vec!["system/bin/app", "system/build.prop", "system/init"],
+        file_paths(&outcome.files)
+    );
     assert_eq!(app, extracted.read("system/bin/app").as_slice());
     assert_eq!(build_prop, extracted.read("system/build.prop").as_slice());
     assert!(outcome.symlinks.is_empty());
@@ -79,7 +82,10 @@ fn four_kib_system_as_root_skips_ramdisk_entries() {
     let extracted = run_extract("four-kib-as-root", &image, "system", default_limits());
     let outcome = extracted.extraction();
     assert!(outcome.system_as_root);
-    assert_eq!(vec!["sbin/other", "system/bin/app", "system/build.prop"], file_paths(&outcome.files));
+    assert_eq!(
+        vec!["sbin/other", "system/bin/app", "system/build.prop"],
+        file_paths(&outcome.files)
+    );
     assert_eq!(build_prop, extracted.read("system/build.prop").as_slice());
     assert_eq!(other, extracted.read("sbin/other").as_slice());
     assert_eq!(vec![("system/bin/sh", "/system/bin/mksh")], symlink_paths(&outcome.symlinks));
@@ -175,7 +181,11 @@ fn metadata_csum_is_accepted_and_recover_warns() {
     builder.write_dir(2, 2, &[(5, 1, "file")]);
     let recover = run_extract("recover", &builder.finish(), "vendor", default_limits());
     assert_eq!(b"recover", recover.read("vendor/file").as_slice());
-    assert!(recover.extraction().warnings.iter().any(|warning| warning.contains("journal recovery")));
+    assert!(recover
+        .extraction()
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("journal recovery")));
     recover.cleanup();
 }
 
@@ -201,17 +211,16 @@ fn unsupported_feature_flags_fail_closed() {
     let outcome = encrypted.extraction();
     assert!(outcome.files.is_empty());
     assert!(outcome.warnings.iter().any(|warning| warning.contains("per-file encryption")));
-    assert!(outcome.warnings.iter().any(|warning| warning.contains("skipped encrypted ext4 entry vendor/secret")));
+    assert!(outcome
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("skipped encrypted ext4 entry vendor/secret")));
     encrypted.cleanup();
 }
 
 #[test]
 fn zero_superblock_counts_and_inode_size_fail_closed() {
-    for (name, offset) in [
-        ("zero-inodes", 0x0usize),
-        ("zero-blocks-group", 0x20),
-        ("zero-inodes-group", 0x28),
-    ] {
+    for (name, offset) in [("zero-inodes", 0x0usize), ("zero-blocks-group", 0x20), ("zero-inodes-group", 0x28)] {
         let mut image = minimal_image(4096);
         put_u32(&mut image, 1024 + offset, 0);
         assert_extract_error(name, &image, "zero inode or group count");
@@ -273,7 +282,11 @@ fn malformed_dirents_are_rejected() {
     first[19] = 1;
     first[20] = b'x';
     let second = vec![0u8; 4096];
-    assert_extract_error("dirent-cross-block", &raw_dir_image(&[first, second]), "crosses a filesystem block boundary");
+    assert_extract_error(
+        "dirent-cross-block",
+        &raw_dir_image(&[first, second]),
+        "crosses a filesystem block boundary",
+    );
 }
 
 #[test]
@@ -472,7 +485,10 @@ fn legacy_short_slow_symlink_uses_block_pointer() {
     builder.write_inode(5, &link);
     builder.write_dir(2, 2, &[(5, 7, "slow-short")]);
     let extracted = run_extract("legacy-slow-short", &builder.finish(), "vendor", default_limits());
-    assert_eq!(vec![("vendor/slow-short", "short")], symlink_paths(&extracted.extraction().symlinks));
+    assert_eq!(
+        vec![("vendor/slow-short", "short")],
+        symlink_paths(&extracted.extraction().symlinks)
+    );
     extracted.cleanup();
 }
 
@@ -581,9 +597,15 @@ fn zip_collision_archive_file_wins_and_directory_collision_aborts() {
     let imported = import_firmware(&source, &directory.join("images")).unwrap();
     let paths: Vec<&str> = imported.files.iter().map(|file| file.path.as_str()).collect();
     assert_eq!(vec!["system/build.prop", "system/other"], paths);
-    assert_eq!(b"archive", std::fs::read(imported.root.join("root/system/build.prop")).unwrap().as_slice());
+    assert_eq!(
+        b"archive",
+        std::fs::read(imported.root.join("root/system/build.prop")).unwrap().as_slice()
+    );
     assert_eq!(b"other", std::fs::read(imported.root.join("root/system/other")).unwrap().as_slice());
-    assert!(imported.warnings.iter().any(|warning| warning.contains("kept existing firmware entry system/build.prop")));
+    assert!(imported
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("kept existing firmware entry system/build.prop")));
     let _ = std::fs::remove_dir_all(directory);
 
     let mut builder = Ext4Builder::new(4096, 256);
@@ -615,7 +637,10 @@ fn duplicate_archive_targets_abort_before_extraction() {
     let archive = zip_archive(&[("build.prop", b"first"), ("system/build.prop", b"second")]);
     let source = write_image_file(&directory, "firmware.zip", &archive);
     let error = import_firmware(&source, &directory.join("images")).unwrap_err().to_string();
-    assert!(error.contains("duplicate firmware archive target root/system/build.prop"), "{error}");
+    assert!(
+        error.contains("duplicate firmware archive target root/system/build.prop"),
+        "{error}"
+    );
     assert_images_dir_is_empty(&directory);
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -662,7 +687,10 @@ fn vendor_only_and_product_only_img_imports_validate_rootfs() {
     let imported = import_img(&source, &directory.join("images")).unwrap();
     assert_eq!(1, imported.files.len());
     assert_eq!("vendor/care_map.pb", imported.files[0].path);
-    assert_eq!(b"vendor", std::fs::read(imported.root.join("root/vendor/care_map.pb")).unwrap().as_slice());
+    assert_eq!(
+        b"vendor",
+        std::fs::read(imported.root.join("root/vendor/care_map.pb")).unwrap().as_slice()
+    );
     assert!(imported.warnings.iter().any(|warning| warning.contains("no system/build.prop")));
     let _ = std::fs::remove_dir_all(directory);
 
@@ -673,7 +701,10 @@ fn vendor_only_and_product_only_img_imports_validate_rootfs() {
     assert_eq!("system/product/app", imported.files[0].path);
     assert_eq!("system/product", imported.partitions[0].name);
     assert_eq!("partitions/system/product.img", imported.partitions[0].path);
-    assert_eq!(b"product", std::fs::read(imported.root.join("root/system/product/app")).unwrap().as_slice());
+    assert_eq!(
+        b"product",
+        std::fs::read(imported.root.join("root/system/product/app")).unwrap().as_slice()
+    );
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
     let _ = std::fs::remove_dir_all(directory);
 }
