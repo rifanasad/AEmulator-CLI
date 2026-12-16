@@ -164,6 +164,9 @@ fn print_imported(imported: &ImportedFirmware) {
     for file in &imported.files {
         eprintln!("rootfs {} {} bytes", file.path, file.size);
     }
+    for symlink in &imported.symlinks {
+        eprintln!("rootfs symlink {} -> {}", symlink.path, symlink.target);
+    }
     for partition in &imported.partitions {
         eprintln!(
             "partition {} {} {} bytes",

@@ -2,7 +2,9 @@
 //! Extraction is disk-backed and staged atomically; an image is never marked bootable by these primitives alone.
 
 use crate::error::{bail, Error, Result};
+use crate::ext4::{extract_ext4_image, Ext4ExtractLimits};
 use md5::{Digest, Md5};
+use std::collections::HashSet;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const MAX_FIRMWARE_FILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_FIRMWARE_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_FIRMWARE_ENTRIES: usize = 100_000;
+pub const MAX_FIRMWARE_WARNINGS: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
@@ -44,6 +47,12 @@ pub struct ImportedFile {
     pub size: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedSymlink {
+    pub path: String,
+    pub target: String,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ImportOptions {
     pub expand_sparse: bool,
@@ -53,6 +62,7 @@ pub struct ImportOptions {
 pub struct ImportedFirmware {
     pub root: PathBuf,
     pub files: Vec<ImportedFile>,
+    pub symlinks: Vec<ImportedSymlink>,
     pub partitions: Vec<PartitionImage>,
     pub warnings: Vec<String>,
 }
@@ -523,68 +533,78 @@ pub fn import_img_with_options(source: &Path, images_dir: &Path, options: Import
     }
     let (staging, final_root) = staging_directory(images_dir)?;
     let result = import_img_to_staging(source, &staging, options.expand_sparse);
-    match result {
-        Ok((partitions, warnings)) => {
-            let outcome = (|| {
-                write_image_json(&staging, &[], &partitions, &warnings)?;
-                std::fs::rename(&staging, &final_root)?;
-                Ok(ImportedFirmware {
-                    root: final_root,
-                    files: Vec::new(),
-                    partitions,
-                    warnings,
-                })
-            })();
-            if outcome.is_err() {
-                let _ = std::fs::remove_dir_all(&staging);
-            }
-            outcome
-        }
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(&staging);
-            Err(error)
-        }
-    }
+    finish_staging(&staging, &final_root, result)
 }
 
-fn import_img_to_staging(source: &Path, staging: &Path, expand_sparse: bool) -> Result<(Vec<PartitionImage>, Vec<String>)> {
+fn import_img_to_staging(source: &Path, staging: &Path, expand_sparse: bool) -> Result<StagedImport> {
     let source_name = source
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("system.img"))
         .to_string_lossy();
-    let Some(partition) = partition_for_name(&source_name) else {
-        return Ok((Vec::new(), vec![format!("{} is not guest firmware and was skipped", source_name)]));
+    let Some(partition_name) = partition_for_name(&source_name) else {
+        let mut staged = StagedImport::empty();
+        staged.push_warning(format!("{} is not guest firmware and was skipped", source_name));
+        return Ok(staged);
     };
-    let relative = format!("partitions/{partition}.img");
+    let relative = format!("partitions/{partition_name}.img");
     let destination = staging.join(&relative);
     std::fs::create_dir_all(destination.parent().unwrap())?;
     let bytes = copy_bounded(source, &destination)?;
+    let mut staged_bytes = bytes;
     let format = detect_image_format(&destination)?;
-    if format == ImageFormat::AndroidSparse {
-        validate_android_sparse(&destination)?;
-    }
+    let sparse_summary = if format == ImageFormat::AndroidSparse {
+        Some(validate_android_sparse(&destination)?)
+    } else {
+        None
+    };
     let (bytes, format) = if expand_sparse && format == ImageFormat::AndroidSparse {
+        let projected = sparse_summary.map_or(0, |summary| summary.expanded_bytes);
+        let peak = staged_bytes
+            .checked_add(projected)
+            .ok_or_else(|| Error::new("firmware staged byte count overflows"))?;
+        if projected > MAX_FIRMWARE_TOTAL_BYTES || peak > MAX_FIRMWARE_TOTAL_BYTES {
+            return bail("expanded firmware partition exceeds the 16-GiB limit");
+        }
         let expanded = destination.with_extension("expanded.img");
         expand_android_sparse(&destination, &expanded)?;
         std::fs::remove_file(&destination)?;
         std::fs::rename(&expanded, &destination)?;
-        (destination.metadata()?.len(), detect_image_format(&destination)?)
+        let size = destination.metadata()?.len();
+        if size > MAX_FIRMWARE_TOTAL_BYTES {
+            return bail("expanded firmware partition exceeds the 16-GiB limit");
+        }
+        staged_bytes = size;
+        (size, detect_image_format(&destination)?)
     } else {
         (bytes, format)
     };
-    let mut warnings = Vec::new();
+    let mut staged = StagedImport::empty();
     if format == ImageFormat::Unknown {
-        warnings.push("image format is not ext4, Android sparse, or Android boot; stored without a bootability claim".to_string());
+        staged.push_warning("image format is not ext4, Android sparse, or Android boot; stored without a bootability claim".to_string());
     }
-    Ok((
-        vec![PartitionImage {
-            name: partition,
-            path: relative,
-            size: bytes,
-            format,
-        }],
-        warnings,
-    ))
+    let partition = PartitionImage {
+        name: partition_name,
+        path: relative,
+        size: bytes,
+        format,
+    };
+    staged.partitions.push(partition.clone());
+    let mut remaining_entries = MAX_FIRMWARE_ENTRIES;
+    let mut reserved_paths = HashSet::new();
+    if partition.format == ImageFormat::Ext4 {
+        extract_partition_rootfs(
+            staging,
+            &partition,
+            &mut staged_bytes,
+            &mut remaining_entries,
+            &mut reserved_paths,
+            &mut staged,
+        )?;
+    }
+    staged.files.sort_by(|left, right| left.path.cmp(&right.path));
+    staged.symlinks.sort_by(|left, right| left.path.cmp(&right.path));
+    validate_staged_firmware(&mut staged)?;
+    Ok(staged)
 }
 
 fn copy_bounded(source: &Path, destination: &Path) -> Result<u64> {
@@ -617,10 +637,20 @@ fn staging_directory(images_dir: &Path) -> Result<(PathBuf, PathBuf)> {
     Ok((staging, final_root))
 }
 
-fn write_image_json(staging: &Path, files: &[ImportedFile], partitions: &[PartitionImage], warnings: &[String]) -> Result<()> {
+fn write_image_json(
+    staging: &Path,
+    files: &[ImportedFile],
+    symlinks: &[ImportedSymlink],
+    partitions: &[PartitionImage],
+    warnings: &[String],
+) -> Result<()> {
     let files: Vec<serde_json::Value> = files
         .iter()
         .map(|file| serde_json::json!({ "path": file.path, "size": file.size }))
+        .collect();
+    let symlinks: Vec<serde_json::Value> = symlinks
+        .iter()
+        .map(|link| serde_json::json!({ "path": link.path, "target": link.target }))
         .collect();
     let partitions: Vec<serde_json::Value> = partitions
         .iter()
@@ -637,6 +667,7 @@ fn write_image_json(staging: &Path, files: &[ImportedFile], partitions: &[Partit
         "schema": 1,
         "bootable": false,
         "rootfs": files,
+        "symlinks": symlinks,
         "partitions": partitions,
         "warnings": warnings,
     });
@@ -681,31 +712,73 @@ fn import_archive(
         ArchiveKind::Zip => import_zip_to_staging(source, &staging, expand_sparse),
         ArchiveKind::Tar => import_tar_to_staging(source, &staging, limit, expand_sparse),
     };
+    finish_staging(&staging, &final_root, result)
+}
+
+fn finish_staging(staging: &Path, final_root: &Path, result: Result<StagedImport>) -> Result<ImportedFirmware> {
     match result {
-        Ok((files, partitions, warnings)) => {
-            let outcome = (|| {
-                write_image_json(&staging, &files, &partitions, &warnings)?;
-                std::fs::rename(&staging, &final_root)?;
-                Ok(ImportedFirmware {
-                    root: final_root,
-                    files,
-                    partitions,
-                    warnings,
-                })
+        Ok(mut staged) => {
+            staged.finish_warnings();
+            let outcome = (|| -> Result<()> {
+                write_image_json(staging, &staged.files, &staged.symlinks, &staged.partitions, &staged.warnings)?;
+                std::fs::rename(staging, final_root)?;
+                Ok(())
             })();
-            if outcome.is_err() {
-                let _ = std::fs::remove_dir_all(&staging);
+            match outcome {
+                Ok(()) => Ok(ImportedFirmware {
+                    root: final_root.to_path_buf(),
+                    files: staged.files,
+                    symlinks: staged.symlinks,
+                    partitions: staged.partitions,
+                    warnings: staged.warnings,
+                }),
+                Err(error) => {
+                    let _ = std::fs::remove_dir_all(staging);
+                    Err(error)
+                }
             }
-            outcome
         }
         Err(error) => {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = std::fs::remove_dir_all(staging);
             Err(error)
         }
     }
 }
 
-type StagedImport = (Vec<ImportedFile>, Vec<PartitionImage>, Vec<String>);
+struct StagedImport {
+    files: Vec<ImportedFile>,
+    symlinks: Vec<ImportedSymlink>,
+    partitions: Vec<PartitionImage>,
+    warnings: Vec<String>,
+    omitted_warnings: usize,
+}
+
+impl StagedImport {
+    fn empty() -> Self {
+        Self {
+            files: Vec::new(),
+            symlinks: Vec::new(),
+            partitions: Vec::new(),
+            warnings: Vec::new(),
+            omitted_warnings: 0,
+        }
+    }
+
+    fn push_warning(&mut self, message: String) {
+        if self.warnings.len() < MAX_FIRMWARE_WARNINGS {
+            self.warnings.push(message);
+        } else {
+            self.omitted_warnings = self.omitted_warnings.saturating_add(1);
+        }
+    }
+
+    fn finish_warnings(&mut self) {
+        if self.omitted_warnings > 0 {
+            self.warnings
+                .push(format!("{} additional firmware import warnings omitted", self.omitted_warnings));
+        }
+    }
+}
 
 fn import_zip_to_staging(source: &Path, staging: &Path, expand_sparse: bool) -> Result<StagedImport> {
     let file = std::fs::File::open(source)?;
@@ -713,10 +786,9 @@ fn import_zip_to_staging(source: &Path, staging: &Path, expand_sparse: bool) -> 
     if archive.len() > MAX_FIRMWARE_ENTRIES {
         return bail(format!("ZIP contains more than {MAX_FIRMWARE_ENTRIES} entries"));
     }
-    let mut files = Vec::new();
-    let mut partitions = Vec::new();
-    let mut warnings = Vec::new();
-    let mut total = 0u64;
+    let mut staged = StagedImport::empty();
+    let mut staged_bytes = 0u64;
+    let mut seen_targets = HashSet::new();
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
@@ -733,16 +805,19 @@ fn import_zip_to_staging(source: &Path, staging: &Path, expand_sparse: bool) -> 
             return bail(format!("ZIP special entry {normalized} is not a regular file"));
         }
         let Some(target) = archive_target(&normalized) else {
-            warnings.push(format!("skipped non-firmware entry {normalized}"));
+            staged.push_warning(format!("skipped non-firmware entry {normalized}"));
             continue;
         };
+        if !seen_targets.insert(target.relative.clone()) {
+            return bail(format!("duplicate firmware archive target {}", target.relative));
+        }
         let declared = entry.size();
         let destination = staging.join(&target.relative);
-        let bytes = write_archive_entry(&mut entry, &destination, declared, &mut total)?;
-        record_staged_entry(staging, target, bytes, expand_sparse, &mut files, &mut partitions)?;
+        let bytes = write_archive_entry(&mut entry, &destination, declared, &mut staged_bytes)?;
+        record_staged_entry(staging, target, bytes, expand_sparse, &mut staged_bytes, &mut staged)?;
     }
-    validate_staged_firmware(&files, &partitions)?;
-    Ok((files, partitions, warnings))
+    finalize_archive_staging(staging, &mut staged_bytes, &mut staged)?;
+    Ok(staged)
 }
 
 fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>, expand_sparse: bool) -> Result<StagedImport> {
@@ -755,10 +830,9 @@ fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>, expa
     let entries = archive
         .entries()
         .map_err(|error| Error::new(format!("invalid TAR firmware: {error}")))?;
-    let mut files = Vec::new();
-    let mut partitions = Vec::new();
-    let mut warnings = Vec::new();
-    let mut total = 0u64;
+    let mut staged = StagedImport::empty();
+    let mut staged_bytes = 0u64;
+    let mut seen_targets = HashSet::new();
     for (index, entry) in entries.enumerate() {
         if index >= MAX_FIRMWARE_ENTRIES {
             return bail(format!("TAR contains more than {MAX_FIRMWARE_ENTRIES} entries"));
@@ -778,16 +852,19 @@ fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>, expa
             return bail(format!("TAR link or special entry {normalized} is not a regular file"));
         }
         let Some(target) = archive_target(&normalized) else {
-            warnings.push(format!("skipped non-firmware entry {normalized}"));
+            staged.push_warning(format!("skipped non-firmware entry {normalized}"));
             continue;
         };
+        if !seen_targets.insert(target.relative.clone()) {
+            return bail(format!("duplicate firmware archive target {}", target.relative));
+        }
         let declared = entry.size();
         let destination = staging.join(&target.relative);
-        let bytes = write_archive_entry(&mut entry, &destination, declared, &mut total)?;
-        record_staged_entry(staging, target, bytes, expand_sparse, &mut files, &mut partitions)?;
+        let bytes = write_archive_entry(&mut entry, &destination, declared, &mut staged_bytes)?;
+        record_staged_entry(staging, target, bytes, expand_sparse, &mut staged_bytes, &mut staged)?;
     }
-    validate_staged_firmware(&files, &partitions)?;
-    Ok((files, partitions, warnings))
+    finalize_archive_staging(staging, &mut staged_bytes, &mut staged)?;
+    Ok(staged)
 }
 
 struct ArchiveTarget {
@@ -879,29 +956,44 @@ fn record_staged_entry(
     target: ArchiveTarget,
     bytes: u64,
     expand_sparse: bool,
-    files: &mut Vec<ImportedFile>,
-    partitions: &mut Vec<PartitionImage>,
+    staged_bytes: &mut u64,
+    staged: &mut StagedImport,
 ) -> Result<()> {
     if let Some(partition) = target.partition {
+        if staged.partitions.iter().any(|existing| existing.name == partition) {
+            return bail(format!("duplicate firmware partition name {partition}"));
+        }
         let destination = staging.join(&target.relative);
         let mut format = detect_image_format(&destination)?;
         let mut size = bytes;
         if expand_sparse && format == ImageFormat::AndroidSparse {
+            let summary = validate_android_sparse(&destination)?;
+            let adjusted = staged_bytes
+                .checked_sub(bytes)
+                .and_then(|value| value.checked_add(summary.expanded_bytes))
+                .ok_or_else(|| Error::new("firmware staged byte count overflows"))?;
+            let peak = staged_bytes
+                .checked_add(summary.expanded_bytes)
+                .ok_or_else(|| Error::new("firmware staged byte count overflows"))?;
+            if adjusted > MAX_FIRMWARE_TOTAL_BYTES || peak > MAX_FIRMWARE_TOTAL_BYTES {
+                return bail("firmware archive exceeds the 16-GiB staging limit after sparse expansion");
+            }
             let expanded = destination.with_extension("expanded.img");
             expand_android_sparse(&destination, &expanded)?;
             std::fs::remove_file(&destination)?;
             std::fs::rename(&expanded, &destination)?;
             size = destination.metadata()?.len();
             format = detect_image_format(&destination)?;
+            *staged_bytes = adjusted;
         }
-        partitions.push(PartitionImage {
+        staged.partitions.push(PartitionImage {
             name: partition,
             path: target.relative,
             size,
             format,
         });
     } else {
-        files.push(ImportedFile {
+        staged.files.push(ImportedFile {
             path: target.relative.trim_start_matches("root/").to_string(),
             size: bytes,
         });
@@ -909,12 +1001,94 @@ fn record_staged_entry(
     Ok(())
 }
 
-fn validate_staged_firmware(files: &[ImportedFile], partitions: &[PartitionImage]) -> Result<()> {
-    if !files.is_empty() && !files.iter().any(|file| file.path == "system/build.prop") {
-        return bail("firmware rootfs has no system/build.prop");
+fn extract_partition_rootfs(
+    staging: &Path,
+    partition: &PartitionImage,
+    staged_bytes: &mut u64,
+    remaining_entries: &mut usize,
+    reserved_paths: &mut HashSet<String>,
+    staged: &mut StagedImport,
+) -> Result<()> {
+    let image = staging.join(&partition.path);
+    let extraction = extract_ext4_image(
+        &image,
+        staging,
+        &partition.name,
+        Ext4ExtractLimits {
+            max_entries: *remaining_entries,
+            max_file_bytes: MAX_FIRMWARE_FILE_BYTES,
+            max_total_bytes: MAX_FIRMWARE_TOTAL_BYTES,
+        },
+        staged_bytes,
+        reserved_paths,
+    )?;
+    *remaining_entries = (*remaining_entries).saturating_sub(extraction.entries);
+    for warning in extraction.warnings {
+        staged.push_warning(warning);
     }
-    if files.is_empty() && partitions.is_empty() {
+    for file in extraction.files {
+        reserved_paths.insert(file.path.clone());
+        staged.files.push(ImportedFile {
+            path: file.path,
+            size: file.size,
+        });
+    }
+    for link in extraction.symlinks {
+        reserved_paths.insert(link.path.clone());
+        staged.symlinks.push(ImportedSymlink {
+            path: link.path,
+            target: link.target,
+        });
+    }
+    Ok(())
+}
+
+fn finalize_archive_staging(staging: &Path, staged_bytes: &mut u64, staged: &mut StagedImport) -> Result<()> {
+    let mut reserved_paths: HashSet<String> = staged.files.iter().map(|file| file.path.clone()).collect();
+    let partitions: Vec<PartitionImage> = staged
+        .partitions
+        .iter()
+        .filter(|partition| partition.format == ImageFormat::Ext4)
+        .cloned()
+        .collect();
+    let mut remaining_entries = MAX_FIRMWARE_ENTRIES;
+    for partition in &partitions {
+        extract_partition_rootfs(
+            staging,
+            partition,
+            staged_bytes,
+            &mut remaining_entries,
+            &mut reserved_paths,
+            staged,
+        )?;
+    }
+    staged.files.sort_by(|left, right| left.path.cmp(&right.path));
+    staged.symlinks.sort_by(|left, right| left.path.cmp(&right.path));
+    validate_staged_firmware(staged)
+}
+
+fn has_system_tree_entry(path: &str) -> bool {
+    path.starts_with("system/product/") || path.starts_with("system/system_ext/")
+}
+
+fn validate_staged_firmware(staged: &mut StagedImport) -> Result<()> {
+    if staged.files.is_empty() && staged.symlinks.is_empty() && staged.partitions.is_empty() {
         return bail("no firmware rootfs or partition images were found");
+    }
+    let rootfs_entries = staged
+        .files
+        .len()
+        .checked_add(staged.symlinks.len())
+        .ok_or_else(|| Error::new("firmware rootfs entry count overflows"))?;
+    if rootfs_entries > MAX_FIRMWARE_ENTRIES {
+        return bail(format!("firmware rootfs contains more than {MAX_FIRMWARE_ENTRIES} entries"));
+    }
+    let has_build_prop = staged.files.iter().any(|file| file.path == "system/build.prop")
+        || staged.symlinks.iter().any(|link| link.path == "system/build.prop");
+    let has_system_tree = staged.files.iter().any(|file| has_system_tree_entry(&file.path))
+        || staged.symlinks.iter().any(|link| has_system_tree_entry(&link.path));
+    if (!staged.files.is_empty() || !staged.symlinks.is_empty()) && !has_build_prop && !has_system_tree {
+        staged.push_warning("staged rootfs has no system/build.prop or system product/system_ext tree".to_string());
     }
     Ok(())
 }
