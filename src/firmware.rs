@@ -971,13 +971,17 @@ fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>, expa
             }
             continue;
         }
-        if entry_type.is_symbolic_link() {
-            let target = entry.link_name_bytes().map(|target| target.into_owned());
+        if entry_type.is_symlink() {
+            let target = entry.link_name_bytes();
             let Some(target) = target else {
                 staged.push_warning(format!("skipped TAR symlink {normalized} without a target"));
                 continue;
             };
-            let target = match String::from_utf8(target) {
+            if target.len() as u64 > MAX_FIRMWARE_LINK_BYTES {
+                staged.push_warning(format!("skipped oversized symlink target for {normalized}"));
+                continue;
+            }
+            let target = match String::from_utf8(target.into_owned()) {
                 Ok(target) => target,
                 Err(_) => {
                     staged.push_warning(format!("skipped TAR symlink {normalized}: target is not valid UTF-8"));
@@ -985,10 +989,6 @@ fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>, expa
                 }
             };
             let target = trim_archive_symlink_target(&target);
-            if target.len() as u64 > MAX_FIRMWARE_LINK_BYTES {
-                staged.push_warning(format!("skipped oversized symlink target for {normalized}"));
-                continue;
-            }
             record_archive_symlink(&mut staged, &mut seen_targets, &normalized, target)?;
             continue;
         }
@@ -1151,7 +1151,7 @@ fn parse_updater_symlink_args(bytes: &[u8], cursor: &mut usize) -> Option<Vec<St
             }
             Some(b'"') => match parse_updater_quoted(bytes, cursor) {
                 Some(value) => {
-                    if args.len() >= MAX_FIRMWARE_ENTRIES + 1 {
+                    if args.len() > MAX_FIRMWARE_ENTRIES {
                         return None;
                     }
                     args.push(value);
