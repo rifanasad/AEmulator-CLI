@@ -18,6 +18,7 @@ use aemu_cli::emu::memory::{Memory, READ, WRITE};
 const AT_FDCWD: i64 = -100;
 const EBADF: i64 = 9;
 const EACCES: i64 = 13;
+const EFAULT: i64 = 14;
 const ENXIO: i64 = 6;
 const EINVAL: i64 = 22;
 const ENOENT: i64 = 2;
