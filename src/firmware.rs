@@ -1149,15 +1149,13 @@ fn parse_updater_symlink_args(bytes: &[u8], cursor: &mut usize) -> Option<Vec<St
                 *cursor += 1;
                 break;
             }
-            Some(b'"') => match parse_updater_quoted(bytes, cursor) {
-                Some(value) => {
-                    if args.len() > MAX_FIRMWARE_ENTRIES {
-                        return None;
-                    }
-                    args.push(value);
+            Some(b'"') => {
+                let value = parse_updater_quoted(bytes, cursor)?;
+                if args.len() > MAX_FIRMWARE_ENTRIES {
+                    return None;
                 }
-                None => return None,
-            },
+                args.push(value);
+            }
             Some(b',') => *cursor += 1,
             _ => return None,
         }
