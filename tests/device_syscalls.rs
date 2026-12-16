@@ -5,7 +5,7 @@
 
 use aemu_cli::emu::device::{DeviceKind, CONSOLE_PATH, FRAMEBUFFER_PATH};
 use aemu_cli::emu::linux::{
-    handle_syscall, FdKind, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV, NR_WRITE,
+    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV, NR_WRITE,
     NR_WRITEV,
 };
 use aemu_cli::emu::machine::Machine;
