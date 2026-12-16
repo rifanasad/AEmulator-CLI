@@ -104,8 +104,12 @@ akan menjadi kernel yang benar.
   suid/sgid/sticky tidak dimaterialisasi. Prefix partisi seperti `product` dipetakan ke layout staging; target
   hilang diabaikan; symlink tidak diikuti; kegagalan mode menghapus staging. `image.json` tetap schema 1 tanpa
   field mode, dan tidak ada host symlink. Total test 179.
+  Property store kini guest-visible pada run **49924555862** (commit `0f80bc6`): path exact `/dev/__properties__`
+  membuka snapshot read-only karakter device; snapshot deterministik `name=value\n`, karakter kontrol pada value
+  ditolak, write/lseek/pread gagal dengan `EBADF`/`ESPIPE`, dan read tidak menyentuh host. Total test 181. Ini
+  permukaan kompatibilitas bounded, bukan property area Android penuh.
   **E6 belum selesai**: analyzer/`image.json` bootable, bus device/console/fb0/input penuh,
-  `ioctl`/mmap device, input event node, dan snapshot belum ada. Property store masih belum guest-visible.
+  `ioctl`/mmap device, input event node, dan snapshot belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
