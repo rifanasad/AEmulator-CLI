@@ -70,7 +70,7 @@ fn odin_md5_trailer_limits_the_tar_stream_and_rejects_mismatches() {
     let directory = temporary_directory("trailer");
     let mut tar = vec![0u8; 512];
     tar[257..262].copy_from_slice(b"ustar");
-    let digest = format!("{:x}", md5::compute(&tar));
+    let digest = format!("{:x}", md5::Md5::digest(&tar));
     let archive = directory.join("factory.tar.md5");
     let mut with_digest = tar.clone();
     with_digest.extend_from_slice(digest.as_bytes());
