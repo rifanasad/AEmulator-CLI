@@ -28,6 +28,8 @@ The released `main` branch remains the separate machine-control CLI. This branch
   `expand_android_sparse` API materializes dense RAW/FILL/DONT_CARE output with cleanup on failure. Importer still
   stores the original sparse image unless expansion is explicitly requested. Guest device files now exist for exact
   `/dev/console` and `/dev/graphics/fb0`, with bounded open/write/read/writev/readv/fstat/close routing; device
+  descriptors now allocate the lowest free fd and reuse numbers after close, enforce `O_RDONLY`/`O_WRONLY`/`O_RDWR`
+  access with `EBADF`, and expose `lseek` for the framebuffer while console `lseek` returns `ESPIPE`. Device
   `pread64` returns `ESPIPE`, device `mmap` returns `ENOSYS`, and near-miss paths stay host files. Ext4 filesystem
   extraction, boot/ramdisk analysis, the full device bus/input path, and property guest visibility remain unfinished.
   Imported `image.json` is staging metadata and sets `bootable: false`.
@@ -117,8 +119,13 @@ suite to 89 tests. Explicit `--expand` support in raw IMG and TAR import is gree
 suite to 91 tests. First guest device-file routing is green in run
 [49729473726](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49729473726) at commit `9da1088`, bringing the
 suite to 105 tests; that run proves exact `/dev/console` and `/dev/graphics/fb0` open/write/read/writev/readv/
-fstat/close, short framebuffer transfers, ESPIPE pread, ENOSYS mmap, and host path fallback. E6 is **not complete**:
-no automatic expansion unless requested, no ext4 extraction, no bootable VM claim, and no `ioctl`/mmap device yet.
+fstat/close, short framebuffer transfers, ESPIPE pread, ENOSYS mmap, and host path fallback. Device descriptor
+semantics are green in run
+[49805463691](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49805463691) at commit `fbbd981`, bringing the
+suite to 121 tests; that run proves lowest-free fd allocation and reuse across files/devices, access-mode denial with
+`EBADF`, signed `lseek` offsets with SEEK_END/-1 and invalid-whence error paths, and post-close device use. E6 is
+**not complete**: no automatic expansion unless requested, no ext4 extraction, no bootable VM claim, and no
+`ioctl`/mmap device yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

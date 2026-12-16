@@ -74,9 +74,16 @@ akan menjadi kernel yang benar.
   **49729473726** (commit `9da1088`): path exact `/dev/console` dan `/dev/graphics/fb0`, satu alokator fd Host,
   `open/write/read/writev/readv/fstat/close`, short-count fb, `pread64` device `ESPIPE`, `mmap` device `ENOSYS`,
   near-path fallback ke Host, dan 10 bukti syscall hand-derived; total test 105 dan guest E3/E4/E5 tetap hijau.
+  Semantik deskriptor device hijau pada run **49805463691** (commit `fbbd981`, gate attempt 2 GO): `FdAllocator`
+  terpisah dengan lowest-free fd + reuse setelah close, pool fd dipakai bersama file/device, access `O_RDONLY`/
+  `O_WRONLY`/`O_RDWR` ditolak dengan `EBADF`, `lseek` bertanda untuk framebuffer dengan `SEEK_END/-1` dan invalid
+  whence mempertahankan offset, console `lseek` `ESPIPE`, post-close `EBADF`; total test 121 dan guest E3/E4/E5 tetap
+  hijau.
   **E6 belum selesai**: ext4 extraction, symlink/updater-script,
   analyzer/`image.json` bootable, bus device/console/fb0/input penuh,
   `ioctl`/mmap device, input event node, dan snapshot belum ada. Property store masih belum guest-visible.
+  Known issue dari gate: assertion clamp positif `SEEK_END`+past-end sudah diganti oleh `SEEK_END/-1`, jadi proof
+  clamp perlu dipulihkan di pass berikutnya.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
