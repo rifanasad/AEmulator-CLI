@@ -96,9 +96,16 @@ akan menjadi kernel yang benar.
   memakai satu validator target bounded dan resolver containment guest-root; unit test dan regresi ext4 mencakup
   backslash, kontrol karakter, target escape, dan target relatif valid; total test 167. Ini masih metadata-only dan
   belum menjadi klaim bootable.
-  **E6 belum selesai**: penerapan mode/`set_perm` updater-script, analyzer/`image.json` bootable, bus
-  device/console/fb0/input penuh, `ioctl`/mmap device, input event node, dan snapshot belum ada. Property store
-  masih belum guest-visible.
+  Penerapan mode updater-script hijau pada run **49920515631** (commit `621689f`): parser bounded untuk
+  `set_perm`, `set_perm_recursive`, `set_metadata`, dan `set_metadata_recursive`, termasuk argumen path ganda, token
+  oktal tanpa kutip, mode maksimum `07777`, batas 100.000 rule, dan pengabaian keyword di dalam string. Mode hanya
+  diterapkan ke daftar file reguler staging setelah ekstraksi/collision selesai dan sebelum `image.json`/rename:
+  semua read bit aktif, execute untuk semua iff ada execute bit, write bit host dipertahankan, sedangkan
+  suid/sgid/sticky tidak dimaterialisasi. Prefix partisi seperti `product` dipetakan ke layout staging; target
+  hilang diabaikan; symlink tidak diikuti; kegagalan mode menghapus staging. `image.json` tetap schema 1 tanpa
+  field mode, dan tidak ada host symlink. Total test 179.
+  **E6 belum selesai**: analyzer/`image.json` bootable, bus device/console/fb0/input penuh,
+  `ioctl`/mmap device, input event node, dan snapshot belum ada. Property store masih belum guest-visible.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

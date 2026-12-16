@@ -32,7 +32,10 @@ The released `main` branch remains the separate machine-control CLI. This branch
   access with `EBADF`, and expose signed `lseek` for the framebuffer; console and stdio streams return `ESPIPE`, while
   host-backed regular files seek through the Host trait (including past the end). `pread64` on the console returns
   `ESPIPE`, device `mmap` returns `ENOSYS`, and near-miss paths stay host files. Ext4 filesystem
-  extraction, boot/ramdisk analysis, the full device bus/input path, and property guest visibility remain unfinished.
+  extraction, archive/updater-script symlink metadata, and bounded updater-script mode rules (`set_perm`,
+  `set_perm_recursive`, `set_metadata`, and `set_metadata_recursive`) are present; modes apply only to staged regular
+  files, map partition layout prefixes, and never follow host symlinks. Boot/ramdisk analysis, the full device
+  bus/input path, and property guest visibility remain unfinished.
   Imported `image.json` is staging metadata and sets `bootable: false`.
 
 See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
@@ -78,6 +81,7 @@ src/
   catalog.rs             ROM catalog JSON and rom.list parsing/search
   download.rs            bounded HTTP downloads and SHA-256 verification
   firmware.rs            ZIP/TAR/Odin/IMG staging import primitives
+  updater.rs             bounded updater-script parsing and mode rules
 tests/
   guest_programs.rs       end-to-end E1/E2 checks
   guest/programs.rs       hand-assembled programs and expected results
@@ -142,8 +146,13 @@ host symlinks. Shared symlink-target validation is green in run
 [49895500723](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49895500723) at commit `927eb33`, bringing the
 suite to 167 tests; ext4 and archive/importer symlink metadata now use one bounded target validator and guest-root
 containment resolver, with unit and ext4 regression coverage for backslash, control characters, escaping targets, and
-valid relative targets. E6 is **not complete**: no automatic expansion unless requested, no updater-script mode/`set_perm`
-application, no bootable VM claim, and no device `ioctl`/mmap or full device bus/input yet.
+valid relative targets. Updater-script mode application is green in run
+[49920515631](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49920515631) at commit `621689f`, bringing
+suite to 179 tests; that run proves bounded `set_perm`, `set_perm_recursive`, `set_metadata`, and
+`set_metadata_recursive` parsing, staging-regular-file-only mode application, partition-layout mapping, missing-target
+no-ops, no symlink following, and staging cleanup on mode failure. `image.json` remains schema 1 with `bootable: false`.
+E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, and no device `ioctl`/mmap or
+full device bus/input yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
