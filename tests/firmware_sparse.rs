@@ -50,7 +50,7 @@ fn summary(bytes: &[u8]) -> AndroidSparseSummary {
 
 #[test]
 fn raw_fill_dont_care_and_crc32_chunks_validate_against_declared_blocks() {
-    let blocks = 2 + 1 + 1 + 1;
+    let blocks = 2 + 1 + 1;
     let image = sparse_image(
         16,
         blocks,

@@ -171,6 +171,9 @@ pub fn validate_android_sparse(path: &Path) -> Result<AndroidSparseSummary> {
     if magic != ANDROID_SPARSE_MAGIC || major != 1 {
         return bail("Android sparse magic or major version is unsupported");
     }
+    if total_blocks == 0 {
+        return bail("Android sparse image contains no blocks");
+    }
     if u64::from(header_size) < ANDROID_SPARSE_HEADER_SIZE || chunk_header_size < ANDROID_SPARSE_CHUNK_HEADER_SIZE as u32 {
         return bail("Android sparse header sizes are too small");
     }
@@ -204,41 +207,50 @@ pub fn validate_android_sparse(path: &Path) -> Result<AndroidSparseSummary> {
         let chunk_type = u16_from_le(chunk_header[0..2].try_into().expect("two-byte chunk type"));
         let chunk_blocks = u32_from_le(chunk_header[4..8].try_into().expect("four-byte chunk block count"));
         let total_chunk_bytes = u32_from_le(chunk_header[8..12].try_into().expect("four-byte chunk byte count"));
-        if chunk_blocks == 0 {
-            return bail(format!("Android sparse chunk {index} declares zero blocks"));
-        }
         if total_chunk_bytes < chunk_header_size || u64::from(total_chunk_bytes) % 4 != 0 {
             return bail(format!("Android sparse chunk {index} has an invalid total size"));
         }
         let data_bytes = u64::from(total_chunk_bytes - chunk_header_size);
-        match chunk_type {
+        let advances_blocks = match chunk_type {
             ANDROID_SPARSE_RAW => {
                 let expected = u64::from(chunk_blocks) * u64::from(block_size);
                 if data_bytes != expected {
                     return bail(format!("Android sparse chunk {index} RAW size does not match its block count"));
                 }
+                true
             }
-            ANDROID_SPARSE_FILL | ANDROID_SPARSE_CRC32 => {
+            ANDROID_SPARSE_FILL => {
                 if data_bytes != 4 {
-                    return bail(format!("Android sparse chunk {index} payload must be exactly four bytes"));
+                    return bail(format!("Android sparse chunk {index} FILL payload must be exactly four bytes"));
                 }
+                true
             }
             ANDROID_SPARSE_DONT_CARE => {
                 if data_bytes != 0 {
                     return bail(format!("Android sparse chunk {index} DONT_CARE must carry no payload"));
                 }
+                true
+            }
+            ANDROID_SPARSE_CRC32 => {
+                // CRC32 chunks carry a checksum in four bytes; they do not expand into output blocks.
+                if data_bytes != 4 {
+                    return bail(format!("Android sparse chunk {index} CRC32 payload must be exactly four bytes"));
+                }
+                false
             }
             _ => return bail(format!("Android sparse chunk type {chunk_type:#x} is unsupported")),
+        };
+        if advances_blocks {
+            declared_blocks += u64::from(chunk_blocks);
+            if declared_blocks > u64::from(total_blocks) {
+                return bail("Android sparse chunk block counts exceed the image total");
+            }
         }
         let data_end = cursor
             .checked_add(data_bytes)
             .ok_or_else(|| Error::new("Android sparse data offset wraps around"))?;
         if data_end > file_length {
             return bail(format!("Android sparse chunk {index} data extends beyond the file"));
-        }
-        declared_blocks += u64::from(chunk_blocks);
-        if declared_blocks > u64::from(total_blocks) {
-            return bail("Android sparse chunk block counts exceed the image total");
         }
         cursor = data_end;
     }
