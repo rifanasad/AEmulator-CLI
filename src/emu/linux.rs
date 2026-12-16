@@ -48,6 +48,7 @@ pub const NR_RSEQ: u64 = 293;
 const ENOENT: i64 = 2;
 const EIO: i64 = 5;
 const EBADF: i64 = 9;
+const ENXIO: i64 = 6;
 const EACCES: i64 = 13;
 const EAGAIN: i64 = 11;
 const ENOMEM: i64 = 12;
