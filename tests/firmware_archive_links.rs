@@ -102,6 +102,7 @@ fn updater_script_modes_ignore_missing_targets() {
     );
     let archive = zip_archive(&[
         ("META-INF/com/google/android/updater-script", script.as_bytes()),
+        ("system/build.prop", b"ro.product.device=missing-targets\n"),
         ("system/bin/tool", b"tool\n"),
     ]);
     let source = write_image_file(&directory, "firmware.zip", &archive);
