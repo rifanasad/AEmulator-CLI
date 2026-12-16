@@ -103,7 +103,11 @@ mod tests {
         assert!(allocator.release(5));
         assert!(allocator.release(3));
         assert_eq!(3, allocator.allocate().unwrap(), "the lowest free descriptor is reused first");
-        assert_eq!(5, allocator.allocate().unwrap(), "after 3 is reused, 5 is the only other released descriptor");
+        assert_eq!(
+            5,
+            allocator.allocate().unwrap(),
+            "after 3 is reused, 5 is the only other released descriptor"
+        );
         assert_eq!(8, allocator.allocate().unwrap(), "the counter resumes above every live descriptor");
     }
 
