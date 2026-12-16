@@ -809,7 +809,12 @@ impl StagedImport {
     }
 
     fn absorb_updater_script(&mut self, text: &str) {
-        let parsed = updater::parse_script(text, self.script_symlinks.len(), self.file_modes.len());
+        let existing_symlinks = self
+            .script_symlinks
+            .len()
+            .saturating_add(self.symlinks.len())
+            .saturating_add(self.files.len());
+        let parsed = updater::parse_script(text, existing_symlinks, self.file_modes.len());
         for warning in parsed.warnings {
             self.push_warning(warning);
         }

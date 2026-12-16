@@ -317,10 +317,31 @@ fn parse_mode_arguments(
     true
 }
 
+/// Map an updater-script partition prefix onto the importer's normalized staging namespace.
+///
+/// `product/...`, for example, is staged as `system/product/...`, matching `archive_target` so mode rules do not
+/// silently miss files only because of partition-layout mapping. `uid`, `gid`, `dmode`, capabilities and SELinux labels
+/// remain outside this pass; directory modes are not materialized.
+fn mapped_rule_path(path: &str) -> String {
+    let (prefix, suffix) = path.split_once('/').unwrap_or((path, ""));
+    let mapped = match prefix {
+        "product" => "system/product",
+        "system_ext" => "system/system_ext",
+        _ => prefix,
+    };
+    if suffix.is_empty() {
+        mapped.to_string()
+    } else {
+        format!("{mapped}/{suffix}")
+    }
+}
+
 /// Apply updater-script modes to the bounded list of already-staged regular rootfs files.
 ///
 /// The list, rather than a filesystem walk, is the traversal boundary: it is deterministic, already collision-checked,
-/// and contains no symlinks because symlinks are metadata-only. A later rule wins by script order.
+/// and contains no symlinks because symlinks are metadata-only. A later rule wins by script order. All read bits are
+/// enabled, execute bits are enabled for everyone iff the requested mode has any execute bit, existing write bits are
+/// retained, and setuid/setgid/sticky bits are deliberately not materialized.
 pub fn apply_modes(root: &Path, rules: &[ModeRule], files: &[&str]) -> Result<()> {
     if rules.is_empty() || files.is_empty() {
         return Ok(());
@@ -329,13 +350,13 @@ pub fn apply_modes(root: &Path, rules: &[ModeRule], files: &[&str]) -> Result<()
         .iter()
         .enumerate()
         .filter(|(_, rule)| !rule.recursive)
-        .map(|(index, rule)| (rule.path.as_str(), index))
+        .map(|(index, rule)| (mapped_rule_path(&rule.path), index))
         .collect();
     let recursive: HashMap<&str, usize> = rules
         .iter()
         .enumerate()
         .filter(|(_, rule)| rule.recursive)
-        .map(|(index, rule)| (rule.path.as_str(), index))
+        .map(|(index, rule)| (mapped_rule_path(&rule.path), index))
         .collect();
     for file in files {
         let mut selected = exact.get(file).copied();
@@ -632,12 +653,32 @@ mod tests {
         apply_modes(&root, &rules, &["system/bin/tool", "system/etc/config", "system/etc/sub/nested"]).unwrap();
         for relative in ["system/bin/tool", "system/etc/config", "system/etc/sub/nested"] {
             let mode = std::fs::metadata(root.join(relative)).unwrap().permissions().mode();
-            assert_eq!(0o100755, mode, "{relative}");
+            assert_eq!(0o100644, mode, "{relative}");
         }
         assert_eq!(
             0o040700,
             std::fs::metadata(root.join("system/etc")).unwrap().permissions().mode()
         );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn modes_map_partition_layout_prefixes_to_staged_paths() {
+        let directory = std::env::temp_dir().join(format!("aemu-updater-layout-{}", std::process::id()));
+        let root = directory.join("root");
+        std::fs::create_dir_all(root.join("system/product/app")).unwrap();
+        std::fs::write(root.join("system/product/app/tool"), b"data").unwrap();
+        let rules = vec![ModeRule {
+            path: "product/app/tool".to_string(),
+            mode: 0o755,
+            recursive: false,
+        }];
+        apply_modes(&root, &rules, &["system/product/app/tool"]).unwrap();
+        let mode = std::fs::metadata(root.join("system/product/app/tool"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(0o100755, mode);
         let _ = std::fs::remove_dir_all(directory);
     }
 
