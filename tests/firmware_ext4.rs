@@ -517,6 +517,32 @@ fn symlink_size_nul_and_utf8_limits_fail_closed() {
 }
 
 #[test]
+fn ext4_symlink_target_containment_matches_archive_rules() {
+    let mut builder = Ext4Builder::new(4096, 256);
+    builder.write_symlink(5, b"..\\escape");
+    builder.write_dir(2, 2, &[(5, 7, "link")]);
+    assert_extract_error("ext4-symlink-backslash", &builder.finish(), "unsafe character");
+
+    let mut builder = Ext4Builder::new(4096, 256);
+    builder.write_symlink(5, b"/bin/sh\nx");
+    builder.write_dir(2, 2, &[(5, 7, "link")]);
+    assert_extract_error("ext4-symlink-control", &builder.finish(), "unsafe character");
+
+    let mut builder = Ext4Builder::new(4096, 256);
+    builder.write_symlink(5, b"../../escape");
+    builder.write_dir(2, 2, &[(5, 7, "link")]);
+    assert_extract_error("ext4-symlink-escape", &builder.finish(), "escapes the guest root");
+
+    let mut builder = Ext4Builder::new(4096, 256);
+    builder.write_symlink(5, b"../system/bin/mksh");
+    builder.write_dir(2, 2, &[(5, 7, "link")]);
+    let extracted = run_extract("ext4-symlink-relative", &builder.finish(), "vendor", default_limits());
+    assert_eq!(vec![("vendor/link", "../system/bin/mksh")], symlink_paths(&extracted.extraction().symlinks));
+    assert!(extracted.extraction().warnings.is_empty(), "{:?}", extracted.extraction().warnings);
+    extracted.cleanup();
+}
+
+#[test]
 fn lost_found_and_care_map_skip_policy_is_scoped() {
     let mut builder = Ext4Builder::new(4096, 256);
     builder.write_extent_file(4, b"ignored");

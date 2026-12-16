@@ -4,6 +4,7 @@
 //! AEmulator-Plus `Ext4Reader.kt` / `AbLayout.kt` (GPL-3.0). The reader is dependency-free std Rust.
 
 use crate::error::{bail, Error, Result};
+use crate::symlink;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -13,7 +14,7 @@ pub const EXT4_SUPERBLOCK_OFFSET: u64 = 1024;
 pub const EXT4_MAGIC: u16 = 0xEF53;
 pub const EXT4_ROOT_INODE: u32 = 2;
 pub const MAX_EXT4_ENTRIES: usize = 200_000;
-pub const MAX_EXT4_LINK_BYTES: u64 = 4096;
+pub const MAX_EXT4_LINK_BYTES: u64 = symlink::MAX_SYMLINK_TARGET_BYTES;
 
 const EXT4_SUPERBLOCK_SIZE: usize = 1024;
 const EXT4_EXTENT_MAGIC: u16 = 0xF30A;
@@ -907,12 +908,7 @@ impl Ext4Volume {
             data
         };
         let target = String::from_utf8(bytes).map_err(|_| Error::new("ext4 symlink target is not valid UTF-8"))?;
-        if target.is_empty() {
-            return bail("ext4 symlink target is empty");
-        }
-        if target.contains('\0') {
-            return bail("ext4 symlink target contains NUL");
-        }
+        symlink::validate_target(&target, MAX_EXT4_LINK_BYTES)?;
         Ok(target)
     }
 }
@@ -1109,6 +1105,8 @@ pub fn extract_ext4_image(
                     warning_sink.push(format!("kept existing firmware entry {mapped} over ext4 copy"));
                     continue;
                 }
+                let target = volume.link_target(&inode)?;
+                symlink::validate_target_for_link(&mapped, &target, MAX_EXT4_LINK_BYTES)?;
                 if !seen_paths.insert(mapped.clone()) {
                     return bail(format!("duplicate ext4 extraction path {mapped}"));
                 }
@@ -1118,7 +1116,6 @@ pub fn extract_ext4_image(
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error.into()),
                 }
-                let target = volume.link_target(&inode)?;
                 symlinks.push(Ext4ExtractedSymlink { path: mapped, target });
             }
             InodeKind::Other => {

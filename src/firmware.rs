@@ -3,8 +3,8 @@
 
 use crate::error::{bail, Error, Result};
 use crate::ext4::{extract_ext4_image, Ext4ExtractLimits};
+use crate::symlink::{self, MAX_SYMLINK_TARGET_BYTES};
 use md5::{Digest, Md5};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ pub const MAX_FIRMWARE_FILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_FIRMWARE_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_FIRMWARE_ENTRIES: usize = 100_000;
 pub const MAX_FIRMWARE_WARNINGS: usize = 100;
-pub const MAX_FIRMWARE_LINK_BYTES: u64 = 4096;
+pub const MAX_FIRMWARE_LINK_BYTES: u64 = MAX_SYMLINK_TARGET_BYTES;
 pub const MAX_FIRMWARE_UPDATER_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_FIRMWARE_UPDATER_SCRIPT_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -95,53 +95,13 @@ pub fn normalize_archive_path(name: &str) -> Result<String> {
     Ok(segments.join("/"))
 }
 
-fn validate_symlink_target(target: &str) -> Result<()> {
-    let target_len = u64::try_from(target.len()).unwrap_or(u64::MAX);
-    if target.is_empty() || target_len > MAX_FIRMWARE_LINK_BYTES {
-        return bail("firmware symlink target is empty or exceeds 4096 bytes");
-    }
-    if target.as_bytes().contains(&0) || target.contains('\\') || target.bytes().any(|byte| byte < 0x20) {
-        return bail("firmware symlink target contains an unsafe control character");
-    }
-    Ok(())
-}
-
 fn normalize_symlink_path(link: &str) -> Result<String> {
     normalize_archive_path(link.trim_start_matches('/'))
 }
 
-fn resolve_symlink_target(link: &str, target: &str) -> Result<String> {
-    let parent = link.rsplit_once('/').map_or("", |(parent, _)| parent);
-    let base: Cow<'_, str> = if let Some(stripped) = target.strip_prefix('/') {
-        Cow::Borrowed(stripped)
-    } else if parent.is_empty() {
-        Cow::Borrowed(target)
-    } else {
-        Cow::Owned(format!("{parent}/{target}"))
-    };
-    let mut resolved: Vec<&str> = Vec::new();
-    for segment in base.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => {
-                if resolved.pop().is_none() {
-                    return bail("firmware symlink target escapes the guest root");
-                }
-            }
-            segment => resolved.push(segment),
-        }
-    }
-    if resolved.is_empty() {
-        return bail("firmware symlink target has no usable path");
-    }
-    Ok(resolved.join("/"))
-}
-
 fn validate_archive_symlink(link: &str, target: &str) -> Result<()> {
     let link = normalize_symlink_path(link)?;
-    validate_symlink_target(target)?;
-    resolve_symlink_target(&link, target)?;
-    Ok(())
+    symlink::validate_target_for_link(&link, target, MAX_FIRMWARE_LINK_BYTES)
 }
 
 fn truncate_warning_text(value: &str) -> String {
@@ -1228,7 +1188,7 @@ fn parse_updater_script(text: &str, staged: &mut StagedImport) {
                                         continue;
                                     }
                                     let resolved_target =
-                                        validate_symlink_target(target).and_then(|()| resolve_symlink_target(&normalized_link, target));
+                                        symlink::validate_target_for_link(&normalized_link, target, MAX_FIRMWARE_LINK_BYTES);
                                     if let Err(error) = resolved_target {
                                         staged.push_warning(format!(
                                             "skipped updater-script symlink ({}) with an unsafe target ({}): {error}",
