@@ -879,7 +879,9 @@ fn import_zip_to_staging(source: &Path, staging: &Path, expand_sparse: bool) -> 
         if normalized.eq_ignore_ascii_case(UPDATER_SCRIPT_PATH) {
             let declared = entry.size();
             if declared > MAX_FIRMWARE_UPDATER_SCRIPT_BYTES {
-                staged.push_warning(format!("skipped updater-script larger than {MAX_FIRMWARE_UPDATER_SCRIPT_BYTES} bytes"));
+                staged.push_warning(format!(
+                    "skipped updater-script larger than {MAX_FIRMWARE_UPDATER_SCRIPT_BYTES} bytes"
+                ));
             } else if staged.charge_updater_script(declared) {
                 match read_updater_script(&mut entry, declared) {
                     Ok(text) => parse_updater_script(&text, &mut staged),
@@ -958,7 +960,9 @@ fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>, expa
         if normalized.eq_ignore_ascii_case(UPDATER_SCRIPT_PATH) {
             let declared = entry.size();
             if declared > MAX_FIRMWARE_UPDATER_SCRIPT_BYTES {
-                staged.push_warning(format!("skipped updater-script larger than {MAX_FIRMWARE_UPDATER_SCRIPT_BYTES} bytes"));
+                staged.push_warning(format!(
+                    "skipped updater-script larger than {MAX_FIRMWARE_UPDATER_SCRIPT_BYTES} bytes"
+                ));
             } else if staged.charge_updater_script(declared) {
                 match read_updater_script(&mut entry, declared) {
                     Ok(text) => parse_updater_script(&text, &mut staged),

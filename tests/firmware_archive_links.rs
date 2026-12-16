@@ -118,7 +118,10 @@ fn updater_script_unsafe_targets_are_skipped_with_warnings() {
     let imported = import_firmware(&source, &directory.join("images")).unwrap();
     assert_eq!(vec![("system/valid", "/system/bin/mksh")], imported_symlink_paths(&imported));
     assert_eq!(3, imported.warnings.len(), "{:?}", imported.warnings);
-    assert!(imported.warnings.iter().all(|warning| warning.contains("skipped updater-script symlink")));
+    assert!(imported
+        .warnings
+        .iter()
+        .all(|warning| warning.contains("skipped updater-script symlink")));
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -136,7 +139,10 @@ fn explicit_archive_symlink_wins_over_updater_script_symlink() {
     let source = write_image_file(&directory, "firmware.zip", &archive);
     let imported = import_firmware(&source, &directory.join("images")).unwrap();
     assert_eq!(vec![("system/link", "/from-archive")], imported_symlink_paths(&imported));
-    assert!(imported.warnings.iter().any(|warning| warning.contains("over updater-script symlink")));
+    assert!(imported
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("over updater-script symlink")));
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -157,7 +163,10 @@ fn archive_symlink_wins_over_colliding_ext4_file() {
     let imported = import_firmware(&source, &directory.join("images")).unwrap();
     assert_eq!(vec!["system/build.prop", "system/other"], imported_file_paths(&imported));
     assert_eq!(vec![("system/bin/sh", "/system/bin/mksh")], imported_symlink_paths(&imported));
-    assert!(imported.warnings.iter().any(|warning| warning.contains("kept existing firmware entry system/bin/sh over ext4 copy")));
+    assert!(imported
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("kept existing firmware entry system/bin/sh over ext4 copy")));
     assert!(std::fs::symlink_metadata(imported.root.join("root/system/bin/sh")).is_err());
     let _ = std::fs::remove_dir_all(directory);
 }
@@ -179,7 +188,10 @@ fn archive_file_wins_over_colliding_ext4_symlink() {
     let imported = import_firmware(&source, &directory.join("images")).unwrap();
     assert_eq!(vec!["system/build.prop", "system/link"], imported_file_paths(&imported));
     assert!(imported.symlinks.is_empty());
-    assert!(imported.warnings.iter().any(|warning| warning.contains("kept existing firmware entry system/link over ext4 copy")));
+    assert!(imported
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("kept existing firmware entry system/link over ext4 copy")));
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -201,7 +213,10 @@ fn partition_image_symlink_is_not_staged_as_rootfs_metadata() {
     let source = write_image_file(&directory, "firmware.zip", &archive);
     let imported = import_firmware(&source, &directory.join("images")).unwrap();
     assert!(imported.symlinks.is_empty());
-    assert!(imported.warnings.iter().any(|warning| warning.contains("skipped symlink for partition image system.img")));
+    assert!(imported
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("skipped symlink for partition image system.img")));
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -226,7 +241,10 @@ fn oversized_updater_script_is_skipped_without_failing_import() {
     ]);
     let source = write_image_file(&directory, "firmware.zip", &archive);
     let imported = import_firmware(&source, &directory.join("images")).unwrap();
-    assert!(imported.warnings.iter().any(|warning| warning.contains("skipped updater-script larger than")));
+    assert!(imported
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("skipped updater-script larger than")));
     assert!(imported.symlinks.is_empty());
     let _ = std::fs::remove_dir_all(directory);
 }
