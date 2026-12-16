@@ -222,7 +222,9 @@ pub fn validate_android_sparse(path: &Path) -> Result<AndroidSparseSummary> {
             }
             _ => return bail(format!("Android sparse chunk type {chunk_type:#x} is unsupported")),
         }
-        let data_end = cursor.checked_add(data_bytes).ok_or_else(|| Error::new("Android sparse data offset wraps around"))?;
+        let data_end = cursor
+            .checked_add(data_bytes)
+            .ok_or_else(|| Error::new("Android sparse data offset wraps around"))?;
         if data_end > file_length {
             return bail(format!("Android sparse chunk {index} data extends beyond the file"));
         }
