@@ -115,7 +115,7 @@ mod tests {
         }
         assert_eq!(3, allocator.allocate().unwrap());
         assert_eq!(
-            Self {
+            FdAllocator {
                 next_fd: 4,
                 free_fds: BTreeSet::new(),
             },
