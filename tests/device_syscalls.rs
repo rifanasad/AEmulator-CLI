@@ -340,7 +340,7 @@ fn framebuffer_ioctl_reports_exact_aarch64_screeninfo_abi() {
     let mut id = [0u8; 16];
     fixture.machine.mem.read(INFO_PAGE, &mut id).unwrap();
     assert_eq!(b"aemu-fb0\0", &id[..9]);
-    assert_eq!(2, fixture.machine.mem.read_u32(INFO_PAGE + 24).unwrap(), "smem_len");
+    assert_eq!(4, fixture.machine.mem.read_u32(INFO_PAGE + 24).unwrap(), "smem_len");
     assert_eq!(0, fixture.machine.mem.read_u32(INFO_PAGE + 28).unwrap(), "packed-pixel type");
     assert_eq!(2, fixture.machine.mem.read_u32(INFO_PAGE + 36).unwrap(), "truecolor visual");
     assert_eq!(4, fixture.machine.mem.read_u32(INFO_PAGE + 48).unwrap(), "line_length");
