@@ -3,7 +3,9 @@
 //! 2 bytes, console strings are compared byte for byte, and an over-long framebuffer transfer at offset 1 moves
 //! exactly one byte.
 
-use aemu_cli::emu::device::{DeviceKind, CONSOLE_PATH, FRAMEBUFFER_PATH, PROPERTIES_PATH};
+use aemu_cli::emu::device::{
+    DeviceKind, InputEvent, EV_ABS, EV_KEY, EV_SYN, INPUT_PATH, PROPERTIES_PATH, CONSOLE_PATH, FRAMEBUFFER_PATH,
+};
 use aemu_cli::emu::linux::{
     handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_LSEEK, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV,
     NR_WRITE, NR_WRITEV,
@@ -242,6 +244,69 @@ fn property_store_lseek_and_pread_are_espipe() {
         fixture.device_offset(fd),
         "failed repositioning leaves the snapshot cursor"
     );
+}
+
+#[test]
+fn input_event_node_reads_whole_host_seeded_events() {
+    let mut fixture = Fixture::new();
+    let down = InputEvent::new(1, 2, EV_KEY, 116, 1).unwrap();
+    let move_x = InputEvent::new(1, 3, EV_ABS, 0, 640).unwrap();
+    let sync = InputEvent::new(1, 4, EV_SYN, 0, 0).unwrap();
+    for event in [down, move_x, sync] {
+        fixture.machine.devices.input.push_event(event).unwrap();
+    }
+
+    let fd = fixture.guest_open(INPUT_PATH, AT_FDCWD, O_RDONLY);
+    assert_eq!(3, fd, "the first descriptor of a fresh host is 3");
+    assert_eq!(Some(DeviceKind::Input), fixture.device_kind(fd));
+    let entry = fixture.host.device_entry(fd).unwrap();
+    assert!(!entry.allows_write(), "an input node has no guest write lease");
+
+    let (mode, size) = fixture.guest_fstat(fd);
+    assert_eq!(CHAR_DEVICE_MODE, mode, "the input node is a character device");
+    assert_eq!(0, size, "a nonseekable input stream reports no file size");
+
+    // A 64-bit Linux guest reads struct input_event as two timeval words plus type/code/value: 24 bytes.
+    let first: Vec<u8> = down
+        .to_bytes()
+        .into_iter()
+        .chain(move_x.to_bytes())
+        .collect();
+    let (returned, buffer) = fixture.guest_read(fd, 49);
+    assert_eq!(48, returned, "a 49-byte request is rounded down to two whole events");
+    assert_eq!(first, buffer.as_slice());
+    assert_eq!(Some(48), fixture.device_offset(fd));
+
+    let (returned, buffer) = fixture.guest_read(fd, 24);
+    assert_eq!(24, returned);
+    assert_eq!(sync.to_bytes(), buffer.as_slice());
+
+    let (end, drained) = fixture.guest_read(fd, 24);
+    assert_eq!(0, end, "a drained input queue reports end of input");
+    assert!(drained.is_empty());
+
+    assert_eq!(
+        (-EBADF) as u64,
+        fixture.guest_write(fd, &[0u8; 24]),
+        "the guest cannot synthesize host input events"
+    );
+    assert!(fixture.host.writes.is_empty(), "input reads never reach the host log");
+}
+
+#[test]
+fn input_node_lseek_and_pread_are_espipe() {
+    let mut fixture = Fixture::new();
+    fixture
+        .machine
+        .devices
+        .input
+        .push_event(InputEvent::new(0, 0, EV_KEY, 116, 1).unwrap())
+        .unwrap();
+    let fd = fixture.guest_open(INPUT_PATH, AT_FDCWD, O_RDONLY);
+
+    assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 0, 0));
+    assert_eq!((-ESPIPE) as u64, fixture.guest_pread(fd, 24, 0));
+    assert_eq!(Some(0), fixture.device_offset(fd));
 }
 
 #[test]

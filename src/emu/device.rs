@@ -8,6 +8,12 @@ pub const MAX_DEVICE_STREAM_BYTES: usize = 16 * 1024 * 1024;
 pub const PROPERTY_NAME_MAX: usize = 32;
 pub const PROPERTY_VALUE_MAX: usize = 92;
 pub const MAX_PROPERTIES: usize = 1024;
+/// AArch64 Linux `struct input_event`: `struct timeval` plus `__u16 type`, `__u16 code`, and `__s32 value`.
+pub const INPUT_EVENT_SIZE: usize = 24;
+pub const MAX_INPUT_EVENTS: usize = 4096;
+pub const EV_SYN: u16 = 0;
+pub const EV_KEY: u16 = 1;
+pub const EV_ABS: u16 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelFormat {
@@ -259,6 +265,95 @@ impl PropertyStore {
     }
 }
 
+/// One host-seeded Linux evdev event. Timestamps are explicit and bounded so tests and input injection stay
+/// deterministic; no guest process can enqueue events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputEvent {
+    seconds: i64,
+    microseconds: i64,
+    event_type: u16,
+    code: u16,
+    value: i32,
+}
+
+impl InputEvent {
+    pub fn new(seconds: i64, microseconds: i64, event_type: u16, code: u16, value: i32) -> Result<Self> {
+        if seconds < 0 || !(0..1_000_000).contains(&microseconds) {
+            return bail("input event timestamp must be a nonnegative seconds/microseconds pair");
+        }
+        Ok(Self {
+            seconds,
+            microseconds,
+            event_type,
+            code,
+            value,
+        })
+    }
+
+    pub const fn event_type(&self) -> u16 {
+        self.event_type
+    }
+
+    pub const fn code(&self) -> u16 {
+        self.code
+    }
+
+    pub const fn value(&self) -> i32 {
+        self.value
+    }
+
+    /// Little-endian AArch64 layout: two `timeval` words followed by type, code, and value.
+    pub fn to_bytes(self) -> [u8; INPUT_EVENT_SIZE] {
+        let mut bytes = [0u8; INPUT_EVENT_SIZE];
+        bytes[..8].copy_from_slice(&self.seconds.to_le_bytes());
+        bytes[8..16].copy_from_slice(&self.microseconds.to_le_bytes());
+        bytes[16..18].copy_from_slice(&self.event_type.to_le_bytes());
+        bytes[18..20].copy_from_slice(&self.code.to_le_bytes());
+        bytes[20..24].copy_from_slice(&self.value.to_le_bytes());
+        bytes
+    }
+}
+
+/// Bounded queue of host-seeded evdev events. A guest read drains only whole records, so a short buffer cannot tear
+/// an event.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InputDevice {
+    events: std::collections::VecDeque<InputEvent>,
+}
+
+impl InputDevice {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_event(&mut self, event: InputEvent) -> Result<()> {
+        if self.events.len() >= MAX_INPUT_EVENTS {
+            return bail("input device has reached its 4096-event limit");
+        }
+        self.events.push_back(event);
+        Ok(())
+    }
+
+    /// Drains whole events into `output`; a buffer shorter than one event moves nothing.
+    pub fn read(&mut self, output: &mut [u8]) -> usize {
+        let count = (output.len() / INPUT_EVENT_SIZE).min(self.events.len());
+        let mut written = 0usize;
+        for event in self.events.drain(..count) {
+            output[written..written + INPUT_EVENT_SIZE].copy_from_slice(&event.to_bytes());
+            written += INPUT_EVENT_SIZE;
+        }
+        written
+    }
+
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+}
+
 /// Virtual device paths a guest may open. Only exact matches are virtual, so `/dev//console`, `/dev/console/` and
 /// `./dev/console` stay host paths.
 pub const CONSOLE_PATH: &str = "/dev/console";
@@ -266,6 +361,8 @@ pub const FRAMEBUFFER_PATH: &str = "/dev/graphics/fb0";
 /// The exact virtual file through which the host-seeded property snapshot is visible. Android's real property area is
 /// not exposed here; this is a bounded read-only compatibility surface.
 pub const PROPERTIES_PATH: &str = "/dev/__properties__";
+/// The exact virtual evdev node for host-seeded touch/key events.
+pub const INPUT_PATH: &str = "/dev/input/event0";
 
 /// Which virtual device a descriptor was opened on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,6 +370,7 @@ pub enum DeviceKind {
     Console,
     Framebuffer,
     Properties,
+    Input,
 }
 
 impl DeviceKind {
@@ -282,6 +380,7 @@ impl DeviceKind {
             CONSOLE_PATH => Some(Self::Console),
             FRAMEBUFFER_PATH => Some(Self::Framebuffer),
             PROPERTIES_PATH => Some(Self::Properties),
+            INPUT_PATH => Some(Self::Input),
             _ => None,
         }
     }
@@ -378,6 +477,7 @@ pub struct Devices {
     pub console: SerialConsole,
     pub framebuffer: FrameBuffer,
     pub properties: PropertyStore,
+    pub input: InputDevice,
 }
 
 impl Devices {
@@ -386,6 +486,7 @@ impl Devices {
             console: SerialConsole::new(),
             framebuffer: Self::default_framebuffer(),
             properties: PropertyStore::new(),
+            input: InputDevice::new(),
         }
     }
 
@@ -399,7 +500,7 @@ impl Devices {
     /// bytes and advances the descriptor offset, so a transfer past the end is short instead of fatal.
     pub fn write(&mut self, entry: &DeviceEntry, bytes: &[u8]) -> Result<Transfer> {
         match entry.kind {
-            DeviceKind::Properties => bail("the property snapshot is read-only"),
+            DeviceKind::Properties | DeviceKind::Input => bail("the device is read-only"),
             DeviceKind::Console => {
                 self.console.write(bytes)?;
                 Ok(Transfer {
@@ -430,6 +531,11 @@ impl Devices {
                 let available = snapshot.len().saturating_sub(start);
                 let count = output.len().min(available);
                 output[..count].copy_from_slice(&snapshot[start..start + count]);
+                let offset = Self::advanced_offset(entry.offset, count)?;
+                Ok(Transfer { count, offset })
+            }
+            DeviceKind::Input => {
+                let count = self.input.read(output);
                 let offset = Self::advanced_offset(entry.offset, count)?;
                 Ok(Transfer { count, offset })
             }
