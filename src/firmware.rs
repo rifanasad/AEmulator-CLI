@@ -381,7 +381,7 @@ fn write_pattern(output: &mut impl Write, pattern: &[u8], length: u64) -> Result
     Ok(())
 }
 
-fn skip_bytes(mut source: impl Read, length: u64) -> Result<()> {
+fn skip_bytes(source: impl Read, length: u64) -> Result<()> {
     if length == 0 {
         return Ok(());
     }
