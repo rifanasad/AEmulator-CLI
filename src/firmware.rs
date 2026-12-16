@@ -127,6 +127,14 @@ pub fn detect_image_format(path: &Path) -> Result<ImageFormat> {
 }
 
 pub const ANDROID_SPARSE_MAGIC: u32 = 0xED26_FF3A;
+
+fn u16_from_le(bytes: [u8; 2]) -> u16 {
+    u16::from_le_bytes(bytes)
+}
+
+fn u32_from_le(bytes: [u8; 4]) -> u32 {
+    u32::from_le_bytes(bytes)
+}
 const ANDROID_SPARSE_HEADER_SIZE: u64 = 28;
 const ANDROID_SPARSE_CHUNK_HEADER_SIZE: u16 = 12;
 const ANDROID_SPARSE_RAW: u16 = 0xCAC1;
@@ -163,10 +171,10 @@ pub fn validate_android_sparse(path: &Path) -> Result<AndroidSparseSummary> {
     if magic != ANDROID_SPARSE_MAGIC || major != 1 {
         return bail("Android sparse magic or major version is unsupported");
     }
-    if header_size < ANDROID_SPARSE_HEADER_SIZE || chunk_header_size < ANDROID_SPARSE_CHUNK_HEADER_SIZE as u32 {
+    if u64::from(header_size) < ANDROID_SPARSE_HEADER_SIZE || chunk_header_size < ANDROID_SPARSE_CHUNK_HEADER_SIZE as u32 {
         return bail("Android sparse header sizes are too small");
     }
-    if header_size as u64 > file_length {
+    if u64::from(header_size) > file_length {
         return bail("Android sparse header exceeds the file");
     }
     if block_size == 0 || block_size % 4 != 0 || block_size > ANDROID_SPARSE_MAX_BLOCK_SIZE {
@@ -180,7 +188,7 @@ pub fn validate_android_sparse(path: &Path) -> Result<AndroidSparseSummary> {
         return bail("Android sparse chunk count exceeds what the file can hold");
     }
 
-    let mut cursor = header_size;
+    let mut cursor = u64::from(header_size);
     let mut declared_blocks = 0u64;
     for index in 0..total_chunks {
         let chunk_header_end = cursor
