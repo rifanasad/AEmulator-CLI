@@ -269,21 +269,67 @@ impl DeviceKind {
     }
 }
 
-/// A descriptor's lease on a virtual device: which device it is, plus the framebuffer byte offset the next transfer
-/// uses. Console descriptors keep the offset at zero because the UART has no seek position.
+/// The access a descriptor holds on a virtual device, taken from the low two `openat` flag bits: `O_RDONLY` (0),
+/// `O_WRONLY` (1), and `O_RDWR` (2) plus every larger flag combination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceAccess {
+    ReadOnly,
+    WriteOnly,
+    ReadWrite,
+}
+
+impl DeviceAccess {
+    /// Maps the AArch64 `open` flag word onto a device access mode. Values 2..=3 are `O_RDWR` in the Linux ABI, so
+    /// every remaining combination reads and writes.
+    pub fn from_flags(flags: u64) -> Self {
+        match flags & 3 {
+            0 => Self::ReadOnly,
+            1 => Self::WriteOnly,
+            _ => Self::ReadWrite,
+        }
+    }
+
+    pub const fn allows_read(self) -> bool {
+        matches!(self, Self::ReadOnly | Self::ReadWrite)
+    }
+
+    pub const fn allows_write(self) -> bool {
+        matches!(self, Self::WriteOnly | Self::ReadWrite)
+    }
+}
+
+/// A descriptor's lease on a virtual device: which device it is, how the guest may touch it, plus the framebuffer byte
+/// offset the next transfer uses. Console descriptors keep the offset at zero because the UART has no seek position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceEntry {
     kind: DeviceKind,
+    access: DeviceAccess,
     offset: u64,
 }
 
 impl DeviceEntry {
-    pub fn new(kind: DeviceKind) -> Self {
-        Self { kind, offset: 0 }
+    pub fn new(kind: DeviceKind, access: DeviceAccess) -> Self {
+        Self {
+            kind,
+            access,
+            offset: 0,
+        }
     }
 
     pub const fn kind(&self) -> DeviceKind {
         self.kind
+    }
+
+    pub const fn access(&self) -> DeviceAccess {
+        self.access
+    }
+
+    pub const fn allows_read(self) -> bool {
+        self.access.allows_read()
+    }
+
+    pub const fn allows_write(self) -> bool {
+        self.access.allows_write()
     }
 
     pub const fn offset(&self) -> u64 {

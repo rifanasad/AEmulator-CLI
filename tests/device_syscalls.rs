@@ -5,8 +5,8 @@
 
 use aemu_cli::emu::device::{DeviceKind, CONSOLE_PATH, FRAMEBUFFER_PATH};
 use aemu_cli::emu::linux::{
-    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV, NR_WRITE,
-    NR_WRITEV,
+    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_LSEEK, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV,
+    NR_WRITE, NR_WRITEV,
 };
 use aemu_cli::emu::machine::Machine;
 use aemu_cli::emu::memory::{Memory, READ, WRITE};
@@ -14,9 +14,18 @@ use aemu_cli::emu::memory::{Memory, READ, WRITE};
 /// The syscall module keeps `AT_FDCWD` private, so the tests restate the AArch64 ABI value.
 const AT_FDCWD: i64 = -100;
 const EBADF: i64 = 9;
+const EINVAL: i64 = 22;
 const ENOENT: i64 = 2;
 const ENOSYS: i64 = 38;
 const ESPIPE: i64 = 29;
+
+const O_RDONLY: u64 = 0;
+const O_WRONLY: u64 = 1;
+const O_RDWR: u64 = 2;
+const O_CREAT: u64 = 0x40;
+const O_TRUNC: u64 = 0x200;
+const O_CLOEXEC: u64 = 0x8_0000;
+const O_PATH: u64 = 0x20_0000;
 
 const CHAR_DEVICE_MODE: u32 = 0o020620;
 const REGULAR_FILE_MODE: u32 = 0o100644;
@@ -57,10 +66,10 @@ impl Fixture {
         self.machine.regs.x(0)
     }
 
-    fn guest_open(&mut self, path: &str, dirfd: i64) -> u64 {
+    fn guest_open(&mut self, path: &str, dirfd: i64, flags: u64) -> u64 {
         self.machine.mem.initialize(PATH_PAGE, path.as_bytes()).unwrap();
         self.machine.mem.write_u8(PATH_PAGE + path.len() as u64, 0).unwrap();
-        self.syscall(NR_OPENAT, [dirfd as u64, PATH_PAGE, 0, 0, 0, 0])
+        self.syscall(NR_OPENAT, [dirfd as u64, PATH_PAGE, flags, 0, 0, 0])
     }
 
     fn guest_write(&mut self, fd: u64, data: &[u8]) -> u64 {
@@ -79,6 +88,10 @@ impl Fixture {
 
     fn guest_pread(&mut self, fd: u64, count: usize, offset: u64) -> u64 {
         self.syscall(NR_PREAD64, [fd, READ_PAGE, count as u64, offset, 0, 0])
+    }
+
+    fn guest_lseek(&mut self, fd: u64, offset: u64, whence: u64) -> u64 {
+        self.syscall(NR_LSEEK, [fd, offset, whence, 0, 0, 0])
     }
 
     fn guest_fstat(&mut self, fd: u64) -> (u32, u64) {
@@ -124,7 +137,7 @@ impl Fixture {
 #[test]
 fn console_open_and_write_reach_the_serial_console() {
     let mut fixture = Fixture::new();
-    let fd = fixture.guest_open(CONSOLE_PATH, AT_FDCWD);
+    let fd = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
     assert_eq!(3, fd, "the first descriptor of a fresh host is 3");
     assert_eq!(Some(DeviceKind::Console), fixture.device_kind(fd));
 
@@ -137,7 +150,7 @@ fn console_open_and_write_reach_the_serial_console() {
 #[test]
 fn console_read_returns_the_push_input_and_drains_it() {
     let mut fixture = Fixture::new();
-    let fd = fixture.guest_open(CONSOLE_PATH, AT_FDCWD);
+    let fd = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
     fixture.machine.devices.console.push_input(b"hi\n").unwrap();
     fixture.host.stdin = b"host input".to_vec(); // the device read must not touch the scripted host stdin
 
@@ -156,7 +169,7 @@ fn console_read_returns_the_push_input_and_drains_it() {
 #[test]
 fn framebuffer_open_fstat_and_transfer_round_trip() {
     let mut fixture = Fixture::new();
-    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD);
+    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
     assert_eq!(Some(DeviceKind::Framebuffer), fixture.device_kind(fd));
 
     let (mode, size) = fixture.guest_fstat(fd);
@@ -169,7 +182,7 @@ fn framebuffer_open_fstat_and_transfer_round_trip() {
     assert_eq!(2, size, "a 1x1 RGB565 surface is exactly two bytes by hand");
 
     // The write descriptor advances past the two bytes, so a second lease reads them back from offset zero.
-    let reader = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD);
+    let reader = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
     assert_eq!(2, fixture.guest_write(fd, &[0xAB, 0xCD]));
     let surface: &[u8] = &[0xAB, 0xCD];
     assert_eq!(surface, fixture.machine.devices.framebuffer.bytes());
@@ -185,7 +198,7 @@ fn framebuffer_open_fstat_and_transfer_round_trip() {
 #[test]
 fn framebuffer_write_past_the_end_is_short_and_keeps_the_first_bytes() {
     let mut fixture = Fixture::new();
-    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD);
+    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
 
     assert_eq!(1, fixture.guest_write(fd, &[0xAB]), "offset 0 accepts the first byte");
     assert_eq!(1, fixture.guest_write(fd, &[0xCD, 0xEF]), "offset 1 leaves room for one byte");
@@ -201,8 +214,8 @@ fn framebuffer_write_past_the_end_is_short_and_keeps_the_first_bytes() {
 #[test]
 fn pread_on_a_device_descriptor_reports_espipe() {
     let mut fixture = Fixture::new();
-    let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD);
-    let framebuffer = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD);
+    let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
+    let framebuffer = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
 
     assert_eq!((-ESPIPE) as u64, fixture.guest_pread(console, 4, 0));
     assert_eq!((-ESPIPE) as u64, fixture.guest_pread(framebuffer, 2, 0));
@@ -213,7 +226,7 @@ fn pread_on_a_device_descriptor_reports_espipe() {
 #[test]
 fn mmap_on_a_device_descriptor_reports_enosys() {
     let mut fixture = Fixture::new();
-    let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD);
+    let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
     let pages_before = fixture.machine.mem.allocated_pages();
 
     let returned = fixture.syscall(NR_MMAP, [0, 4096, READ as u64, MAP_PRIVATE, console, 0]);
@@ -225,7 +238,7 @@ fn mmap_on_a_device_descriptor_reports_enosys() {
 #[test]
 fn double_close_and_unknown_descriptors_report_ebadf() {
     let mut fixture = Fixture::new();
-    let fd = fixture.guest_open(CONSOLE_PATH, AT_FDCWD);
+    let fd = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
 
     assert_eq!(0, fixture.guest_close(fd), "the first close drops the lease");
     assert!(fixture.device_kind(fd).is_none());
@@ -239,12 +252,12 @@ fn near_paths_stay_host_paths_and_never_become_devices() {
     for path in ["/dev//console", "/dev/console/", "./dev/console"] {
         assert_eq!(
             (-ENOENT) as u64,
-            fixture.guest_open(path, AT_FDCWD),
+            fixture.guest_open(path, AT_FDCWD, O_RDWR),
             "{path} is not a virtual device path, so the host has no such file yet"
         );
 
         fixture.host.files.insert(path.to_string(), b"host bytes".to_vec());
-        let fd = fixture.guest_open(path, AT_FDCWD);
+        let fd = fixture.guest_open(path, AT_FDCWD, O_RDWR);
         assert!(fd >= 3, "{path} opens as an ordinary host file");
         assert!(fixture.device_kind(fd).is_none(), "{path} must not hold a device lease");
         assert_eq!(FdKind::Regular(10), fixture.host.fd_kind(fd));
@@ -266,7 +279,7 @@ fn near_paths_stay_host_paths_and_never_become_devices() {
 #[test]
 fn writev_and_readv_route_the_console_through_the_device_not_the_host() {
     let mut fixture = Fixture::new();
-    let fd = fixture.guest_open(CONSOLE_PATH, AT_FDCWD);
+    let fd = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
 
     fixture.machine.mem.initialize(DATA_PAGE, b"hello ").unwrap();
     fixture.machine.mem.initialize(0x1010, b"vectors").unwrap();
@@ -301,13 +314,155 @@ fn writev_and_readv_route_the_console_through_the_device_not_the_host() {
 fn a_virtual_path_opened_with_a_directory_descriptor_reports_ebadf() {
     let mut fixture = Fixture::new();
     fixture.host.files.insert("host.txt".to_string(), b"data".to_vec());
-    let file_fd = fixture.guest_open("host.txt", AT_FDCWD);
+    let file_fd = fixture.guest_open("host.txt", AT_FDCWD, O_RDONLY);
     assert!(file_fd >= 3);
 
-    assert_eq!((-EBADF) as u64, fixture.guest_open(CONSOLE_PATH, file_fd as i64));
-    assert_eq!((-EBADF) as u64, fixture.guest_open(FRAMEBUFFER_PATH, 7));
+    assert_eq!((-EBADF) as u64, fixture.guest_open(CONSOLE_PATH, file_fd as i64, O_RDWR));
+    assert_eq!((-EBADF) as u64, fixture.guest_open(FRAMEBUFFER_PATH, 7, O_RDWR));
 
-    let fd = fixture.guest_open(CONSOLE_PATH, AT_FDCWD);
+    let fd = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
     assert_eq!(file_fd + 1, fd, "the rejected descriptor must not consume an fd number");
     assert_eq!(Some(DeviceKind::Console), fixture.device_kind(fd));
+}
+
+#[test]
+fn close_then_open_reuses_the_lowest_free_fd() {
+    let mut fixture = Fixture::new();
+    let first = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(3, first, "the first descriptor of a fresh host is 3");
+    assert_eq!(0, fixture.guest_close(first));
+
+    let reopened = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(first, reopened, "close returns fd 3 to the shared pool");
+    let second = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(4, second, "a second live descriptor cannot reuse fd 3");
+    assert_ne!(reopened, second);
+    assert_eq!(Some(DeviceKind::Console), fixture.device_kind(reopened));
+    assert_eq!(Some(DeviceKind::Framebuffer), fixture.device_kind(second));
+
+    assert_eq!(0, fixture.guest_close(second));
+    assert_eq!(
+        Some(DeviceKind::Console),
+        fixture.device_kind(reopened),
+        "closing the second lease leaves the reopened descriptor live"
+    );
+}
+
+#[test]
+fn reuse_pool_works_across_files_and_devices() {
+    let mut fixture = Fixture::new();
+    fixture.host.files.insert("host.txt".to_string(), b"data".to_vec());
+
+    let device = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(3, device);
+    assert_eq!(0, fixture.guest_close(device));
+
+    let file = fixture.guest_open("host.txt", AT_FDCWD, O_RDONLY);
+    assert_eq!(device, file, "a host file reuses the closed device number");
+    assert!(fixture.device_kind(file).is_none());
+    assert_eq!(FdKind::Regular(4), fixture.host.fd_kind(file));
+    assert_eq!(0, fixture.guest_close(file));
+
+    let framebuffer = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(file, framebuffer, "the other device reuses the closed host-file number");
+    assert_eq!(Some(DeviceKind::Framebuffer), fixture.device_kind(framebuffer));
+}
+
+#[test]
+fn write_only_device_rejects_read() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_WRONLY);
+
+    assert_eq!(2, fixture.guest_write(fd, &[0xAB, 0xCD]));
+    let read = fixture.syscall(NR_READ, [fd, READ_PAGE, 2, 0, 0, 0]);
+    assert_eq!((-EBADF) as u64, read, "O_WRONLY permits write but rejects read");
+    let surface: &[u8] = &[0xAB, 0xCD];
+    assert_eq!(surface, fixture.machine.devices.framebuffer.bytes());
+    assert_eq!(Some(2), fixture.device_offset(fd), "the rejected read does not move the offset");
+    assert!(fixture.host.writes.is_empty());
+}
+
+#[test]
+fn read_only_device_rejects_write() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDONLY);
+
+    assert_eq!((-EBADF) as u64, fixture.guest_write(fd, &[0xAB, 0xCD]));
+    let (returned, buffer) = fixture.guest_read(fd, 2);
+    assert_eq!(2, returned, "O_RDONLY still permits a framebuffer read");
+    let zeroed: &[u8] = &[0, 0];
+    assert_eq!(zeroed, buffer.as_slice());
+    assert_eq!(zeroed, fixture.machine.devices.framebuffer.bytes());
+    assert_eq!(Some(2), fixture.device_offset(fd));
+    assert!(fixture.host.writes.is_empty(), "the rejected write never reaches the host log");
+}
+
+#[test]
+fn lseek_framebuffer_offsets_and_clamps() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(2, fixture.machine.devices.framebuffer.bytes().len(), "1x1 RGB565 is two bytes");
+
+    assert_eq!(0, fixture.guest_lseek(fd, 0, 0));
+    assert_eq!(Some(0), fixture.device_offset(fd));
+    assert_eq!(2, fixture.guest_lseek(fd, 5, 0), "SEEK_SET past the end clamps to byte length");
+    assert_eq!(Some(2), fixture.device_offset(fd));
+
+    assert_eq!(0, fixture.guest_lseek(fd, 0, 0), "rewind before the negative SEEK_CUR case");
+    assert_eq!((-EINVAL) as u64, fixture.guest_lseek(fd, (-1i64) as u64, 1));
+    assert_eq!(Some(0), fixture.device_offset(fd), "a negative target leaves the offset unchanged");
+
+    assert_eq!(2, fixture.guest_lseek(fd, 1, 2), "SEEK_END plus one clamps to byte length");
+    assert_eq!(Some(2), fixture.device_offset(fd));
+    assert_eq!((-EINVAL) as u64, fixture.guest_lseek(fd, 0, 3));
+    assert_eq!(Some(2), fixture.device_offset(fd), "an invalid whence leaves the offset unchanged");
+}
+
+#[test]
+fn lseek_non_device_is_ebadf_before_enosys() {
+    let mut fixture = Fixture::new();
+    fixture.host.files.insert("host.txt".to_string(), b"data".to_vec());
+    let fd = fixture.guest_open("host.txt", AT_FDCWD, O_RDONLY);
+
+    assert_eq!((-ENOSYS) as u64, fixture.guest_lseek(fd, 0, 0));
+    assert_eq!((-EBADF) as u64, fixture.guest_lseek(4242, 0, 0));
+}
+
+#[test]
+fn console_lseek_is_espipe() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
+
+    assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 0, 0));
+    assert_eq!(Some(0), fixture.device_offset(fd));
+}
+
+#[test]
+fn post_close_device_use_is_ebadf() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(0, fixture.guest_close(fd));
+
+    let read = fixture.syscall(NR_READ, [fd, READ_PAGE, 2, 0, 0, 0]);
+    assert_eq!((-EBADF) as u64, read);
+    let stat = fixture.syscall(NR_FSTAT, [fd, STAT_PAGE, 0, 0, 0, 0]);
+    assert_eq!((-EBADF) as u64, stat);
+    assert_eq!(FdKind::Missing, fixture.host.fd_kind(fd));
+}
+
+#[test]
+fn openat_access_is_ignored_only_for_virtual_device_creation_flags() {
+    let mut fixture = Fixture::new();
+    let files_before = fixture.host.files.clone();
+    // This syscall subset intentionally ignores O_CLOEXEC and O_PATH as well as creation flags for virtual devices.
+    let flags = O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC | O_PATH;
+
+    let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, flags);
+    let framebuffer = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, flags);
+    assert_eq!(3, console);
+    assert_eq!(4, framebuffer);
+    assert_eq!(Some(DeviceKind::Console), fixture.device_kind(console));
+    assert_eq!(Some(DeviceKind::Framebuffer), fixture.device_kind(framebuffer));
+    assert_eq!(files_before, fixture.host.files, "virtual O_CREAT/O_TRUNC never touch host files");
+    assert!(fixture.host.files.is_empty());
 }
