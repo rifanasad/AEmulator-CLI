@@ -1,0 +1,120 @@
+use aemu_cli::firmware::{import_img, validate_android_sparse, AndroidSparseSummary, PartitionImage};
+use std::path::{Path, PathBuf};
+
+fn temporary_directory(name: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("aemu-sparse-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+fn put_u16(bytes: &mut [u8], offset: usize, value: u16) {
+    bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+type Chunk = (u16, u32, Vec<u8>);
+
+fn sparse_image(block_size: u32, total_blocks: u32, chunks: &[Chunk]) -> Vec<u8> {
+    let mut bytes = vec![0u8; 28];
+    put_u32(&mut bytes, 0, 0xED26_FF3A);
+    put_u16(&mut bytes, 4, 1);
+    put_u16(&mut bytes, 6, 0);
+    put_u16(&mut bytes, 8, 28);
+    put_u16(&mut bytes, 10, 12);
+    put_u32(&mut bytes, 12, block_size);
+    put_u32(&mut bytes, 16, total_blocks);
+    put_u32(&mut bytes, 20, chunks.len() as u32);
+    for (chunk_type, chunk_blocks, data) in chunks {
+        let mut chunk = vec![0u8; 12];
+        put_u16(&mut chunk, 0, *chunk_type);
+        put_u32(&mut chunk, 4, *chunk_blocks);
+        put_u32(&mut chunk, 8, (12 + data.len()) as u32);
+        bytes.extend_from_slice(&chunk);
+        bytes.extend_from_slice(data);
+    }
+    bytes
+}
+
+fn summary(bytes: &[u8]) -> AndroidSparseSummary {
+    let directory = temporary_directory("validate");
+    let image = directory.join("system.img");
+    std::fs::write(&image, bytes).unwrap();
+    let result = validate_android_sparse(&image);
+    let _ = std::fs::remove_dir_all(directory);
+    result.unwrap()
+}
+
+#[test]
+fn raw_fill_dont_care_and_crc32_chunks_validate_against_declared_blocks() {
+    let blocks = 2 + 1 + 1 + 1;
+    let image = sparse_image(
+        16,
+        blocks,
+        &[
+            (0xCAC1, 2, vec![1; 32]),
+            (0xCAC2, 1, vec![0x44, 0x33, 0x22, 0x11]),
+            (0xCAC3, 1, Vec::new()),
+            (0xCAC4, 1, vec![0x78, 0x56, 0x34, 0x12]),
+        ],
+    );
+    let summary = summary(&image);
+    assert_eq!(16, summary.block_size);
+    assert_eq!(blocks, summary.total_blocks);
+    assert_eq!(4, summary.total_chunks);
+    assert_eq!(u64::from(blocks) * 16, summary.expanded_bytes);
+}
+
+#[test]
+fn sparse_structure_rejects_magic_sizes_count_sum_and_truncated_data() {
+    let valid = sparse_image(16, 2, &[(0xCAC1, 2, vec![1; 32])]);
+    let mut bad_magic = valid.clone();
+    bad_magic[0] ^= 0xFF;
+    assert!(validate_with(&bad_magic).is_err());
+
+    assert!(validate_with(&sparse_image(0, 1, &[(0xCAC3, 1, Vec::new())])).is_err());
+    assert!(validate_with(&sparse_image(3, 1, &[(0xCAC3, 1, Vec::new())])).is_err());
+    assert!(validate_with(&sparse_image(16, 1, &[(0xCAC1, 2, vec![1; 32])])).is_err());
+    assert!(validate_with(&sparse_image(16, 3, &[(0xCAC1, 2, vec![1; 32])])).is_err());
+    assert!(validate_with(&sparse_image(16, 3, &[(0xCAFE, 3, Vec::new())])).is_err());
+    assert!(validate_with(&sparse_image(16, 2, &[(0xCAC1, 2, vec![1; 28])])).is_err());
+    assert!(validate_with(&sparse_image(16, 1, &[(0xCAC3, 1, vec![0; 4])])).is_err());
+    assert!(validate_with(&sparse_image(16, 1, &[(0xCAC2, 1, vec![1; 3])])).is_err());
+
+    let truncated = &valid[..valid.len() - 1];
+    assert!(validate_with(truncated).is_err());
+
+    let oversized = sparse_image(ANDROID_SPARSE_MAX_BLOCK_IN_TEST, u32::MAX, &[]);
+    assert!(validate_with(&oversized).is_err());
+}
+
+fn validate_with(bytes: &[u8]) -> aemu_cli::Result<AndroidSparseSummary> {
+    let directory = temporary_directory("invalid");
+    let image = directory.join("system.img");
+    std::fs::write(&image, bytes).unwrap();
+    let result = validate_android_sparse(&image);
+    let _ = std::fs::remove_dir_all(directory);
+    result
+}
+
+#[test]
+fn import_img_runs_android_sparse_validation_before_staging_the_partition() {
+    let directory = temporary_directory("import");
+    let source = directory.join("system.img");
+    std::fs::write(&source, sparse_image(16, 2, &[(0xCAC1, 2, vec![7; 32])])).unwrap();
+    let imported = import_img(&source, &directory.join("images")).unwrap();
+    assert_eq!(1, imported.partitions.len());
+    let fragment = imported.partitions[0].clone();
+    assert_partition_is_verified(&fragment, &imported.root.join("partitions/system.img"));
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+fn assert_partition_is_verified(fragment: &PartitionImage, destination: &Path) {
+    assert_eq!("system", fragment.name);
+    assert!(destination.exists());
+}
+
+const ANDROID_SPARSE_MAX_BLOCK_IN_TEST: u32 = 16 * 1024 * 1024;

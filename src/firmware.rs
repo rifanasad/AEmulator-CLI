@@ -3,7 +3,7 @@
 
 use crate::error::{bail, Error, Result};
 use md5::{Digest, Md5};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -124,6 +124,123 @@ pub fn detect_image_format(path: &Path) -> Result<ImageFormat> {
         return Ok(ImageFormat::BootImage);
     }
     Ok(ImageFormat::Unknown)
+}
+
+pub const ANDROID_SPARSE_MAGIC: u32 = 0xED26_FF3A;
+const ANDROID_SPARSE_HEADER_SIZE: u64 = 28;
+const ANDROID_SPARSE_CHUNK_HEADER_SIZE: u16 = 12;
+const ANDROID_SPARSE_RAW: u16 = 0xCAC1;
+const ANDROID_SPARSE_FILL: u16 = 0xCAC2;
+const ANDROID_SPARSE_DONT_CARE: u16 = 0xCAC3;
+const ANDROID_SPARSE_CRC32: u16 = 0xCAC4;
+const ANDROID_SPARSE_MAX_BLOCK_SIZE: u32 = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidSparseSummary {
+    pub block_size: u32,
+    pub total_blocks: u32,
+    pub total_chunks: u32,
+    pub expanded_bytes: u64,
+}
+
+/// Validate an Android sparse image structure and the fact that every declared chunk fits inside the file, without
+/// producing the expanded image. Expansion is deliberately separate so a multi-gigabyte ROM cannot exhaust disk here.
+pub fn validate_android_sparse(path: &Path) -> Result<AndroidSparseSummary> {
+    let file_length = path.metadata()?.len();
+    if file_length < ANDROID_SPARSE_HEADER_SIZE {
+        return bail("Android sparse image is shorter than its fixed header");
+    }
+    let mut file = std::fs::File::open(path)?;
+    let mut header = [0u8; ANDROID_SPARSE_HEADER_SIZE as usize];
+    file.read_exact(&mut header)?;
+    let magic = u32_from_le(header[0..4].try_into().expect("four-byte magic"));
+    let major = u16_from_le(header[4..6].try_into().expect("two-byte major"));
+    let header_size = u32::from(u16_from_le(header[8..10].try_into().expect("two-byte header size")));
+    let chunk_header_size = u32::from(u16_from_le(header[10..12].try_into().expect("two-byte chunk header size")));
+    let block_size = u32_from_le(header[12..16].try_into().expect("four-byte block size"));
+    let total_blocks = u32_from_le(header[16..20].try_into().expect("four-byte block count"));
+    let total_chunks = u32_from_le(header[20..24].try_into().expect("four-byte chunk count"));
+    if magic != ANDROID_SPARSE_MAGIC || major != 1 {
+        return bail("Android sparse magic or major version is unsupported");
+    }
+    if header_size < ANDROID_SPARSE_HEADER_SIZE || chunk_header_size < ANDROID_SPARSE_CHUNK_HEADER_SIZE as u32 {
+        return bail("Android sparse header sizes are too small");
+    }
+    if header_size as u64 > file_length {
+        return bail("Android sparse header exceeds the file");
+    }
+    if block_size == 0 || block_size % 4 != 0 || block_size > ANDROID_SPARSE_MAX_BLOCK_SIZE {
+        return bail("Android sparse block size is zero, unaligned, or too large");
+    }
+    let expanded = (total_blocks as u128) * (block_size as u128);
+    if expanded > MAX_FIRMWARE_FILE_BYTES as u128 {
+        return bail("Android sparse image expands beyond the firmware size limit");
+    }
+    if u64::from(total_chunks) > file_length / u64::from(chunk_header_size) {
+        return bail("Android sparse chunk count exceeds what the file can hold");
+    }
+
+    let mut cursor = header_size;
+    let mut declared_blocks = 0u64;
+    for index in 0..total_chunks {
+        let chunk_header_end = cursor
+            .checked_add(u64::from(chunk_header_size))
+            .ok_or_else(|| Error::new("Android sparse chunk header offset wraps around"))?;
+        if chunk_header_end > file_length {
+            return bail(format!("Android sparse chunk {index} header extends beyond the file"));
+        }
+        file.seek(std::io::SeekFrom::Start(cursor))?;
+        let mut chunk_header = [0u8; ANDROID_SPARSE_CHUNK_HEADER_SIZE as usize];
+        file.read_exact(&mut chunk_header)?;
+        cursor = chunk_header_end;
+        let chunk_type = u16_from_le(chunk_header[0..2].try_into().expect("two-byte chunk type"));
+        let chunk_blocks = u32_from_le(chunk_header[4..8].try_into().expect("four-byte chunk block count"));
+        let total_chunk_bytes = u32_from_le(chunk_header[8..12].try_into().expect("four-byte chunk byte count"));
+        if chunk_blocks == 0 {
+            return bail(format!("Android sparse chunk {index} declares zero blocks"));
+        }
+        if total_chunk_bytes < chunk_header_size || u64::from(total_chunk_bytes) % 4 != 0 {
+            return bail(format!("Android sparse chunk {index} has an invalid total size"));
+        }
+        let data_bytes = u64::from(total_chunk_bytes - chunk_header_size);
+        match chunk_type {
+            ANDROID_SPARSE_RAW => {
+                let expected = u64::from(chunk_blocks) * u64::from(block_size);
+                if data_bytes != expected {
+                    return bail(format!("Android sparse chunk {index} RAW size does not match its block count"));
+                }
+            }
+            ANDROID_SPARSE_FILL | ANDROID_SPARSE_CRC32 => {
+                if data_bytes != 4 {
+                    return bail(format!("Android sparse chunk {index} payload must be exactly four bytes"));
+                }
+            }
+            ANDROID_SPARSE_DONT_CARE => {
+                if data_bytes != 0 {
+                    return bail(format!("Android sparse chunk {index} DONT_CARE must carry no payload"));
+                }
+            }
+            _ => return bail(format!("Android sparse chunk type {chunk_type:#x} is unsupported")),
+        }
+        let data_end = cursor.checked_add(data_bytes).ok_or_else(|| Error::new("Android sparse data offset wraps around"))?;
+        if data_end > file_length {
+            return bail(format!("Android sparse chunk {index} data extends beyond the file"));
+        }
+        declared_blocks += u64::from(chunk_blocks);
+        if declared_blocks > u64::from(total_blocks) {
+            return bail("Android sparse chunk block counts exceed the image total");
+        }
+        cursor = data_end;
+    }
+    if declared_blocks != u64::from(total_blocks) {
+        return bail("Android sparse chunk blocks do not sum to the image total");
+    }
+    Ok(AndroidSparseSummary {
+        block_size,
+        total_blocks,
+        total_chunks,
+        expanded_bytes: expanded as u64,
+    })
 }
 
 /// Validate a sidecar (`<md5>  image`) or an Odin trailer and return the archive plus its optional byte limit.
@@ -278,6 +395,9 @@ fn import_img_to_staging(source: &Path, staging: &Path) -> Result<(Vec<Partition
     std::fs::create_dir_all(destination.parent().unwrap())?;
     let bytes = copy_bounded(source, &destination)?;
     let format = detect_image_format(&destination)?;
+    if format == ImageFormat::AndroidSparse {
+        validate_android_sparse(&destination)?;
+    }
     let mut warnings = Vec::new();
     if format == ImageFormat::Unknown {
         warnings.push("image format is not ext4, Android sparse, or Android boot; stored without a bootability claim".to_string());
