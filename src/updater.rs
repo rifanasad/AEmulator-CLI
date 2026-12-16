@@ -649,7 +649,10 @@ mod tests {
             },
         ];
         apply_modes(&root, &rules, &["system/bin/tool", "system/etc/config", "system/etc/sub/nested"]).unwrap();
-        assert_eq!(0o100755, std::fs::metadata(root.join("system/bin/tool")).unwrap().permissions().mode());
+        assert_eq!(
+            0o100755,
+            std::fs::metadata(root.join("system/bin/tool")).unwrap().permissions().mode()
+        );
         for relative in ["system/etc/config", "system/etc/sub/nested"] {
             let mode = std::fs::metadata(root.join(relative)).unwrap().permissions().mode();
             assert_eq!(0o100644, mode, "{relative}");
