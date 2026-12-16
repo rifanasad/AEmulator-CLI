@@ -201,7 +201,10 @@ fn duplicate_archive_file_and_symlink_targets_abort() {
     let archive = zip_archive_with_symlinks(&[("build.prop", b"data")], &[("system/build.prop", b"/system/target")]);
     let source = write_image_file(&directory, "firmware.zip", &archive);
     let error = import_firmware(&source, &directory.join("images")).unwrap_err().to_string();
-    assert!(error.contains("duplicate firmware archive target root/system/build.prop"), "{error}");
+    assert!(
+        error.contains("duplicate firmware archive target root/system/build.prop"),
+        "{error}"
+    );
     assert_images_dir_is_empty(&directory);
     let _ = std::fs::remove_dir_all(directory);
 }
