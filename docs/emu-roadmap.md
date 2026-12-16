@@ -65,8 +65,10 @@ akan menjadi kernel yang benar.
   SHA-256 streaming, `.part` tidak dijadikan berkas final, serta `aemu rom import` dan `rom download --import`.
   Validator struktural Android sparse hijau terpisah pada run **49705124984** (commit `238006d`): magic/version,
   block size, chunk RAW/FILL/DONT_CARE/CRC32, jumlah blok per chunk, total blok, dan data harus berada di file.
-  Total test terakhir: 87.
-  **E6 belum selesai**: sparse expansion, ext4 extraction, symlink/updater-script,
+  Expander terbatas ke raw image juga hijau pada run **49709396484** (commit `9c76bcb`): RAW disalin, FILL dan
+  DONT_CARE dimaterialisasi, CRC32 dilewati, hasil akhir byte tepat, dan output stale dihapus saat gagal.
+  Total test terakhir: 89.
+  **E6 belum selesai**: auto-expansion saat staging, ext4 extraction, symlink/updater-script,
   analyzer/`image.json` bootable, bus device/console/fb0/input, dan snapshot belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,

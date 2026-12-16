@@ -24,9 +24,11 @@ The released `main` branch remains the separate machine-control CLI. This branch
   (`hello from dynamic musl`).
 - Early E6 ROM workflows: offline-tested JSON and legacy `rom.list` catalog parsing with local AND search,
   bounded HTTP downloads with redirect limits and SHA-256 verification, plus firmware staging import for
-  ZIP, TAR, `TAR.MD5`, Odin `.md5` names and raw IMG. Android sparse magic, header, chunk type and payload-size
-  structure is validated before import, but sparse expansion, ext4 filesystem extraction, boot/ramdisk analysis and
-  virtual devices are not implemented yet. Imported `image.json` is staging metadata and sets `bootable: false`.
+  ZIP, TAR, `TAR.MD5`, Odin `.md5` names and raw IMG. Android sparse structure is validated and the bounded
+  `expand_android_sparse` API materializes dense RAW/FILL/DONT_CARE output with cleanup on failure. Importer still
+  stores the original sparse image unless expansion is explicitly requested. Ext4 filesystem extraction, boot/ramdisk
+  analysis and virtual devices are not implemented yet. Imported `image.json` is staging metadata and sets
+  `bootable: false`.
 
 See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
 [docs/engine-direction.md](docs/engine-direction.md) for the architectural decision.
@@ -102,7 +104,10 @@ import foundations are green in run
 84 tests offline, including ZIP/TAR/Odin fixtures, MD5 sidecar/trailer validation, fake-HTTP downloads and CLI
 argument checks. Android sparse structural validation is additionally green in run
 [49705124984](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49705124984) at commit `238006d`, bringing the
-suite to 87 tests. E6 is **not complete**: no sparse expansion, ext4 extraction, device bus, or bootable VM claim yet.
+suite to 87 tests. Bounded sparse expansion and output-cleanup behavior are additionally green in run
+[49709396484](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49709396484) at commit `9c76bcb`, bringing the
+suite to 89 tests. E6 is **not complete**: no automatic sparse expansion during staging, ext4 extraction, device bus,
+or bootable VM claim yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
