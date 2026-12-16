@@ -83,7 +83,11 @@ mod tests {
     #[test]
     fn release_returns_the_lowest_free_descriptor() {
         let mut allocator = FdAllocator::new();
-        let (a, b, c) = (allocator.allocate().unwrap(), allocator.allocate().unwrap(), allocator.allocate().unwrap());
+        let (a, b, c) = (
+            allocator.allocate().unwrap(),
+            allocator.allocate().unwrap(),
+            allocator.allocate().unwrap(),
+        );
         assert_eq!((3, 4, 5), (a, b, c));
         assert!(allocator.release(b));
         assert_eq!(4, allocator.allocate().unwrap());
@@ -148,6 +152,10 @@ mod tests {
             next_fd: u64::MAX,
             free_fds: BTreeSet::from([7]),
         };
-        assert_eq!(Ok(7), reused.allocate(), "a free descriptor is handed out even at the counter ceiling");
+        assert_eq!(
+            Ok(7),
+            reused.allocate(),
+            "a free descriptor is handed out even at the counter ceiling"
+        );
     }
 }

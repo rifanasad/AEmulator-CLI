@@ -309,11 +309,7 @@ pub struct DeviceEntry {
 
 impl DeviceEntry {
     pub fn new(kind: DeviceKind, access: DeviceAccess) -> Self {
-        Self {
-            kind,
-            access,
-            offset: 0,
-        }
+        Self { kind, access, offset: 0 }
     }
 
     pub const fn kind(&self) -> DeviceKind {

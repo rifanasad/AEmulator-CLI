@@ -621,9 +621,9 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
                 return (-EINVAL) as u64; // offsets above i64::MAX are never a valid seek target
             };
             let base: i128 = match whence {
-                0 => 0, // SEEK_SET
+                0 => 0,                                                      // SEEK_SET
                 1 => i64::try_from(entry.offset()).unwrap_or(length).into(), // SEEK_CUR
-                2 => length.into(), // SEEK_END
+                2 => length.into(),                                          // SEEK_END
                 _ => return (-EINVAL) as u64,
             };
             let target = base + i128::from(requested);
