@@ -279,10 +279,7 @@ pub struct DeviceEntry {
 
 impl DeviceEntry {
     pub fn new(kind: DeviceKind) -> Self {
-        Self {
-            kind,
-            offset: 0,
-        }
+        Self { kind, offset: 0 }
     }
 
     pub const fn kind(&self) -> DeviceKind {
@@ -355,10 +352,7 @@ impl Devices {
                     self.framebuffer.write(start, &bytes[..count])?;
                 }
                 let offset = Self::advanced_offset(entry.offset, count)?;
-                Ok(Transfer {
-                    count,
-                    offset,
-                })
+                Ok(Transfer { count, offset })
             }
         }
     }
@@ -379,10 +373,7 @@ impl Devices {
                     self.framebuffer.read(start, &mut output[..count])?;
                 }
                 let offset = Self::advanced_offset(entry.offset, count)?;
-                Ok(Transfer {
-                    count,
-                    offset,
-                })
+                Ok(Transfer { count, offset })
             }
         }
     }
