@@ -253,29 +253,7 @@ fn parse_octal_mode(text: &str) -> Option<u32> {
     Some(mode)
 }
 
-fn parse_mode_arguments(keyword: UpdaterKeyword, args: &[String], existing_modes: usize, parsed: &mut ParsedScript) -> bool {
-    let (mode_text, paths, recursive) = match keyword {
-        UpdaterKeyword::SetPerm => {
-            if args.len() < 4 {
-                return true;
-            }
-            (&args[2], &args[3..], false)
-        }
-        UpdaterKeyword::SetPermRecursive => {
-            if args.len() < 5 {
-                return true;
-            }
-            (&args[3], &args[4..], true)
-        }
-        UpdaterKeyword::SetMetadata | UpdaterKeyword::SetMetadataRecursive => {
-            let recursive = matches!(keyword, UpdaterKeyword::SetMetadataRecursive);
-            let Some((path, mode)) = metadata_parts(args, recursive) else {
-                return true;
-            };
-            (mode, std::slice::from_ref(path), recursive)
-        }
-        UpdaterKeyword::Symlink => return true,
-    };
+fn add_mode_rules(existing_modes: usize, parsed: &mut ParsedScript, paths: &[String], mode_text: &str, recursive: bool) -> bool {
     let Some(mode) = parse_octal_mode(mode_text) else {
         parsed.push_warning(format!(
             "skipped updater-script mode rule with invalid mode ({})",
@@ -313,6 +291,31 @@ fn parse_mode_arguments(keyword: UpdaterKeyword, args: &[String], existing_modes
     true
 }
 
+fn parse_mode_arguments(keyword: UpdaterKeyword, args: &[String], existing_modes: usize, parsed: &mut ParsedScript) -> bool {
+    match keyword {
+        UpdaterKeyword::SetPerm => {
+            if args.len() < 4 {
+                return true;
+            }
+            add_mode_rules(existing_modes, parsed, &args[3..], &args[2], false)
+        }
+        UpdaterKeyword::SetPermRecursive => {
+            if args.len() < 5 {
+                return true;
+            }
+            add_mode_rules(existing_modes, parsed, &args[4..], &args[3], true)
+        }
+        UpdaterKeyword::SetMetadata | UpdaterKeyword::SetMetadataRecursive => {
+            let recursive = matches!(keyword, UpdaterKeyword::SetMetadataRecursive);
+            let Some((path, mode)) = metadata_parts(args, recursive) else {
+                return true;
+            };
+            add_mode_rules(existing_modes, parsed, std::slice::from_ref(path), mode, recursive)
+        }
+        UpdaterKeyword::Symlink => true,
+    }
+}
+
 /// Map an updater-script partition prefix onto the importer's normalized staging namespace.
 ///
 /// `product/...`, for example, is staged as `system/product/...`, matching `archive_target` so mode rules do not
@@ -342,19 +345,19 @@ pub fn apply_modes(root: &Path, rules: &[ModeRule], files: &[&str]) -> Result<()
     if rules.is_empty() || files.is_empty() {
         return Ok(());
     }
-    let exact: HashMap<&str, usize> = rules
+    let exact: HashMap<String, usize> = rules
         .iter()
         .enumerate()
         .filter(|(_, rule)| !rule.recursive)
         .map(|(index, rule)| (mapped_rule_path(&rule.path), index))
         .collect();
-    let recursive: HashMap<&str, usize> = rules
+    let recursive: HashMap<String, usize> = rules
         .iter()
         .enumerate()
         .filter(|(_, rule)| rule.recursive)
         .map(|(index, rule)| (mapped_rule_path(&rule.path), index))
         .collect();
-    for file in files {
+    for &file in files {
         let mut selected = exact.get(file).copied();
         let mut prefix = String::new();
         for segment in file.split('/') {
@@ -463,6 +466,8 @@ pub fn parse_script(text: &str, existing_symlinks: usize, existing_modes: usize)
 #[cfg(test)]
 mod tests {
     use super::{apply_modes, parse_script, ModeRule};
+    use crate::firmware::MAX_FIRMWARE_ENTRIES;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn script_parser_extracts_symlinks_and_modes() {
