@@ -5,13 +5,14 @@
 //! [`MemoryHost`] while the real binary uses [`StdHost`].
 
 use crate::emu::cpu::aarch64::Registers;
-use crate::emu::device::{DeviceAccess, DeviceEntry, DeviceKind};
+use crate::emu::device::{DeviceAccess, DeviceEntry, DeviceKind, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO};
 use crate::emu::fd::FdAllocator;
 use crate::emu::machine::{Machine, Stop};
 use crate::emu::memory::{READ, WRITE};
 use crate::error::{bail, Result};
 use std::collections::{BTreeMap, HashMap};
 
+pub const NR_IOCTL: u64 = 29;
 pub const NR_OPENAT: u64 = 56;
 pub const NR_CLOSE: u64 = 57;
 pub const NR_LSEEK: u64 = 62;
@@ -54,6 +55,7 @@ const EAGAIN: i64 = 11;
 const ENOMEM: i64 = 12;
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
+const ENOTTY: i64 = 25;
 const ENOSPC: i64 = 28;
 const ESPIPE: i64 = 29;
 const ENOSYS: i64 = 38;
@@ -570,6 +572,10 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             };
             machine.regs.set_x(0, result as u64);
         }
+        NR_IOCTL => {
+            let result = ioctl(machine, host, arg(0), arg(1), arg(2));
+            machine.regs.set_x(0, result as u64);
+        }
         NR_CLOSE => {
             let result = host.close(arg(0));
             machine.regs.set_x(0, result as u64);
@@ -766,6 +772,29 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
 const MAP_SHARED: u64 = 1;
 const MAP_PRIVATE: u64 = 2;
 const MAP_FIXED: u64 = 0x10;
+
+/// Handles only the bounded virtual-device ioctl surface. Regular files and non-framebuffer devices return `ENOTTY`
+/// rather than leaking host ioctl behavior; an unknown descriptor reports `EBADF`.
+fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, request: u64, argument: u64) -> i64 {
+    let Some(entry) = host.device_entry(fd) else {
+        return match host.fd_kind(fd) {
+            FdKind::Missing => -EBADF,
+            _ => -ENOTTY,
+        };
+    };
+    if entry.kind() != DeviceKind::Framebuffer {
+        return -ENOTTY;
+    }
+    let bytes = match request {
+        FBIOGET_VSCREENINFO => machine.devices.framebuffer.var_screeninfo_bytes().to_vec(),
+        FBIOGET_FSCREENINFO => machine.devices.framebuffer.fix_screeninfo_bytes().to_vec(),
+        _ => return -ENOTTY,
+    };
+    match machine.mem.write(argument, &bytes) {
+        Ok(()) => 0,
+        Err(_) => -EFAULT,
+    }
+}
 
 fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, arguments: [u64; 6]) -> u64 {
     let [address, length, prot, flags, fd, offset] = arguments;

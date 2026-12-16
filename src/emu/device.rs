@@ -14,6 +14,10 @@ pub const MAX_INPUT_EVENTS: usize = 4096;
 pub const EV_SYN: u16 = 0;
 pub const EV_KEY: u16 = 1;
 pub const EV_ABS: u16 = 3;
+pub const FBIOGET_VSCREENINFO: u64 = 0x4600;
+pub const FBIOGET_FSCREENINFO: u64 = 0x4602;
+const FB_TYPE_PACKED_PIXELS: u32 = 0;
+const FB_VISUAL_TRUECOLOR: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelFormat {
@@ -146,6 +150,54 @@ impl FrameBuffer {
         };
         Ok(argb)
     }
+
+    /// Little-endian Linux `fb_var_screeninfo` for the AArch64 ABI: 40 `u32` slots, including four embedded
+    /// bitfields. The virtual surface reports no physical display dimensions or timing promises.
+    pub fn var_screeninfo_bytes(&self) -> [u8; FB_VAR_SCREENINFO_SIZE] {
+        let mut bytes = [0u8; FB_VAR_SCREENINFO_SIZE];
+        let pixel_bits = self.format.bytes_per_pixel() as u32 * 8;
+        put_u32(&mut bytes, 0, self.width);
+        put_u32(&mut bytes, 4, self.height);
+        put_u32(&mut bytes, 8, self.width);
+        put_u32(&mut bytes, 12, self.height);
+        put_u32(&mut bytes, 24, pixel_bits);
+        let (red, green, blue) = match self.format {
+            PixelFormat::Rgb565 => ((11, 5), (5, 6), (0, 5)),
+            PixelFormat::Rgbx8888 => ((16, 8), (8, 8), (0, 8)),
+        };
+        for (index, (offset, length)) in [red, green, blue].into_iter().enumerate() {
+            let base = 32 + index * 12;
+            put_u32(&mut bytes, base, offset);
+            put_u32(&mut bytes, base + 4, length);
+        }
+        put_u32(&mut bytes, 48, self.line_length());
+        bytes
+    }
+
+    /// Little-endian Linux `fb_fix_screeninfo` for the AArch64 ABI. The guest-visible framebuffer is packed,
+    /// truecolor, and has no MMIO surface; `smem_start` stays zero because no physical host address is exposed.
+    pub fn fix_screeninfo_bytes(&self) -> [u8; FB_FIX_SCREENINFO_SIZE] {
+        let mut bytes = [0u8; FB_FIX_SCREENINFO_SIZE];
+        bytes[..9].copy_from_slice(b"aemu-fb0\0");
+        put_u32(&mut bytes, 24, self.bytes().len() as u32);
+        put_u32(&mut bytes, 28, FB_TYPE_PACKED_PIXELS);
+        put_u32(&mut bytes, 36, FB_VISUAL_TRUECOLOR);
+        put_u32(&mut bytes, 48, self.line_length());
+        bytes
+    }
+
+    fn line_length(&self) -> u32 {
+        (self.width as usize * self.format.bytes_per_pixel()) as u32
+    }
+}
+
+/// AArch64 LP64 size of Linux `fb_var_screeninfo`.
+pub const FB_VAR_SCREENINFO_SIZE: usize = 160;
+/// AArch64 LP64 size of Linux `fb_fix_screeninfo`.
+pub const FB_FIX_SCREENINFO_SIZE: usize = 80;
+
+fn put_u32(bytes: &mut [u8], offset: usize, value: u32) {
+    bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
 
 /// A bounded virtual UART. The shell drains or logs `output`; `input` is scriptable for guest reads.

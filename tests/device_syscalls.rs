@@ -3,10 +3,13 @@
 //! 2 bytes, console strings are compared byte for byte, and an over-long framebuffer transfer at offset 1 moves
 //! exactly one byte.
 
-use aemu_cli::emu::device::{DeviceKind, InputEvent, CONSOLE_PATH, EV_ABS, EV_KEY, EV_SYN, FRAMEBUFFER_PATH, INPUT_PATH, PROPERTIES_PATH};
+use aemu_cli::emu::device::{
+    DeviceKind, InputEvent, CONSOLE_PATH, EV_ABS, EV_KEY, EV_SYN, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO,
+    FB_FIX_SCREENINFO_SIZE, FB_VAR_SCREENINFO_SIZE, FRAMEBUFFER_PATH, INPUT_PATH, PROPERTIES_PATH,
+};
 use aemu_cli::emu::linux::{
-    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_LSEEK, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV,
-    NR_WRITE, NR_WRITEV,
+    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ,
+    NR_READV, NR_WRITE, NR_WRITEV,
 };
 use aemu_cli::emu::machine::Machine;
 use aemu_cli::emu::memory::{Memory, READ, WRITE};
@@ -20,6 +23,7 @@ const EINVAL: i64 = 22;
 const ENOENT: i64 = 2;
 const ENOSYS: i64 = 38;
 const ESPIPE: i64 = 29;
+const ENOTTY: i64 = 25;
 
 const O_RDONLY: u64 = 0;
 const O_WRONLY: u64 = 1;
@@ -39,6 +43,7 @@ const BUMP_PAGE: u64 = 0x0000_0000_1000_0000;
 const DATA_PAGE: u64 = 0x1000;
 const READ_PAGE: u64 = 0x2000;
 const STAT_PAGE: u64 = 0x3000;
+const INFO_PAGE: u64 = 0x6000;
 const IOV_PAGE: u64 = 0x4000;
 const PATH_PAGE: u64 = 0x5000;
 
@@ -51,7 +56,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let mut memory = Memory::new();
-        memory.map(0x1000, 0x5000, READ | WRITE).unwrap();
+        memory.map(0x1000, 0x6000, READ | WRITE).unwrap();
         Self {
             machine: Machine::new(memory, 0x8000, 0),
             host: MemoryHost::new(),
@@ -304,6 +309,64 @@ fn input_node_lseek_and_pread_are_espipe() {
     assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 0, 0));
     assert_eq!((-ESPIPE) as u64, fixture.guest_pread(fd, 24, 0));
     assert_eq!(Some(0), fixture.device_offset(fd));
+}
+
+#[test]
+fn framebuffer_ioctl_reports_exact_aarch64_screeninfo_abi() {
+    let mut fixture = Fixture::new();
+    fixture.machine.devices.framebuffer =
+        aemu_cli::emu::device::FrameBuffer::new(2, 1, aemu_cli::emu::device::PixelFormat::Rgb565).unwrap();
+    fixture.machine.devices.framebuffer.write(0, &[0xF8, 0x1F]).unwrap();
+    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDONLY);
+
+    let returned = fixture.syscall(NR_IOCTL, [fd, FBIOGET_VSCREENINFO, INFO_PAGE, 0, 0, 0]);
+    assert_eq!(0, returned, "FBIOGET_VSCREENINFO succeeds on the virtual framebuffer");
+    assert_eq!(2, fixture.machine.mem.read_u32(INFO_PAGE).unwrap(), "xres");
+    assert_eq!(1, fixture.machine.mem.read_u32(INFO_PAGE + 4).unwrap(), "yres");
+    assert_eq!(2, fixture.machine.mem.read_u32(INFO_PAGE + 8).unwrap(), "xres_virtual");
+    assert_eq!(1, fixture.machine.mem.read_u32(INFO_PAGE + 12).unwrap(), "yres_virtual");
+    assert_eq!(16, fixture.machine.mem.read_u32(INFO_PAGE + 24).unwrap(), "bits_per_pixel");
+    assert_eq!(11, fixture.machine.mem.read_u32(INFO_PAGE + 32).unwrap(), "red offset");
+    assert_eq!(5, fixture.machine.mem.read_u32(INFO_PAGE + 36).unwrap(), "red length");
+    assert_eq!(5, fixture.machine.mem.read_u32(INFO_PAGE + 44).unwrap(), "green offset");
+    assert_eq!(6, fixture.machine.mem.read_u32(INFO_PAGE + 48).unwrap(), "green length");
+    assert_eq!(0, fixture.machine.mem.read_u32(INFO_PAGE + 56).unwrap(), "blue offset");
+    assert_eq!(5, fixture.machine.mem.read_u32(INFO_PAGE + 60).unwrap(), "blue length");
+    assert_eq!(160, FB_VAR_SCREENINFO_SIZE, "AArch64 fb_var_screeninfo is exactly 160 bytes");
+
+    let returned = fixture.syscall(NR_IOCTL, [fd, FBIOGET_FSCREENINFO, INFO_PAGE, 0, 0, 0]);
+    assert_eq!(0, returned, "FBIOGET_FSCREENINFO succeeds on the virtual framebuffer");
+    let mut id = [0u8; 16];
+    fixture.machine.mem.read(INFO_PAGE, &mut id).unwrap();
+    assert_eq!(b"aemu-fb0\0", &id[..9]);
+    assert_eq!(2, fixture.machine.mem.read_u32(INFO_PAGE + 24).unwrap(), "smem_len");
+    assert_eq!(0, fixture.machine.mem.read_u32(INFO_PAGE + 28).unwrap(), "packed-pixel type");
+    assert_eq!(2, fixture.machine.mem.read_u32(INFO_PAGE + 36).unwrap(), "truecolor visual");
+    assert_eq!(4, fixture.machine.mem.read_u32(INFO_PAGE + 48).unwrap(), "line_length");
+    assert_eq!(80, FB_FIX_SCREENINFO_SIZE, "AArch64 fb_fix_screeninfo is exactly 80 bytes");
+}
+
+#[test]
+fn framebuffer_ioctl_rejects_bad_targets_and_foreign_requests() {
+    let mut fixture = Fixture::new();
+    let framebuffer = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDONLY);
+    let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDONLY);
+
+    assert_eq!(
+        (-EFAULT) as u64,
+        fixture.syscall(NR_IOCTL, [framebuffer, FBIOGET_VSCREENINFO, 0xdead_0000, 0, 0, 0]),
+        "an unmapped ioctl result buffer faults without changing the device"
+    );
+    assert_eq!(
+        (-ENOTTY) as u64,
+        fixture.syscall(NR_IOCTL, [framebuffer, 0x4601, INFO_PAGE, 0, 0, 0]),
+        "unimplemented framebuffer ioctls fail closed"
+    );
+    assert_eq!(
+        (-ENOTTY) as u64,
+        fixture.syscall(NR_IOCTL, [console, FBIOGET_VSCREENINFO, INFO_PAGE, 0, 0, 0]),
+        "framebuffer ioctls do not leak onto the console"
+    );
 }
 
 #[test]
