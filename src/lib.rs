@@ -14,5 +14,6 @@ pub mod error;
 pub mod ext4;
 pub mod firmware;
 pub mod symlink;
+pub mod updater;
 
 pub use error::{Error, Result};

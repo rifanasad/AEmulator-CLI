@@ -15,25 +15,6 @@ fn imported_symlink_paths(firmware: &ImportedFirmware) -> Vec<(&str, &str)> {
         .collect()
 }
 
-fn tar_archive(files: &[(&str, &[u8])], links: &[(&str, &str)]) -> Vec<u8> {
-    let mut builder = tar::Builder::new(Vec::new());
-    for (name, contents) in files {
-        let mut header = tar::Header::new_gnu();
-        header.set_path(name).unwrap();
-        header.set_size(contents.len() as u64);
-        header.set_cksum();
-        builder.append(&header, &contents[..]).unwrap();
-    }
-    for (name, target) in links {
-        let mut header = tar::Header::new_gnu();
-        header.set_entry_type(tar::EntryType::Symlink);
-        header.set_size(0);
-        header.set_cksum();
-        builder.append_link(&mut header, name, target).unwrap();
-    }
-    builder.into_inner().unwrap()
-}
-
 #[test]
 fn zip_symlink_entries_are_staged_as_metadata_without_host_links() {
     let directory = temp_dir("zip-symlink-entries");
@@ -60,7 +41,7 @@ fn updater_script_symlink_statements_are_parsed_with_comments_and_permissions() 
     let script = concat!(
         "# create shell links\n",
         "symlink(\"/system/bin/mksh\", \"/system/bin/sh\", \"/system/xbin/sh\");\n",
-        "set_perm(0, 0, 0o755, \"/system/bin/sh\");\n",
+        "set_perm(0, 0, 0755, \"/system/bin/sh\");\n",
     );
     let archive = zip_archive(&[
         ("META-INF/com/google/android/updater-script", script.as_bytes()),
@@ -76,6 +57,60 @@ fn updater_script_symlink_statements_are_parsed_with_comments_and_permissions() 
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
     assert!(!imported.root.join("root/META-INF").exists());
     assert!(std::fs::symlink_metadata(imported.root.join("root/system/bin/sh")).is_err());
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn updater_script_modes_are_applied_to_staged_regular_files_only() {
+    let directory = temp_dir("updater-mode-application");
+    let script = concat!(
+        "set_perm(0, 0, 0755, \"/system/bin/tool\");\n",
+        "set_metadata(\"/system/build.prop\", \"uid\", 0, \"gid\", 0, \"mode\", 0711);\n",
+        "set_perm_recursive(0, 0, 0755, 0600, \"/system/etc\");\n",
+    );
+    let archive = zip_archive(&[
+        ("META-INF/com/google/android/updater-script", script.as_bytes()),
+        ("system/bin/tool", b"tool\n"),
+        ("system/build.prop", b"ro.product.device=modes\n"),
+        ("system/etc/config", b"config\n"),
+        ("system/etc/sub/nested", b"nested\n"),
+    ]);
+    let source = write_image_file(&directory, "firmware.zip", &archive);
+    let imported = import_firmware(&source, &directory.join("images")).unwrap();
+    assert_eq!(
+        vec!["system/bin/tool", "system/build.prop", "system/etc/config", "system/etc/sub/nested"],
+        imported_file_paths(&imported)
+    );
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let root = imported.root.join("root");
+    let mode = |relative: &str| std::fs::metadata(root.join(relative)).unwrap().permissions().mode();
+    assert_eq!(0o100755, mode("system/bin/tool"));
+    assert_eq!(0o100755, mode("system/build.prop"));
+    assert_eq!(0o100644, mode("system/etc/config"));
+    assert_eq!(0o100644, mode("system/etc/sub/nested"));
+    assert!(std::fs::symlink_metadata(root.join("system/bin/sh")).is_err());
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn updater_script_modes_ignore_missing_targets() {
+    let directory = temp_dir("updater-mode-missing");
+    let script = concat!(
+        "set_perm(0, 0, 0755, \"/system/missing\", \"/system/bin/tool\");\n",
+        "set_metadata_recursive(\"/system/also-missing\", \"fmode\", 0755);\n",
+    );
+    let archive = zip_archive(&[
+        ("META-INF/com/google/android/updater-script", script.as_bytes()),
+        ("system/bin/tool", b"tool\n"),
+    ]);
+    let source = write_image_file(&directory, "firmware.zip", &archive);
+    let imported = import_firmware(&source, &directory.join("images")).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let mode = std::fs::metadata(imported.root.join("root/system/bin/tool"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(0o100755, mode);
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -256,7 +291,7 @@ fn oversized_updater_script_is_skipped_without_failing_import() {
 fn tar_symlink_and_updater_entries_are_staged_as_metadata() {
     let directory = temp_dir("tar-symlink-links");
     let script = b"symlink(\"/system/bin/mksh\", \"/system/bin/sh\");\n";
-    let archive = tar_archive(
+    let archive = tar_archive_with_links(
         &[
             ("META-INF/com/google/android/updater-script", script),
             ("system/build.prop", b"ro.product.device=tar\n"),
