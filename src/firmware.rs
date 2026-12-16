@@ -414,7 +414,9 @@ fn import_zip_to_staging(source: &Path, staging: &Path) -> Result<StagedImport> 
     let mut warnings = Vec::new();
     let mut total = 0u64;
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|error| Error::new(format!("invalid ZIP entry {index}: {error}")))?;
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| Error::new(format!("invalid ZIP entry {index}: {error}")))?;
         let raw_name = entry.name().to_string();
         let normalized = normalize_archive_path(&raw_name)?;
         if entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
@@ -444,7 +446,9 @@ fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>) -> R
         None => Box::new(file),
     };
     let mut archive = tar::Archive::new(reader);
-    let entries = archive.entries().map_err(|error| Error::new(format!("invalid TAR firmware: {error}")))?;
+    let entries = archive
+        .entries()
+        .map_err(|error| Error::new(format!("invalid TAR firmware: {error}")))?;
     let mut files = Vec::new();
     let mut partitions = Vec::new();
     let mut warnings = Vec::new();
@@ -454,7 +458,11 @@ fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>) -> R
             return bail(format!("TAR contains more than {MAX_FIRMWARE_ENTRIES} entries"));
         }
         let mut entry = entry.map_err(|error| Error::new(format!("invalid TAR entry {index}: {error}")))?;
-        let raw_name = entry.path().map_err(|error| Error::new(format!("invalid TAR path: {error}")))?.to_string_lossy().into_owned();
+        let raw_name = entry
+            .path()
+            .map_err(|error| Error::new(format!("invalid TAR path: {error}")))?
+            .to_string_lossy()
+            .into_owned();
         let normalized = normalize_archive_path(&raw_name)?;
         let entry_type = entry.header().entry_type();
         if entry_type.is_dir() {
@@ -483,7 +491,11 @@ fn archive_target(normalized: &str) -> Option<ArchiveTarget> {
     if normalized.starts_with("META-INF/") {
         return None;
     }
-    if !normalized.contains('/') && [".img", ".win", ".md5"].iter().any(|suffix| normalized.to_ascii_lowercase().ends_with(suffix)) {
+    if !normalized.contains('/')
+        && [".img", ".win", ".md5"]
+            .iter()
+            .any(|suffix| normalized.to_ascii_lowercase().ends_with(suffix))
+    {
         let partition = partition_for_name(normalized)?;
         return Some(ArchiveTarget {
             relative: format!("partitions/{partition}.img"),
@@ -505,7 +517,11 @@ fn archive_target(normalized: &str) -> Option<ArchiveTarget> {
         };
         if let Some(mapped) = mapped {
             let suffix = segments[index + 1..].join("/");
-            let relative = if suffix.is_empty() { mapped.to_string() } else { format!("{mapped}/{suffix}") };
+            let relative = if suffix.is_empty() {
+                mapped.to_string()
+            } else {
+                format!("{mapped}/{suffix}")
+            };
             return Some(ArchiveTarget {
                 relative: format!("root/{relative}"),
                 partition: None,
@@ -525,7 +541,11 @@ fn write_archive_entry<R: Read>(reader: &mut R, destination: &Path, declared: u6
     if declared > MAX_FIRMWARE_FILE_BYTES || total.saturating_add(declared) > MAX_FIRMWARE_TOTAL_BYTES {
         return bail("firmware entry or archive exceeds the 16-GiB limit");
     }
-    std::fs::create_dir_all(destination.parent().ok_or_else(|| Error::new("firmware destination has no parent"))?)?;
+    std::fs::create_dir_all(
+        destination
+            .parent()
+            .ok_or_else(|| Error::new("firmware destination has no parent"))?,
+    )?;
     let mut output = std::fs::File::create(destination)?;
     let mut buffer = [0u8; 1024 * 1024];
     let mut written = 0u64;
@@ -588,6 +608,9 @@ fn has_zip_magic(path: &Path) -> Result<bool> {
 }
 
 fn is_tar_name(path: &Path) -> bool {
-    let name = path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
     [".tar", ".md5", ".win"].iter().any(|suffix| name.ends_with(suffix))
 }

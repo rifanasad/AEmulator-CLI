@@ -37,15 +37,24 @@ fn custom_zip_extracts_rootfs_and_partition_images() {
         ("system/build.prop", b"ro.product.device=pixel\n"),
         ("system/bin/app", b"binary"),
         ("vendor.img", b"vendor"),
-        ("META-INF/com/google/android/updater-script", b"symlink(/system/bin/app, /system/bin/tool);"),
+        (
+            "META-INF/com/google/android/updater-script",
+            b"symlink(/system/bin/app, /system/bin/tool);",
+        ),
     ]);
     std::fs::write(directory.join("custom.zip"), archive).unwrap();
     let imported = import_firmware(&directory.join("custom.zip"), &directory.join("images")).unwrap();
     assert_eq!(2, imported.files.len());
     assert_eq!(1, imported.partitions.len());
     assert_eq!("vendor", imported.partitions[0].name);
-    assert_eq!(b"binary", std::fs::read(imported.root.join("root/system/bin/app")).unwrap().as_slice());
-    assert_eq!(b"vendor", std::fs::read(imported.root.join("partitions/vendor.img")).unwrap().as_slice());
+    assert_eq!(
+        b"binary",
+        std::fs::read(imported.root.join("root/system/bin/app")).unwrap().as_slice()
+    );
+    assert_eq!(
+        b"vendor",
+        std::fs::read(imported.root.join("partitions/vendor.img")).unwrap().as_slice()
+    );
     let metadata = std::fs::read_to_string(imported.root.join("image.json")).unwrap();
     assert!(metadata.contains("system/build.prop"));
     assert!(metadata.contains("\"bootable\": false"));
@@ -71,7 +80,10 @@ fn odin_member_md5_suffix_becomes_a_system_image() {
     assert!(imported.files.is_empty());
     assert_eq!(1, imported.partitions.len());
     assert_eq!("system", imported.partitions[0].name);
-    assert_eq!(b"abc", std::fs::read(imported.root.join("partitions/system.img")).unwrap().as_slice());
+    assert_eq!(
+        b"abc",
+        std::fs::read(imported.root.join("partitions/system.img")).unwrap().as_slice()
+    );
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -86,6 +98,9 @@ fn md5_sidecar_flows_from_verification_into_tar_import() {
     std::fs::write(&sidecar, format!("{digest}  factory.tar\n")).unwrap();
     let imported = import_firmware(&sidecar, &directory.join("images")).unwrap();
     assert_eq!(1, imported.partitions.len());
-    assert_eq!(b"abc", std::fs::read(imported.root.join("partitions/system.img")).unwrap().as_slice());
+    assert_eq!(
+        b"abc",
+        std::fs::read(imported.root.join("partitions/system.img")).unwrap().as_slice()
+    );
     let _ = std::fs::remove_dir_all(directory);
 }
