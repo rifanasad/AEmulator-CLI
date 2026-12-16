@@ -771,7 +771,7 @@ fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, ar
     let [address, length, prot, flags, fd, offset] = arguments;
     let device_kind = host.device_entry(fd).map(|entry| entry.kind());
     if let Some(kind) = device_kind {
-        return device_mmap(machine, state, kind, address, length, prot, flags, offset);
+        return device_mmap(machine, state, kind, arguments);
     }
     if length == 0 || (fd != u64::MAX && offset & 4095 != 0) {
         return (-EINVAL) as u64;
@@ -818,16 +818,8 @@ fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, ar
 /// Maps a bounded device surface. Only the framebuffer is available, as a read-only `MAP_PRIVATE` snapshot; its
 /// bytes are copied once, so guest stores do not reach the live device and shared mappings fail instead of pretending
 /// to be backed. Non-framebuffer devices remain outside the mapping surface.
-fn device_mmap(
-    machine: &mut Machine,
-    state: &mut LinuxState,
-    kind: DeviceKind,
-    address: u64,
-    length: u64,
-    prot: u64,
-    flags: u64,
-    offset: u64,
-) -> u64 {
+fn device_mmap(machine: &mut Machine, state: &mut LinuxState, kind: DeviceKind, arguments: [u64; 6]) -> u64 {
+    let [address, length, prot, flags, _fd, offset] = arguments;
     if kind != DeviceKind::Framebuffer {
         return (-ENXIO) as u64;
     }
