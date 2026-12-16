@@ -155,7 +155,7 @@ mod tests {
         rgb565.write(2, &0x07E0u16.to_le_bytes()).unwrap();
         assert_eq!(0xFFFF_0000, rgb565.pixel_argb(0, 0).unwrap());
         assert_eq!(0xFF00_FF00, rgb565.pixel_argb(1, 0).unwrap());
-        assert_eq!(2, rgb565.stride_bytes());
+        assert_eq!(4, rgb565.stride_bytes());
 
         let mut blue = FrameBuffer::new(1, 1, PixelFormat::Rgb565).unwrap();
         blue.write(0, &0x001Fu16.to_le_bytes()).unwrap();
