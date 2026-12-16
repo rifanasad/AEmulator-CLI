@@ -4,6 +4,7 @@
 //! error instead of guessing. That fail-closed behaviour is deliberate: a wrong answer is worse than a clear one.
 
 use crate::emu::cpu::aarch64::Registers;
+use crate::emu::device::Devices;
 use crate::emu::elf::Elf;
 use crate::emu::memory::{Memory, EXEC, READ, WRITE};
 use crate::error::{bail, Error, Result};
@@ -38,6 +39,8 @@ pub enum Stop {
 pub struct Machine {
     pub regs: Registers,
     pub mem: Memory,
+    /// Virtual devices the guest opens by path; the shell reads the framebuffer bytes out of here.
+    pub devices: Devices,
 }
 
 impl Machine {
@@ -45,7 +48,11 @@ impl Machine {
         let mut regs = Registers::new();
         regs.pc = pc;
         regs.sp = sp;
-        Self { regs, mem }
+        Self {
+            regs,
+            mem,
+            devices: Devices::default(),
+        }
     }
 
     /// Loads an ELF with the conventional single-argument process stack. Use `from_elf_with_args` to forward argv.

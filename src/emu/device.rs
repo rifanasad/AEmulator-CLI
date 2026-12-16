@@ -246,6 +246,164 @@ impl PropertyStore {
     }
 }
 
+/// Virtual device paths a guest may open. Only exact matches are virtual, so `/dev//console`, `/dev/console/` and
+/// `./dev/console` stay host paths.
+pub const CONSOLE_PATH: &str = "/dev/console";
+pub const FRAMEBUFFER_PATH: &str = "/dev/graphics/fb0";
+
+/// Which virtual device a descriptor was opened on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    Console,
+    Framebuffer,
+}
+
+impl DeviceKind {
+    /// Maps an exact guest path onto a virtual device; every other path belongs to the host.
+    pub fn for_path(path: &str) -> Option<Self> {
+        match path {
+            CONSOLE_PATH => Some(Self::Console),
+            FRAMEBUFFER_PATH => Some(Self::Framebuffer),
+            _ => None,
+        }
+    }
+}
+
+/// A descriptor's lease on a virtual device: which device it is, plus the framebuffer byte offset the next transfer
+/// uses. Console descriptors keep the offset at zero because the UART has no seek position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceEntry {
+    kind: DeviceKind,
+    offset: u64,
+}
+
+impl DeviceEntry {
+    pub fn new(kind: DeviceKind) -> Self {
+        Self {
+            kind,
+            offset: 0,
+        }
+    }
+
+    pub const fn kind(&self) -> DeviceKind {
+        self.kind
+    }
+
+    pub const fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub fn set_offset(&mut self, offset: u64) {
+        self.offset = offset;
+    }
+}
+
+/// How many bytes a bounded device transfer moved, and where the descriptor lands next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transfer {
+    count: usize,
+    offset: u64,
+}
+
+impl Transfer {
+    pub const fn count(&self) -> usize {
+        self.count
+    }
+
+    pub const fn offset(&self) -> u64 {
+        self.offset
+    }
+}
+
+/// The virtual devices the machine owns. The guest reaches them through syscalls; the shell reads the framebuffer here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Devices {
+    pub console: SerialConsole,
+    pub framebuffer: FrameBuffer,
+}
+
+impl Devices {
+    pub fn new() -> Self {
+        Self {
+            console: SerialConsole::new(),
+            framebuffer: Self::default_framebuffer(),
+        }
+    }
+
+    /// A 1x1 RGB565 surface always clears the nonzero-dimension and byte-length bounds, so this construction
+    /// cannot fail.
+    fn default_framebuffer() -> FrameBuffer {
+        FrameBuffer::new(1, 1, PixelFormat::Rgb565).expect("a 1x1 RGB565 framebuffer is within bounds")
+    }
+
+    /// Writes through a device lease. The console appends to the UART stream; the framebuffer clips to its remaining
+    /// bytes and advances the descriptor offset, so a transfer past the end is short instead of fatal.
+    pub fn write(&mut self, entry: &DeviceEntry, bytes: &[u8]) -> Result<Transfer> {
+        match entry.kind {
+            DeviceKind::Console => {
+                self.console.write(bytes)?;
+                Ok(Transfer {
+                    count: bytes.len(),
+                    offset: entry.offset,
+                })
+            }
+            DeviceKind::Framebuffer => {
+                let start = Self::checked_start(entry.offset)?;
+                let available = self.framebuffer.bytes().len().saturating_sub(start);
+                let count = bytes.len().min(available);
+                if count > 0 {
+                    self.framebuffer.write(start, &bytes[..count])?;
+                }
+                let offset = Self::advanced_offset(entry.offset, count)?;
+                Ok(Transfer {
+                    count,
+                    offset,
+                })
+            }
+        }
+    }
+
+    /// Reads through a device lease. The console drains its scripted input; the framebuffer copies from the descriptor
+    /// offset and advances it, returning a short count at its end.
+    pub fn read(&mut self, entry: &DeviceEntry, output: &mut [u8]) -> Result<Transfer> {
+        match entry.kind {
+            DeviceKind::Console => Ok(Transfer {
+                count: self.console.read(output),
+                offset: entry.offset,
+            }),
+            DeviceKind::Framebuffer => {
+                let start = Self::checked_start(entry.offset)?;
+                let available = self.framebuffer.bytes().len().saturating_sub(start);
+                let count = output.len().min(available);
+                if count > 0 {
+                    self.framebuffer.read(start, &mut output[..count])?;
+                }
+                let offset = Self::advanced_offset(entry.offset, count)?;
+                Ok(Transfer {
+                    count,
+                    offset,
+                })
+            }
+        }
+    }
+
+    fn checked_start(offset: u64) -> Result<usize> {
+        usize::try_from(offset).map_err(|_| crate::Error::new("device offset exceeds the address space"))
+    }
+
+    fn advanced_offset(offset: u64, count: usize) -> Result<u64> {
+        offset
+            .checked_add(count as u64)
+            .ok_or_else(|| crate::Error::new("device offset wraps around"))
+    }
+}
+
+impl Default for Devices {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

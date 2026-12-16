@@ -5,6 +5,7 @@
 //! [`MemoryHost`] while the real binary uses [`StdHost`].
 
 use crate::emu::cpu::aarch64::Registers;
+use crate::emu::device::{DeviceEntry, DeviceKind};
 use crate::emu::machine::{Machine, Stop};
 use crate::emu::memory::{READ, WRITE};
 use crate::error::{bail, Result};
@@ -49,6 +50,8 @@ const EAGAIN: i64 = 11;
 const ENOMEM: i64 = 12;
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
+const ENOSPC: i64 = 28;
+const ESPIPE: i64 = 29;
 const ENOSYS: i64 = 38;
 const AT_FDCWD: i64 = -100;
 const MAX_IO: u64 = 16 * 1024 * 1024;
@@ -90,6 +93,10 @@ pub trait Host {
     fn openat(&mut self, dirfd: i64, path: &str, flags: u64) -> i64;
     fn close(&mut self, fd: u64) -> i64;
     fn fd_kind(&mut self, fd: u64) -> FdKind;
+    /// The device lease a descriptor holds, when it was opened on a virtual device path.
+    fn device_entry(&mut self, fd: u64) -> Option<DeviceEntry>;
+    /// Repositions a device descriptor after a bounded transfer; host-backed descriptors ignore it.
+    fn set_device_offset(&mut self, fd: u64, offset: u64);
 }
 
 /// Mutable syscall-side state: program break, anonymous-mapping bump allocator, and the cooperative thread table.
@@ -500,7 +507,7 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             let (fd, address, count) = (arg(0), arg(1), arg(2).min(MAX_IO));
             let mut buffer = vec![0u8; count as usize];
             let result = match machine.mem.read(address, &mut buffer) {
-                Ok(()) => host.write(fd, &buffer),
+                Ok(()) => device_write(machine, host, fd, &buffer),
                 Err(_) => -EFAULT,
             };
             machine.regs.set_x(0, result as u64);
@@ -508,7 +515,7 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
         NR_READ => {
             let (fd, address, count) = (arg(0), arg(1), arg(2).min(MAX_IO));
             let mut buffer = vec![0u8; count as usize];
-            let result = host.read(fd, &mut buffer);
+            let result = device_read(machine, host, fd, &mut buffer);
             if result >= 0 {
                 match machine.mem.write(address, &buffer[..result as usize]) {
                     Ok(()) => machine.regs.set_x(0, result as u64),
@@ -528,15 +535,21 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
         }
         NR_PREAD64 => {
             let (fd, address, count, offset) = (arg(0), arg(1), arg(2).min(MAX_IO), arg(3));
-            let mut buffer = vec![0u8; count as usize];
-            let result = host.read_at(fd, offset, &mut buffer);
-            if result >= 0 {
-                match machine.mem.write(address, &buffer[..result as usize]) {
-                    Ok(()) => machine.regs.set_x(0, result as u64),
-                    Err(_) => machine.regs.set_x(0, (-EFAULT) as u64),
-                }
+            if host.device_entry(fd).is_some() {
+                // A device descriptor has no file position, so pread fails with ESPIPE instead of falling
+                // back to the host.
+                machine.regs.set_x(0, (-ESPIPE) as u64);
             } else {
-                machine.regs.set_x(0, result as u64);
+                let mut buffer = vec![0u8; count as usize];
+                let result = host.read_at(fd, offset, &mut buffer);
+                if result >= 0 {
+                    match machine.mem.write(address, &buffer[..result as usize]) {
+                        Ok(()) => machine.regs.set_x(0, result as u64),
+                        Err(_) => machine.regs.set_x(0, (-EFAULT) as u64),
+                    }
+                } else {
+                    machine.regs.set_x(0, result as u64);
+                }
             }
         }
         NR_OPENAT => {
@@ -578,6 +591,36 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
     Ok(None)
 }
 
+/// Writes through a device descriptor when the fd holds a device lease, otherwise through the host. A console
+/// write past the UART byte limit returns ENOSPC; a framebuffer transfer reports a bounded error too.
+fn device_write<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, bytes: &[u8]) -> i64 {
+    let Some(entry) = host.device_entry(fd) else {
+        return host.write(fd, bytes);
+    };
+    match machine.devices.write(&entry, bytes) {
+        Ok(transfer) => {
+            host.set_device_offset(fd, transfer.offset());
+            transfer.count() as i64
+        }
+        Err(_) => -ENOSPC,
+    }
+}
+
+/// Reads through a device descriptor when the fd holds a device lease, otherwise through the host. Console reads drain
+/// scripted input; framebuffer reads clip to the remaining bytes and advance the descriptor offset.
+fn device_read<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, buffer: &mut [u8]) -> i64 {
+    let Some(entry) = host.device_entry(fd) else {
+        return host.read(fd, buffer);
+    };
+    match machine.devices.read(&entry, buffer) {
+        Ok(transfer) => {
+            host.set_device_offset(fd, transfer.offset());
+            transfer.count() as i64
+        }
+        Err(_) => -EIO,
+    }
+}
+
 fn writev<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, iov: u64, count: u64) -> i64 {
     if count > 1024 {
         return -EINVAL;
@@ -595,7 +638,7 @@ fn writev<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, iov: u64, count
         if machine.mem.read(address, &mut buffer).is_err() {
             return if total > 0 { total } else { -EFAULT };
         }
-        let result = host.write(fd, &buffer);
+        let result = device_write(machine, host, fd, &buffer);
         if result < 0 {
             return if total > 0 { total } else { result };
         }
@@ -621,7 +664,7 @@ fn readv<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, iov: u64, count:
             return -EINVAL;
         }
         let mut buffer = vec![0u8; length as usize];
-        let result = host.read(fd, &mut buffer);
+        let result = device_read(machine, host, fd, &mut buffer);
         if result < 0 {
             return if total > 0 { total } else { result };
         }
@@ -638,10 +681,20 @@ fn readv<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, iov: u64, count:
 
 fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u64) -> u64 {
     // asm-generic 64-bit struct stat: st_mode at 16 (u32), st_size at 48 (u64); the rest stays zero.
-    let (mode, size) = match host.fd_kind(fd) {
-        FdKind::Missing => return (-EBADF) as u64,
-        FdKind::Character => (0o020620u32, 0u64),
-        FdKind::Regular(size) => (0o100644u32, size),
+    let (mode, size) = match host.device_entry(fd) {
+        // Every virtual device is a character device; the console has no size, the framebuffer reports its byte length.
+        Some(entry) => {
+            let size = match entry.kind() {
+                DeviceKind::Console => 0,
+                DeviceKind::Framebuffer => machine.devices.framebuffer.bytes().len() as u64,
+            };
+            (0o020620u32, size)
+        }
+        None => match host.fd_kind(fd) {
+            FdKind::Missing => return (-EBADF) as u64,
+            FdKind::Character => (0o020620u32, 0u64),
+            FdKind::Regular(size) => (0o100644u32, size),
+        },
     };
     let mut stat = [0u8; 128];
     stat[16..20].copy_from_slice(&mode.to_le_bytes());
@@ -654,6 +707,9 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
 
 fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, arguments: [u64; 6]) -> u64 {
     let [address, length, prot, flags, fd, offset] = arguments;
+    if host.device_entry(fd).is_some() {
+        return (-ENOSYS) as u64; // no device surface is mappable yet, so the request fails before any mapping
+    }
     if length == 0 || (fd != u64::MAX && offset & 4095 != 0) {
         return (-EINVAL) as u64;
     }
@@ -731,8 +787,10 @@ fn read_file_mapping<H: Host>(
 }
 
 /// The real host: stdio plus files on the actual filesystem, opened relative to the process working directory.
+/// Descriptors are drawn from one `next_fd` counter, so a device lease and an open file can never share a number.
 pub struct StdHost {
     files: HashMap<u64, std::fs::File>,
+    devices: HashMap<u64, DeviceEntry>,
     next_fd: u64,
 }
 
@@ -740,6 +798,7 @@ impl StdHost {
     pub fn new() -> Self {
         Self {
             files: HashMap::new(),
+            devices: HashMap::new(),
             next_fd: 3,
         }
     }
@@ -794,6 +853,16 @@ impl Host for StdHost {
     }
 
     fn openat(&mut self, dirfd: i64, path: &str, flags: u64) -> i64 {
+        if let Some(kind) = DeviceKind::for_path(path) {
+            // Virtual paths never touch the filesystem, so O_CREAT and O_TRUNC have no host effect here.
+            if dirfd != AT_FDCWD {
+                return -EBADF;
+            }
+            let fd = self.next_fd;
+            self.next_fd += 1;
+            self.devices.insert(fd, DeviceEntry::new(kind));
+            return fd as i64;
+        }
         if dirfd != AT_FDCWD {
             return -EBADF;
         }
@@ -822,6 +891,9 @@ impl Host for StdHost {
         if fd <= 2 {
             return 0;
         }
+        if self.devices.remove(&fd).is_some() {
+            return 0; // closing a device lease drops it from the registry
+        }
         match self.files.remove(&fd) {
             Some(_) => 0,
             None => -EBADF,
@@ -832,9 +904,22 @@ impl Host for StdHost {
         if fd <= 2 {
             return FdKind::Character;
         }
+        if self.devices.contains_key(&fd) {
+            return FdKind::Character;
+        }
         match self.files.get(&fd).and_then(|file| file.metadata().ok()) {
             Some(metadata) => FdKind::Regular(metadata.len()),
             None => FdKind::Missing,
+        }
+    }
+
+    fn device_entry(&mut self, fd: u64) -> Option<DeviceEntry> {
+        self.devices.get(&fd).copied()
+    }
+
+    fn set_device_offset(&mut self, fd: u64, offset: u64) {
+        if let Some(entry) = self.devices.get_mut(&fd) {
+            entry.set_offset(offset);
         }
     }
 }
@@ -847,6 +932,7 @@ pub struct MemoryHost {
     pub writes: Vec<(u64, Vec<u8>)>,
     stdin_position: usize,
     open: HashMap<u64, (String, usize)>,
+    devices: HashMap<u64, DeviceEntry>,
     next_fd: u64,
 }
 
@@ -915,6 +1001,16 @@ impl Host for MemoryHost {
     }
 
     fn openat(&mut self, dirfd: i64, path: &str, _flags: u64) -> i64 {
+        if let Some(kind) = DeviceKind::for_path(path) {
+            // Virtual paths never touch the in-memory filesystem, so O_CREAT and O_TRUNC have no effect here.
+            if dirfd != AT_FDCWD {
+                return -EBADF;
+            }
+            let fd = self.next_fd;
+            self.next_fd += 1;
+            self.devices.insert(fd, DeviceEntry::new(kind));
+            return fd as i64;
+        }
         if dirfd != AT_FDCWD {
             return -EBADF;
         }
@@ -931,6 +1027,9 @@ impl Host for MemoryHost {
         if fd <= 2 {
             return 0;
         }
+        if self.devices.remove(&fd).is_some() {
+            return 0; // closing a device lease drops it from the registry
+        }
         match self.open.remove(&fd) {
             Some(_) => 0,
             None => -EBADF,
@@ -941,12 +1040,25 @@ impl Host for MemoryHost {
         if fd <= 2 {
             return FdKind::Character;
         }
+        if self.devices.contains_key(&fd) {
+            return FdKind::Character;
+        }
         match self.open.get(&fd) {
             Some((path, _)) => match self.files.get(path) {
                 Some(contents) => FdKind::Regular(contents.len() as u64),
                 None => FdKind::Missing,
             },
             None => FdKind::Missing,
+        }
+    }
+
+    fn device_entry(&mut self, fd: u64) -> Option<DeviceEntry> {
+        self.devices.get(&fd).copied()
+    }
+
+    fn set_device_offset(&mut self, fd: u64, offset: u64) {
+        if let Some(entry) = self.devices.get_mut(&fd) {
+            entry.set_offset(offset);
         }
     }
 }
