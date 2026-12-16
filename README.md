@@ -26,9 +26,10 @@ The released `main` branch remains the separate machine-control CLI. This branch
   bounded HTTP downloads with redirect limits and SHA-256 verification, plus firmware staging import for
   ZIP, TAR, `TAR.MD5`, Odin `.md5` names and raw IMG. Android sparse structure is validated and the bounded
   `expand_android_sparse` API materializes dense RAW/FILL/DONT_CARE output with cleanup on failure. Importer still
-  stores the original sparse image unless expansion is explicitly requested. Ext4 filesystem extraction, boot/ramdisk
-  analysis and virtual devices are not implemented yet. Imported `image.json` is staging metadata and sets
-  `bootable: false`.
+  stores the original sparse image unless expansion is explicitly requested. A bounded framebuffer, virtual UART and
+  property store exist as core primitives, but they are not exposed through a guest device bus/syscall yet. Ext4
+  filesystem extraction, boot/ramdisk analysis and virtual devices are not implemented yet. Imported `image.json` is
+  staging metadata and sets `bootable: false`.
 
 See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
 [docs/engine-direction.md](docs/engine-direction.md) for the architectural decision.

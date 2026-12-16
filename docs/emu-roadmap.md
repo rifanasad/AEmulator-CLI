@@ -69,6 +69,9 @@ akan menjadi kernel yang benar.
   DONT_CARE dimaterialisasi, CRC32 dilewati, hasil akhir byte tepat, dan output stale dihapus saat gagal.
   Total test terakhir: 91 setelah opsi `--expand` pada raw IMG dan TAR ikut hijau pada run **49713239328**
   (commit `669a1dd`). Ekspansi hanya terjadi bila eksplisit diminta; default tetap menyimpan sparse image asli.
+  Primitif device inti hijau pada run **49718076881** (commit `c3eea0a`): framebuffer RGB565/RGBX, serial UART
+  bounding, dan property store bergaya Android; total test 95. Belum ada bus device/endpoint syscall, jadi init
+  guest belum memakainya.
   **E6 belum selesai**: ext4 extraction, symlink/updater-script,
   analyzer/`image.json` bootable, bus device/console/fb0/input, dan snapshot belum ada.
 
