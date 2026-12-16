@@ -99,6 +99,9 @@ pub trait Host {
     fn device_entry(&mut self, fd: u64) -> Option<DeviceEntry>;
     /// Repositions a device descriptor after a bounded transfer; host-backed descriptors ignore it.
     fn set_device_offset(&mut self, fd: u64, offset: u64);
+    /// Repositions a host-backed descriptor for guest `lseek`, returning the new position or a negative errno.
+    /// `-ESPIPE` marks a stream with no seek position; regular files may seek past the end.
+    fn seek(&mut self, fd: u64, offset: i64, whence: u64) -> i64;
 }
 
 /// Mutable syscall-side state: program break, anonymous-mapping bump allocator, and the cooperative thread table.
@@ -597,17 +600,17 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
     Ok(None)
 }
 
-/// Repositions a device descriptor. A console has no seek position (ESPIPE); a framebuffer seeks in signed byte
-/// offsets over its mapped length. Valid `whence` values are 0 (SEEK_SET, from byte zero), 1 (SEEK_CUR, from the
-/// descriptor offset), and 2 (SEEK_END, from the byte length); anything else is EINVAL. A negative result is EINVAL,
-/// and a target past the end clamps to the length: a documented device simplification, since a device lease has no
-/// file size to grow into. The descriptor offset only moves on success. Host-backed descriptors keep their positions
-/// in their own host state, which this pass does not implement, so they report ENOSYS instead of a wrong position.
+/// Repositions a descriptor. Device leases seek in signed byte offsets: a console has no seek position (ESPIPE) and
+/// a framebuffer seeks over its mapped length with a target past the end clamped to that length, a documented device
+/// simplification since a lease has no file size to grow into. Host-backed regular files seek through the host's own
+/// position and may move past the end (POSIX), while stdio streams have no position (ESPIPE). Valid `whence` values
+/// are 0 (SEEK_SET, from byte zero), 1 (SEEK_CUR, from the current position), and 2 (SEEK_END, from the length);
+/// anything else is EINVAL, as is a negative target. The stored offset only moves on success.
 fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whence: u64) -> u64 {
     let Some(entry) = host.device_entry(fd) else {
         return match host.fd_kind(fd) {
             FdKind::Missing => (-EBADF) as u64,
-            _ => (-ENOSYS) as u64, // host regular-file seek is out of scope this pass
+            _ => host.seek(fd, offset as i64, whence) as u64,
         };
     };
     match entry.kind() {
@@ -870,6 +873,10 @@ fn io_result(result: std::io::Result<usize>) -> i64 {
     }
 }
 
+fn io_errno(error: &std::io::Error) -> i64 {
+    -(error.raw_os_error().unwrap_or(5) as i64)
+}
+
 impl Host for StdHost {
     fn write(&mut self, fd: u64, bytes: &[u8]) -> i64 {
         use std::io::Write;
@@ -984,6 +991,39 @@ impl Host for StdHost {
             entry.set_offset(offset);
         }
     }
+
+    fn seek(&mut self, fd: u64, offset: i64, whence: u64) -> i64 {
+        use std::io::{Seek, SeekFrom};
+        if fd <= 2 {
+            return -ESPIPE; // stdio is a stream, not a regular file
+        }
+        let Some(file) = self.files.get_mut(&fd) else {
+            return -EBADF;
+        };
+        let base: i128 = match whence {
+            // SEEK_SET
+            0 => 0,
+            // SEEK_CUR
+            1 => match file.stream_position() {
+                Ok(position) => i128::from(position),
+                Err(error) => return io_errno(&error),
+            },
+            // SEEK_END
+            2 => match file.metadata() {
+                Ok(metadata) => i128::from(metadata.len()),
+                Err(error) => return io_errno(&error),
+            },
+            _ => return -EINVAL,
+        };
+        let target = base + i128::from(offset);
+        if target < 0 || target > i128::from(i64::MAX) {
+            return -EINVAL; // Linux off_t is signed; out-of-range targets fail untouched
+        }
+        match file.seek(SeekFrom::Start(target as u64)) {
+            Ok(position) => i64::try_from(position).unwrap_or(-EINVAL),
+            Err(error) => io_errno(&error),
+        }
+    }
 }
 
 /// An in-memory host for tests and embedding: files are byte vectors, writes are captured, stdin is scripted.
@@ -1038,7 +1078,10 @@ impl Host for MemoryHost {
         let Some(contents) = self.files.get(path) else {
             return -EBADF;
         };
-        let count = buffer.len().min(contents.len().saturating_sub(*position));
+        if *position >= contents.len() {
+            return 0; // a position at or past the end reads zero bytes
+        }
+        let count = buffer.len().min(contents.len() - *position);
         buffer[..count].copy_from_slice(&contents[*position..*position + count]);
         *position += count;
         count as i64
@@ -1131,6 +1174,39 @@ impl Host for MemoryHost {
         if let Some(entry) = self.devices.get_mut(&fd) {
             entry.set_offset(offset);
         }
+    }
+
+    fn seek(&mut self, fd: u64, offset: i64, whence: u64) -> i64 {
+        if fd <= 2 {
+            return -ESPIPE; // scripted stdin and captured stdout/stderr have no file position
+        }
+        let Some((path, slot)) = self.open.get_mut(&fd) else {
+            return -EBADF;
+        };
+        let Some(contents) = self.files.get(path) else {
+            return -EBADF;
+        };
+        let base: i128 = match whence {
+            // SEEK_SET
+            0 => 0,
+            // SEEK_CUR
+            1 => *slot as i128,
+            // SEEK_END
+            2 => contents.len() as i128,
+            _ => return -EINVAL,
+        };
+        let target = base + i128::from(offset);
+        if target < 0 {
+            return -EINVAL;
+        }
+        let Ok(cursor) = usize::try_from(target) else {
+            return -EINVAL;
+        };
+        let Ok(position) = i64::try_from(target) else {
+            return -EINVAL;
+        };
+        *slot = cursor;
+        position
     }
 }
 
@@ -1362,5 +1438,72 @@ mod tests {
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!((-EAGAIN) as u64, machine.regs.x(0));
         assert_eq!(ThreadStatus::Runnable, state.threads.get(&1).unwrap().status);
+    }
+
+    #[test]
+    fn std_host_seek_moves_the_file_cursor() {
+        let directory = std::env::temp_dir().join(format!("aemu-host-seek-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("data.bin");
+        std::fs::write(&path, b"data").unwrap();
+
+        let mut memory = crate::emu::memory::Memory::new();
+        memory.map(0x1000, 0x4000, READ | WRITE).unwrap();
+        let mut machine = Machine::new(memory, 0x8000, 0);
+        let mut host = StdHost::new();
+        let mut state = LinuxState::new(0);
+
+        let path_text = path.to_str().unwrap();
+        machine.mem.initialize(0x3000, path_text.as_bytes()).unwrap();
+        machine.mem.write_u8(0x3000 + path_text.len() as u64, 0).unwrap();
+        machine.regs.set_x(8, NR_OPENAT);
+        machine.regs.set_x(0, AT_FDCWD as u64);
+        machine.regs.set_x(1, 0x3000);
+        machine.regs.set_x(2, 0);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        let fd = machine.regs.x(0);
+        assert!(fd >= 3, "a real host file receives the first free descriptor");
+
+        machine.regs.set_x(8, NR_LSEEK);
+        machine.regs.set_x(0, fd);
+        machine.regs.set_x(1, 1);
+        machine.regs.set_x(2, 0);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(1, machine.regs.x(0));
+
+        machine.regs.set_x(8, NR_LSEEK);
+        machine.regs.set_x(0, fd);
+        machine.regs.set_x(1, 1);
+        machine.regs.set_x(2, 1);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(2, machine.regs.x(0), "SEEK_CUR advances from the file position");
+
+        machine.regs.set_x(8, NR_LSEEK);
+        machine.regs.set_x(0, fd);
+        machine.regs.set_x(1, (-3i64) as u64);
+        machine.regs.set_x(2, 2);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(1, machine.regs.x(0), "SEEK_END walks back into the file");
+
+        machine.regs.set_x(8, NR_LSEEK);
+        machine.regs.set_x(0, fd);
+        machine.regs.set_x(1, 5);
+        machine.regs.set_x(2, 2);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(9, machine.regs.x(0), "a real file may seek past the end");
+
+        machine.regs.set_x(8, NR_READ);
+        machine.regs.set_x(0, fd);
+        machine.regs.set_x(1, 0x2000);
+        machine.regs.set_x(2, 2);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0), "a read past the end returns zero bytes");
+
+        machine.regs.set_x(8, NR_CLOSE);
+        machine.regs.set_x(0, fd);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 }

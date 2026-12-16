@@ -420,16 +420,48 @@ fn lseek_framebuffer_offsets_and_clamps() {
     assert_eq!(Some(1), fixture.device_offset(fd));
     assert_eq!((-EINVAL) as u64, fixture.guest_lseek(fd, 0, 3));
     assert_eq!(Some(1), fixture.device_offset(fd), "an invalid whence leaves the offset unchanged");
+    assert_eq!(2, fixture.guest_lseek(fd, 1, 2), "SEEK_END past the end clamps to byte length");
+    assert_eq!(Some(2), fixture.device_offset(fd));
 }
 
 #[test]
-fn lseek_non_device_is_ebadf_before_enosys() {
+fn lseek_host_file_set_cur_end_and_past_end() {
     let mut fixture = Fixture::new();
     fixture.host.files.insert("host.txt".to_string(), b"data".to_vec());
     let fd = fixture.guest_open("host.txt", AT_FDCWD, O_RDONLY);
 
-    assert_eq!((-ENOSYS) as u64, fixture.guest_lseek(fd, 0, 0));
+    assert_eq!(1, fixture.guest_lseek(fd, 1, 0), "SEEK_SET starts at byte zero");
+    assert_eq!((2, b"at".to_vec()), fixture.guest_read(fd, 2));
+    assert_eq!(1, fixture.guest_lseek(fd, (-2i64) as u64, 1), "SEEK_CUR accepts negatives");
+    assert_eq!((1, b"a".to_vec()), fixture.guest_read(fd, 1));
+
+    assert_eq!(4, fixture.guest_lseek(fd, 0, 2), "SEEK_END starts at the file length");
+    assert_eq!((0, Vec::new()), fixture.guest_read(fd, 2), "read at the end returns zero");
+    assert_eq!(9, fixture.guest_lseek(fd, 5, 2), "regular files seek past the end");
+    assert_eq!((0, Vec::new()), fixture.guest_read(fd, 2), "read past the end returns zero");
+
+    assert_eq!(0, fixture.guest_lseek(fd, 0, 0));
+    assert_eq!((2, b"da".to_vec()), fixture.guest_read(fd, 2));
+    assert_eq!(3, fixture.guest_lseek(fd, 1, 1), "SEEK_CUR starts at the position");
+    assert_eq!((1, b"a".to_vec()), fixture.guest_read(fd, 2));
+    assert_eq!(3, fixture.guest_lseek(fd, (-1i64) as u64, 2), "SEEK_END accepts negatives");
+    assert_eq!((1, b"a".to_vec()), fixture.guest_read(fd, 1));
+
+    assert_eq!(2, fixture.guest_lseek(fd, 2, 0));
+    assert_eq!((-EINVAL) as u64, fixture.guest_lseek(fd, (-3i64) as u64, 1));
+    assert_eq!((-EINVAL) as u64, fixture.guest_lseek(fd, (-1i64) as u64, 0));
+    assert_eq!((1, b"t".to_vec()), fixture.guest_read(fd, 1), "failed seek keeps position");
+    assert_eq!((-EINVAL) as u64, fixture.guest_lseek(fd, 0, 3));
+    assert_eq!((1, b"a".to_vec()), fixture.guest_read(fd, 1), "invalid whence keeps position");
     assert_eq!((-EBADF) as u64, fixture.guest_lseek(4242, 0, 0));
+}
+
+#[test]
+fn stdio_lseek_is_espipe() {
+    let mut fixture = Fixture::new();
+    for fd in 0..=2 {
+        assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 0, 0), "stdio has no seek position");
+    }
 }
 
 #[test]
