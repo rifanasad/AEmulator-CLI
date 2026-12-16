@@ -26,7 +26,7 @@ fn tar_with_system_img() -> Vec<u8> {
     header.set_path("system.img.md5").unwrap();
     header.set_size(3);
     header.set_cksum();
-    builder.append(&mut header, &b"abc"[..]).unwrap();
+    builder.append(&header, &b"abc"[..]).unwrap();
     builder.into_inner().unwrap()
 }
 
