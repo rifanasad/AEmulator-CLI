@@ -486,6 +486,20 @@ pub fn zip_archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+pub fn zip_archive_with_symlinks(files: &[(&str, &[u8])], links: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, contents) in files {
+        writer.start_file(name, options).unwrap();
+        writer.write_all(contents).unwrap();
+    }
+    for (name, target) in links {
+        let target = std::str::from_utf8(target).unwrap();
+        writer.add_symlink(name, target, options).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
 pub fn write_image_file(directory: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = directory.join(name);
     std::fs::write(&path, bytes).unwrap();

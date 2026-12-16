@@ -4,7 +4,8 @@
 use crate::error::{bail, Error, Result};
 use crate::ext4::{extract_ext4_image, Ext4ExtractLimits};
 use md5::{Digest, Md5};
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,6 +14,11 @@ pub const MAX_FIRMWARE_FILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_FIRMWARE_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_FIRMWARE_ENTRIES: usize = 100_000;
 pub const MAX_FIRMWARE_WARNINGS: usize = 100;
+pub const MAX_FIRMWARE_LINK_BYTES: u64 = 4096;
+pub const MAX_FIRMWARE_UPDATER_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_FIRMWARE_UPDATER_SCRIPT_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+
+const UPDATER_SCRIPT_PATH: &str = "META-INF/com/google/android/updater-script";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
@@ -87,6 +93,65 @@ pub fn normalize_archive_path(name: &str) -> Result<String> {
         return bail(format!("archive entry has no usable path: {name}"));
     }
     Ok(segments.join("/"))
+}
+
+fn validate_symlink_target(target: &str) -> Result<()> {
+    let target_len = u64::try_from(target.len()).unwrap_or(u64::MAX);
+    if target.is_empty() || target_len > MAX_FIRMWARE_LINK_BYTES {
+        return bail("firmware symlink target is empty or exceeds 4096 bytes");
+    }
+    if target.as_bytes().contains(&0) || target.contains('\\') || target.bytes().any(|byte| byte < 0x20) {
+        return bail("firmware symlink target contains an unsafe control character");
+    }
+    Ok(())
+}
+
+fn normalize_symlink_path(link: &str) -> Result<String> {
+    normalize_archive_path(link.trim_start_matches('/'))
+}
+
+fn resolve_symlink_target(link: &str, target: &str) -> Result<String> {
+    let parent = link.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let base: Cow<'_, str> = if let Some(stripped) = target.strip_prefix('/') {
+        Cow::Borrowed(stripped)
+    } else if parent.is_empty() {
+        Cow::Borrowed(target)
+    } else {
+        Cow::Owned(format!("{parent}/{target}"))
+    };
+    let mut resolved: Vec<&str> = Vec::new();
+    for segment in base.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                if resolved.pop().is_none() {
+                    return bail("firmware symlink target escapes the guest root");
+                }
+            }
+            segment => resolved.push(segment),
+        }
+    }
+    if resolved.is_empty() {
+        return bail("firmware symlink target has no usable path");
+    }
+    Ok(resolved.join("/"))
+}
+
+fn validate_archive_symlink(link: &str, target: &str) -> Result<()> {
+    let link = normalize_symlink_path(link)?;
+    validate_symlink_target(target)?;
+    resolve_symlink_target(&link, target)?;
+    Ok(())
+}
+
+fn truncate_warning_text(value: &str) -> String {
+    let mut characters = value.chars();
+    let fragment: String = characters.by_ref().take(120).collect();
+    if characters.next().is_some() {
+        format!("{fragment}...")
+    } else {
+        fragment
+    }
 }
 
 /// Return the normalized partition path, or `None` for images that are not guest firmware (userdata/blob metadata).
@@ -748,6 +813,8 @@ fn finish_staging(staging: &Path, final_root: &Path, result: Result<StagedImport
 struct StagedImport {
     files: Vec<ImportedFile>,
     symlinks: Vec<ImportedSymlink>,
+    script_symlinks: Vec<ImportedSymlink>,
+    script_bytes: u64,
     partitions: Vec<PartitionImage>,
     warnings: Vec<String>,
     omitted_warnings: usize,
@@ -758,6 +825,8 @@ impl StagedImport {
         Self {
             files: Vec::new(),
             symlinks: Vec::new(),
+            script_symlinks: Vec::new(),
+            script_bytes: 0,
             partitions: Vec::new(),
             warnings: Vec::new(),
             omitted_warnings: 0,
@@ -770,6 +839,18 @@ impl StagedImport {
         } else {
             self.omitted_warnings = self.omitted_warnings.saturating_add(1);
         }
+    }
+
+    fn charge_updater_script(&mut self, declared: u64) -> bool {
+        self.script_bytes = self.script_bytes.saturating_add(declared);
+        if self.script_bytes > MAX_FIRMWARE_UPDATER_SCRIPT_TOTAL_BYTES {
+            self.push_warning(format!(
+                "skipped updater-scripts beyond {} total bytes",
+                MAX_FIRMWARE_UPDATER_SCRIPT_TOTAL_BYTES
+            ));
+            return false;
+        }
+        true
     }
 
     fn finish_warnings(&mut self) {
@@ -795,8 +876,34 @@ fn import_zip_to_staging(source: &Path, staging: &Path, expand_sparse: bool) -> 
             .map_err(|error| Error::new(format!("invalid ZIP entry {index}: {error}")))?;
         let raw_name = entry.name().to_string();
         let normalized = normalize_archive_path(&raw_name)?;
+        if normalized.eq_ignore_ascii_case(UPDATER_SCRIPT_PATH) {
+            let declared = entry.size();
+            if declared > MAX_FIRMWARE_UPDATER_SCRIPT_BYTES {
+                staged.push_warning(format!("skipped updater-script larger than {MAX_FIRMWARE_UPDATER_SCRIPT_BYTES} bytes"));
+            } else if staged.charge_updater_script(declared) {
+                match read_updater_script(&mut entry, declared) {
+                    Ok(text) => parse_updater_script(&text, &mut staged),
+                    Err(error) => staged.push_warning(format!("skipped updater-script: {error}")),
+                }
+            }
+            continue;
+        }
         if entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
-            return bail(format!("ZIP symlink {normalized} is not supported yet"));
+            let declared = entry.size();
+            if declared > MAX_FIRMWARE_LINK_BYTES {
+                staged.push_warning(format!("skipped oversized symlink target for {normalized}"));
+            } else {
+                let target = read_archive_entry_bytes(&mut entry, declared)
+                    .and_then(|bytes| String::from_utf8(bytes).map_err(|_| Error::new("ZIP symlink target is not valid UTF-8")));
+                match target {
+                    Ok(target) => {
+                        let target = trim_archive_symlink_target(&target);
+                        record_archive_symlink(&mut staged, &mut seen_targets, &normalized, target)?;
+                    }
+                    Err(error) => staged.push_warning(format!("skipped ZIP symlink {normalized}: {error}")),
+                }
+            }
+            continue;
         }
         if entry.is_dir() || raw_name.ends_with('/') {
             continue;
@@ -848,8 +955,41 @@ fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>, expa
         if entry_type.is_dir() {
             continue;
         }
+        if normalized.eq_ignore_ascii_case(UPDATER_SCRIPT_PATH) {
+            let declared = entry.size();
+            if declared > MAX_FIRMWARE_UPDATER_SCRIPT_BYTES {
+                staged.push_warning(format!("skipped updater-script larger than {MAX_FIRMWARE_UPDATER_SCRIPT_BYTES} bytes"));
+            } else if staged.charge_updater_script(declared) {
+                match read_updater_script(&mut entry, declared) {
+                    Ok(text) => parse_updater_script(&text, &mut staged),
+                    Err(error) => staged.push_warning(format!("skipped updater-script: {error}")),
+                }
+            }
+            continue;
+        }
+        if entry_type.is_symbolic_link() {
+            let target = entry.link_name_bytes().map(|target| target.into_owned());
+            let Some(target) = target else {
+                staged.push_warning(format!("skipped TAR symlink {normalized} without a target"));
+                continue;
+            };
+            let target = match String::from_utf8(target) {
+                Ok(target) => target,
+                Err(_) => {
+                    staged.push_warning(format!("skipped TAR symlink {normalized}: target is not valid UTF-8"));
+                    continue;
+                }
+            };
+            let target = trim_archive_symlink_target(&target);
+            if target.len() as u64 > MAX_FIRMWARE_LINK_BYTES {
+                staged.push_warning(format!("skipped oversized symlink target for {normalized}"));
+                continue;
+            }
+            record_archive_symlink(&mut staged, &mut seen_targets, &normalized, target)?;
+            continue;
+        }
         if !entry_type.is_file() {
-            return bail(format!("TAR link or special entry {normalized} is not a regular file"));
+            return bail(format!("TAR special entry {normalized} is not a regular file"));
         }
         let Some(target) = archive_target(&normalized) else {
             staged.push_warning(format!("skipped non-firmware entry {normalized}"));
@@ -920,6 +1060,237 @@ fn archive_target(normalized: &str) -> Option<ArchiveTarget> {
         });
     }
     None
+}
+
+fn read_archive_entry_bytes<R: Read>(reader: &mut R, declared: u64) -> Result<Vec<u8>> {
+    let capacity = usize::try_from(declared).map_err(|_| Error::new("firmware archive entry is too large"))?;
+    let mut bytes = Vec::with_capacity(capacity);
+    let mut buffer = [0u8; 4096];
+    let mut written = 0u64;
+    while written < declared {
+        let wanted = (declared - written).min(buffer.len() as u64) as usize;
+        let count = reader.read(&mut buffer[..wanted])?;
+        if count == 0 {
+            return bail("archive entry ended before its declared size");
+        }
+        bytes.extend_from_slice(&buffer[..count]);
+        written += count as u64;
+    }
+    let mut trailing = [0u8; 1];
+    if reader.read(&mut trailing)? != 0 {
+        return bail("archive entry contains more data than its declared size");
+    }
+    Ok(bytes)
+}
+
+fn read_updater_script<R: Read>(reader: &mut R, declared: u64) -> Result<String> {
+    if declared > MAX_FIRMWARE_UPDATER_SCRIPT_BYTES {
+        return bail(format!("updater-script exceeds {MAX_FIRMWARE_UPDATER_SCRIPT_BYTES} bytes"));
+    }
+    let bytes = read_archive_entry_bytes(reader, declared)?;
+    String::from_utf8(bytes).map_err(|_| Error::new("updater-script is not valid UTF-8"))
+}
+
+fn is_updater_identifier(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn is_updater_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+fn parse_updater_quoted(bytes: &[u8], cursor: &mut usize) -> Option<String> {
+    if bytes.get(*cursor) != Some(&b'"') {
+        return None;
+    }
+    *cursor += 1;
+    let mut value = Vec::new();
+    loop {
+        let byte = *bytes.get(*cursor)?;
+        *cursor += 1;
+        if byte == b'"' {
+            return String::from_utf8(value).ok();
+        }
+        if byte == b'\\' {
+            let escaped = *bytes.get(*cursor)?;
+            *cursor += 1;
+            value.push(escaped);
+        } else {
+            value.push(byte);
+        }
+    }
+}
+
+fn parse_updater_symlink_args(bytes: &[u8], cursor: &mut usize) -> Option<Vec<String>> {
+    if bytes.get(*cursor) != Some(&b'(') {
+        return None;
+    }
+    *cursor += 1;
+    let mut args = Vec::new();
+    loop {
+        loop {
+            while *cursor < bytes.len() && is_updater_whitespace(bytes[*cursor]) {
+                *cursor += 1;
+            }
+            if bytes.get(*cursor) == Some(&b'#') {
+                while *cursor < bytes.len() && bytes[*cursor] != b'\n' {
+                    *cursor += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        match bytes.get(*cursor) {
+            Some(b')') => {
+                *cursor += 1;
+                break;
+            }
+            Some(b'"') => match parse_updater_quoted(bytes, cursor) {
+                Some(value) => {
+                    if args.len() >= MAX_FIRMWARE_ENTRIES + 1 {
+                        return None;
+                    }
+                    args.push(value);
+                }
+                None => return None,
+            },
+            Some(b',') => *cursor += 1,
+            _ => return None,
+        }
+    }
+    while *cursor < bytes.len() && is_updater_whitespace(bytes[*cursor]) {
+        *cursor += 1;
+    }
+    if bytes.get(*cursor) == Some(&b';') {
+        *cursor += 1;
+    }
+    Some(args)
+}
+
+fn skip_updater_statement(bytes: &[u8], cursor: &mut usize) {
+    while *cursor < bytes.len() && bytes[*cursor] != b';' {
+        *cursor += 1;
+    }
+    if *cursor < bytes.len() {
+        *cursor += 1;
+    }
+}
+
+fn parse_updater_script(text: &str, staged: &mut StagedImport) {
+    let bytes = text.as_bytes();
+    let mut links: BTreeMap<String, String> = BTreeMap::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'#' {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if bytes[index] == b's' && bytes[index..].starts_with(b"symlink") {
+            let after_keyword = index + "symlink".len();
+            let before_is_identifier = index != 0 && is_updater_identifier(bytes[index - 1]);
+            let after_is_identifier = after_keyword != bytes.len() && is_updater_identifier(bytes[after_keyword]);
+            if !before_is_identifier && !after_is_identifier {
+                let mut cursor = after_keyword;
+                while cursor < bytes.len() && is_updater_whitespace(bytes[cursor]) {
+                    cursor += 1;
+                }
+                if cursor < bytes.len() && bytes[cursor] == b'(' {
+                    let mut statement_cursor = cursor;
+                    match parse_updater_symlink_args(bytes, &mut statement_cursor) {
+                        Some(args) => {
+                            if args.len() >= 2 {
+                                let target = &args[0];
+                                let additional = args.len().saturating_sub(1);
+                                let existing = staged.script_symlinks.len().saturating_add(links.len());
+                                if existing.saturating_add(additional) > MAX_FIRMWARE_ENTRIES {
+                                    staged.push_warning(format!("updater-script contains more than {MAX_FIRMWARE_ENTRIES} symlinks"));
+                                    break;
+                                }
+                                for link in &args[1..] {
+                                    let normalized_link = match normalize_symlink_path(link) {
+                                        Ok(path) => path,
+                                        Err(error) => {
+                                            staged.push_warning(format!(
+                                                "skipped updater-script symlink for an unsafe path ({}): {error}",
+                                                truncate_warning_text(link)
+                                            ));
+                                            continue;
+                                        }
+                                    };
+                                    if normalized_link == "image.json" || normalized_link.starts_with("partitions/") {
+                                        staged.push_warning(format!(
+                                            "skipped updater-script symlink for reserved firmware path {normalized_link}"
+                                        ));
+                                        continue;
+                                    }
+                                    let resolved_target =
+                                        validate_symlink_target(target).and_then(|()| resolve_symlink_target(&normalized_link, target));
+                                    if let Err(error) = resolved_target {
+                                        staged.push_warning(format!(
+                                            "skipped updater-script symlink ({}) with an unsafe target ({}): {error}",
+                                            truncate_warning_text(&normalized_link),
+                                            truncate_warning_text(target)
+                                        ));
+                                        continue;
+                                    }
+                                    links.insert(normalized_link, target.clone());
+                                }
+                            }
+                            index = statement_cursor;
+                            continue;
+                        }
+                        None => {
+                            staged.push_warning("skipped a malformed updater-script symlink statement".to_string());
+                            skip_updater_statement(bytes, &mut statement_cursor);
+                            index = statement_cursor;
+                            continue;
+                        }
+                    }
+                } else {
+                    staged.push_warning("skipped a malformed updater-script symlink statement".to_string());
+                    index = after_keyword;
+                    continue;
+                }
+            }
+        }
+        index += 1;
+    }
+    for (path, target) in links {
+        staged.script_symlinks.push(ImportedSymlink { path, target });
+    }
+}
+
+fn trim_archive_symlink_target(target: &str) -> &str {
+    target.trim_matches(|character| matches!(character, '\0' | '\n' | '\r'))
+}
+
+fn record_archive_symlink(staged: &mut StagedImport, seen_targets: &mut HashSet<String>, normalized: &str, target: &str) -> Result<()> {
+    let Some(mapped) = archive_target(normalized) else {
+        staged.push_warning(format!("skipped non-firmware entry {normalized}"));
+        return Ok(());
+    };
+    if mapped.partition.is_some() {
+        staged.push_warning(format!("skipped symlink for partition image {normalized}"));
+        return Ok(());
+    }
+    if target.is_empty() {
+        staged.push_warning(format!("skipped empty symlink target for {normalized}"));
+        return Ok(());
+    }
+    if !seen_targets.insert(mapped.relative.clone()) {
+        return bail(format!("duplicate firmware archive target {}", mapped.relative));
+    }
+    let link = mapped.relative.trim_start_matches("root/");
+    if let Err(error) = validate_archive_symlink(link, target) {
+        return Err(Error::new(format!("invalid firmware symlink {link}: {error}")));
+    }
+    staged.symlinks.push(ImportedSymlink {
+        path: link.to_string(),
+        target: target.to_string(),
+    });
+    Ok(())
 }
 
 fn write_archive_entry<R: Read>(reader: &mut R, destination: &Path, declared: u64, total: &mut u64) -> Result<u64> {
@@ -1044,7 +1415,27 @@ fn extract_partition_rootfs(
 }
 
 fn finalize_archive_staging(staging: &Path, staged_bytes: &mut u64, staged: &mut StagedImport) -> Result<()> {
-    let mut reserved_paths: HashSet<String> = staged.files.iter().map(|file| file.path.clone()).collect();
+    let mut reserved_paths: HashSet<String> = staged
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .chain(staged.symlinks.iter().map(|link| link.path.clone()))
+        .collect();
+    let mut script_links: BTreeMap<String, String> = BTreeMap::new();
+    for link in std::mem::take(&mut staged.script_symlinks) {
+        script_links.insert(link.path, link.target);
+    }
+    for (path, target) in script_links {
+        if reserved_paths.contains(&path) {
+            staged.push_warning(format!("kept existing firmware entry {path} over updater-script symlink"));
+            continue;
+        }
+        staged.symlinks.push(ImportedSymlink {
+            path: path.clone(),
+            target,
+        });
+        reserved_paths.insert(path);
+    }
     let partitions: Vec<PartitionImage> = staged
         .partitions
         .iter()
