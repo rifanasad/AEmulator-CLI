@@ -1,6 +1,7 @@
 mod support;
 
 use aemu_cli::firmware::{import_firmware, ImportedFile, ImportedFirmware, ImportedSymlink, MAX_FIRMWARE_UPDATER_SCRIPT_BYTES};
+use std::os::unix::fs::PermissionsExt;
 use support::*;
 
 fn imported_file_paths(firmware: &ImportedFirmware) -> Vec<&str> {
