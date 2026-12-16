@@ -5,7 +5,7 @@ use aemu_cli::download::{download_to_cache, fetch_catalog, DownloadRequest, Ureq
 use aemu_cli::emu::elf::Elf;
 use aemu_cli::emu::linux::{self, LinuxState, StdHost};
 use aemu_cli::emu::machine::Machine;
-use aemu_cli::firmware::{import_firmware, ImportedFirmware};
+use aemu_cli::firmware::{import_firmware_with_options, ImportOptions, ImportedFirmware};
 use aemu_cli::{Error, Result};
 use std::path::{Path, PathBuf};
 
@@ -120,14 +120,17 @@ fn rom_command(arguments: &[String]) -> Result<i32> {
             let Some(source) = arguments.get(1) else {
                 return Err(Error::new(rom_usage()));
             };
-            let images_dir = parse_import_images_dir(&arguments[2..])?;
-            let imported = import_firmware(Path::new(source), &images_dir)?;
+            let options = parse_import_options(&arguments[2..])?;
+            let imported = import_firmware_with_options(Path::new(source), &options.images_dir, ImportOptions {
+                expand_sparse: options.expand_sparse,
+            })?;
             print_imported(&imported);
             Ok(0)
         }
         "download" => {
             let options = parse_rom_download_args(&arguments[1..])?;
             let import_after_download = options.import;
+            let expand_sparse = options.expand_sparse;
             let images_dir = options.images_dir.clone().unwrap_or_else(|| options.cache_dir.join("images"));
             let mut last_reported = 0u64;
             let downloaded = download_to_cache(&client, &options.request, &options.cache_dir, &mut |event| {
@@ -142,7 +145,7 @@ fn rom_command(arguments: &[String]) -> Result<i32> {
             println!("{}", downloaded.path.display());
             eprintln!("sha256: {}", downloaded.sha256);
             if import_after_download {
-                let imported = import_firmware(&downloaded.path, &images_dir)?;
+                let imported = import_firmware_with_options(&downloaded.path, &images_dir, ImportOptions { expand_sparse })?;
                 print_imported(&imported);
             }
             Ok(0)
@@ -193,6 +196,7 @@ struct RomDownloadOptions {
     cache_dir: PathBuf,
     import: bool,
     images_dir: Option<PathBuf>,
+    expand_sparse: bool,
 }
 
 fn parse_rom_download_args(arguments: &[String]) -> Result<RomDownloadOptions> {
@@ -202,6 +206,7 @@ fn parse_rom_download_args(arguments: &[String]) -> Result<RomDownloadOptions> {
     let mut cache_dir = None;
     let mut import = false;
     let mut images_dir = None;
+    let mut expand_sparse = false;
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
@@ -220,6 +225,7 @@ fn parse_rom_download_args(arguments: &[String]) -> Result<RomDownloadOptions> {
                 ));
             }
             "--import" => import = true,
+            "--expand" => expand_sparse = true,
             "--images-dir" => {
                 index += 1;
                 images_dir = Some(PathBuf::from(
@@ -234,16 +240,26 @@ fn parse_rom_download_args(arguments: &[String]) -> Result<RomDownloadOptions> {
     let Some(url) = url else {
         return Err(Error::new(rom_usage()));
     };
+    if expand_sparse && !import {
+        return Err(Error::new("--expand requires --import when downloading"));
+    }
     Ok(RomDownloadOptions {
         request: DownloadRequest { url, file_name, sha256 },
         cache_dir: cache_dir.unwrap_or_else(download_cache_dir),
         import,
         images_dir,
+        expand_sparse,
     })
 }
 
-fn parse_import_images_dir(arguments: &[String]) -> Result<PathBuf> {
+struct ImportCliOptions {
+    images_dir: PathBuf,
+    expand_sparse: bool,
+}
+
+fn parse_import_options(arguments: &[String]) -> Result<ImportCliOptions> {
     let mut directory = None;
+    let mut expand_sparse = false;
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
@@ -253,11 +269,15 @@ fn parse_import_images_dir(arguments: &[String]) -> Result<PathBuf> {
                     arguments.get(index).ok_or_else(|| Error::new("--images-dir needs a value"))?,
                 ));
             }
+            "--expand" => expand_sparse = true,
             _ => return Err(Error::new(rom_usage())),
         }
         index += 1;
     }
-    Ok(directory.unwrap_or_else(default_images_dir))
+    Ok(ImportCliOptions {
+        images_dir: directory.unwrap_or_else(default_images_dir),
+        expand_sparse,
+    })
 }
 
 fn default_images_dir() -> PathBuf {
@@ -286,7 +306,7 @@ fn download_cache_dir() -> PathBuf {
 }
 
 fn rom_usage() -> &'static str {
-    "usage: aemu rom list\n       aemu rom search <terms...>\n       aemu rom import <path> [--images-dir DIR]\n       aemu rom download <url> [--sha256 HEX] [--name FILE] [--cache-dir DIR] [--import] [--images-dir DIR]"
+    "usage: aemu rom list\n       aemu rom search <terms...>\n       aemu rom import <path> [--images-dir DIR] [--expand]\n       aemu rom download <url> [--sha256 HEX] [--name FILE] [--cache-dir DIR] [--import] [--expand] [--images-dir DIR]"
 }
 
 fn usage() -> &'static str {
@@ -297,8 +317,8 @@ fn usage() -> &'static str {
         "  aemu exec [--max-steps N] <path> [guest arguments...]\n",
         "  aemu rom list\n",
         "  aemu rom search <terms...>\n",
-        "  aemu rom import <path> [--images-dir DIR]\n",
-        "  aemu rom download <url> [--sha256 HEX] [--name FILE] [--cache-dir DIR] [--import] [--images-dir DIR]\n\n",
+        "  aemu rom import <path> [--images-dir DIR] [--expand]\n",
+        "  aemu rom download <url> [--sha256 HEX] [--name FILE] [--cache-dir DIR] [--import] [--expand] [--images-dir DIR]\n\n",
         "exec runs an AArch64 ELF and forwards argv; the guest dynamic linker performs its own relocations."
     )
 }
@@ -354,9 +374,11 @@ mod tests {
 
     #[test]
     fn import_arguments_accept_a_custom_images_directory_and_reject_unknown_flags() {
-        let directory = parse_import_images_dir(&strings(&["--images-dir", "/tmp/custom-images"])).unwrap();
-        assert_eq!(PathBuf::from("/tmp/custom-images"), directory);
-        assert!(parse_import_images_dir(&strings(&["--images-dir"])).is_err());
-        assert!(parse_import_images_dir(&strings(&["--unknown"])).is_err());
+        let options = parse_import_options(&strings(&["--images-dir", "/tmp/custom-images", "--expand"])).unwrap();
+        assert_eq!(PathBuf::from("/tmp/custom-images"), options.images_dir);
+        assert!(options.expand_sparse);
+        assert!(parse_import_options(&strings(&["--images-dir"])).is_err());
+        assert!(parse_import_options(&strings(&["--unknown"])).is_err());
+        assert!(parse_rom_download_args(&strings(&["https://example.com/rom.zip", "--expand"])).is_err());
     }
 }

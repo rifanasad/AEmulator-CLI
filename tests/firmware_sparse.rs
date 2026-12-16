@@ -1,4 +1,7 @@
-use aemu_cli::firmware::{expand_android_sparse, import_img, validate_android_sparse, AndroidSparseSummary, PartitionImage};
+use aemu_cli::firmware::{
+    expand_android_sparse, import_firmware_with_options, import_img, import_img_with_options, validate_android_sparse,
+    AndroidSparseSummary, ImportOptions, PartitionImage,
+};
 use std::path::{Path, PathBuf};
 
 fn temporary_directory(name: &str) -> PathBuf {
@@ -139,6 +142,35 @@ fn expand_android_sparse_removes_the_destination_when_validation_fails() {
     std::fs::write(&destination, b"stale").unwrap();
     assert!(expand_android_sparse(&source, &destination).is_err());
     assert!(!destination.exists());
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn import_img_can_expand_sparse_partitions_on_request() {
+    let directory = temporary_directory("expand-import");
+    let source = directory.join("system.img");
+    std::fs::write(&source, sparse_image(16, 2, &[(0xCAC1, 2, (1..=32).collect())])).unwrap();
+    let imported = import_img_with_options(&source, &directory.join("images"), ImportOptions { expand_sparse: true }).unwrap();
+    assert_eq!(32, imported.partitions[0].size);
+    assert_eq!((1..=32).collect::<Vec<u8>>(), std::fs::read(imported.root.join("partitions/system.img")).unwrap());
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
+fn archive_import_can_expand_sparse_partitions_on_request() {
+    let directory = temporary_directory("expand-archive");
+    let sparse = sparse_image(16, 2, &[(0xCAC1, 2, (1..=32).collect())]);
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_path("system.img.md5").unwrap();
+    header.set_size(sparse.len() as u64);
+    header.set_cksum();
+    builder.append(&header, sparse.as_slice()).unwrap();
+    let archive = directory.join("factory.tar");
+    std::fs::write(&archive, builder.into_inner().unwrap()).unwrap();
+    let imported = import_firmware_with_options(&archive, &directory.join("images"), ImportOptions { expand_sparse: true }).unwrap();
+    assert_eq!(32, imported.partitions[0].size);
+    assert_eq!((1..=32).collect::<Vec<u8>>(), std::fs::read(imported.root.join("partitions/system.img")).unwrap());
     let _ = std::fs::remove_dir_all(directory);
 }
 

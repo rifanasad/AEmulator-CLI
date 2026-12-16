@@ -44,6 +44,11 @@ pub struct ImportedFile {
     pub size: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImportOptions {
+    pub expand_sparse: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedFirmware {
     pub root: PathBuf,
@@ -505,6 +510,10 @@ fn hex_digest(bytes: &[u8]) -> String {
 
 /// Import one raw IMG into a staged normalized layout. Other archive formats share this staging contract later.
 pub fn import_img(source: &Path, images_dir: &Path) -> Result<ImportedFirmware> {
+    import_img_with_options(source, images_dir, ImportOptions::default())
+}
+
+pub fn import_img_with_options(source: &Path, images_dir: &Path, options: ImportOptions) -> Result<ImportedFirmware> {
     let metadata = source.metadata()?;
     if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_FIRMWARE_FILE_BYTES {
         return bail(format!(
@@ -513,7 +522,7 @@ pub fn import_img(source: &Path, images_dir: &Path) -> Result<ImportedFirmware> 
         ));
     }
     let (staging, final_root) = staging_directory(images_dir)?;
-    let result = import_img_to_staging(source, &staging);
+    let result = import_img_to_staging(source, &staging, options.expand_sparse);
     match result {
         Ok((partitions, warnings)) => {
             let outcome = (|| {
@@ -538,7 +547,7 @@ pub fn import_img(source: &Path, images_dir: &Path) -> Result<ImportedFirmware> 
     }
 }
 
-fn import_img_to_staging(source: &Path, staging: &Path) -> Result<(Vec<PartitionImage>, Vec<String>)> {
+fn import_img_to_staging(source: &Path, staging: &Path, expand_sparse: bool) -> Result<(Vec<PartitionImage>, Vec<String>)> {
     let source_name = source
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("system.img"))
@@ -554,6 +563,15 @@ fn import_img_to_staging(source: &Path, staging: &Path) -> Result<(Vec<Partition
     if format == ImageFormat::AndroidSparse {
         validate_android_sparse(&destination)?;
     }
+    let (bytes, format) = if expand_sparse && format == ImageFormat::AndroidSparse {
+        let expanded = destination.with_extension("expanded.img");
+        expand_android_sparse(&destination, &expanded)?;
+        std::fs::remove_file(&destination)?;
+        std::fs::rename(&expanded, &destination)?;
+        (destination.metadata()?.len(), detect_image_format(&destination)?)
+    } else {
+        (bytes, format)
+    };
     let mut warnings = Vec::new();
     if format == ImageFormat::Unknown {
         warnings.push("image format is not ext4, Android sparse, or Android boot; stored without a bootability claim".to_string());
@@ -631,14 +649,18 @@ fn write_image_json(staging: &Path, files: &[ImportedFile], partitions: &[Partit
 
 /// Detect and import ZIP, TAR/Odin (including MD5 variants), or a raw IMG into one normalized staging layout.
 pub fn import_firmware(source: &Path, images_dir: &Path) -> Result<ImportedFirmware> {
+    import_firmware_with_options(source, images_dir, ImportOptions::default())
+}
+
+pub fn import_firmware_with_options(source: &Path, images_dir: &Path, options: ImportOptions) -> Result<ImportedFirmware> {
     let (archive, limit, _) = verify_md5_source(source)?;
     if has_zip_magic(&archive)? {
-        return import_archive(&archive, images_dir, limit, ArchiveKind::Zip);
+        return import_archive(&archive, images_dir, limit, ArchiveKind::Zip, options.expand_sparse);
     }
     if has_tar_magic(&archive)? || is_tar_name(&archive) {
-        return import_archive(&archive, images_dir, limit, ArchiveKind::Tar);
+        return import_archive(&archive, images_dir, limit, ArchiveKind::Tar, options.expand_sparse);
     }
-    import_img(&archive, images_dir)
+    import_img_with_options(&archive, images_dir, options)
 }
 
 #[derive(Clone, Copy)]
@@ -647,11 +669,17 @@ enum ArchiveKind {
     Tar,
 }
 
-fn import_archive(source: &Path, images_dir: &Path, limit: Option<u64>, kind: ArchiveKind) -> Result<ImportedFirmware> {
+fn import_archive(
+    source: &Path,
+    images_dir: &Path,
+    limit: Option<u64>,
+    kind: ArchiveKind,
+    expand_sparse: bool,
+) -> Result<ImportedFirmware> {
     let (staging, final_root) = staging_directory(images_dir)?;
     let result = match kind {
-        ArchiveKind::Zip => import_zip_to_staging(source, &staging),
-        ArchiveKind::Tar => import_tar_to_staging(source, &staging, limit),
+        ArchiveKind::Zip => import_zip_to_staging(source, &staging, expand_sparse),
+        ArchiveKind::Tar => import_tar_to_staging(source, &staging, limit, expand_sparse),
     };
     match result {
         Ok((files, partitions, warnings)) => {
@@ -679,7 +707,7 @@ fn import_archive(source: &Path, images_dir: &Path, limit: Option<u64>, kind: Ar
 
 type StagedImport = (Vec<ImportedFile>, Vec<PartitionImage>, Vec<String>);
 
-fn import_zip_to_staging(source: &Path, staging: &Path) -> Result<StagedImport> {
+fn import_zip_to_staging(source: &Path, staging: &Path, expand_sparse: bool) -> Result<StagedImport> {
     let file = std::fs::File::open(source)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|error| Error::new(format!("invalid ZIP firmware: {error}")))?;
     if archive.len() > MAX_FIRMWARE_ENTRIES {
@@ -711,13 +739,13 @@ fn import_zip_to_staging(source: &Path, staging: &Path) -> Result<StagedImport> 
         let declared = entry.size();
         let destination = staging.join(&target.relative);
         let bytes = write_archive_entry(&mut entry, &destination, declared, &mut total)?;
-        record_staged_entry(staging, target, bytes, &mut files, &mut partitions)?;
+        record_staged_entry(staging, target, bytes, expand_sparse, &mut files, &mut partitions)?;
     }
     validate_staged_firmware(&files, &partitions)?;
     Ok((files, partitions, warnings))
 }
 
-fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>) -> Result<StagedImport> {
+fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>, expand_sparse: bool) -> Result<StagedImport> {
     let file = std::fs::File::open(source)?;
     let reader: Box<dyn Read> = match limit {
         Some(limit) => Box::new(file.take(limit)),
@@ -756,7 +784,7 @@ fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>) -> R
         let declared = entry.size();
         let destination = staging.join(&target.relative);
         let bytes = write_archive_entry(&mut entry, &destination, declared, &mut total)?;
-        record_staged_entry(staging, target, bytes, &mut files, &mut partitions)?;
+        record_staged_entry(staging, target, bytes, expand_sparse, &mut files, &mut partitions)?;
     }
     validate_staged_firmware(&files, &partitions)?;
     Ok((files, partitions, warnings))
@@ -850,15 +878,26 @@ fn record_staged_entry(
     staging: &Path,
     target: ArchiveTarget,
     bytes: u64,
+    expand_sparse: bool,
     files: &mut Vec<ImportedFile>,
     partitions: &mut Vec<PartitionImage>,
 ) -> Result<()> {
     if let Some(partition) = target.partition {
-        let format = detect_image_format(&staging.join(&target.relative))?;
+        let destination = staging.join(&target.relative);
+        let mut format = detect_image_format(&destination)?;
+        let mut size = bytes;
+        if expand_sparse && format == ImageFormat::AndroidSparse {
+            let expanded = destination.with_extension("expanded.img");
+            expand_android_sparse(&destination, &expanded)?;
+            std::fs::remove_file(&destination)?;
+            std::fs::rename(&expanded, &destination)?;
+            size = destination.metadata()?.len();
+            format = detect_image_format(&destination)?;
+        }
         partitions.push(PartitionImage {
             name: partition,
             path: target.relative,
-            size: bytes,
+            size,
             format,
         });
     } else {
