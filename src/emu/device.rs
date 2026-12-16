@@ -4,6 +4,10 @@
 use crate::error::{bail, Result};
 
 pub const MAX_FRAMEBUFFER_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_DEVICE_STREAM_BYTES: usize = 16 * 1024 * 1024;
+pub const PROPERTY_NAME_MAX: usize = 32;
+pub const PROPERTY_VALUE_MAX: usize = 92;
+pub const MAX_PROPERTIES: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelFormat {
@@ -138,6 +142,110 @@ impl FrameBuffer {
     }
 }
 
+/// A bounded virtual UART. The shell drains or logs `output`; `input` is scriptable for guest reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SerialConsole {
+    output: Vec<u8>,
+    input: Vec<u8>,
+}
+
+impl SerialConsole {
+    pub const fn new() -> Self {
+        Self {
+            output: Vec::new(),
+            input: Vec::new(),
+        }
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
+        let output_total = self
+            .output
+            .len()
+            .checked_add(bytes.len())
+            .ok_or_else(|| crate::Error::new("virtual UART output length wraps around"))?;
+        if output_total > MAX_DEVICE_STREAM_BYTES {
+            return bail("virtual UART output exceeds the byte limit");
+        }
+        self.output.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    pub fn read(&mut self, output: &mut [u8]) -> usize {
+        let count = output.len().min(self.input.len());
+        output[..count].copy_from_slice(&self.input[..count]);
+        self.input.drain(..count);
+        count
+    }
+
+    pub fn push_input(&mut self, bytes: &[u8]) -> Result<()> {
+        let input_total = self
+            .input
+            .len()
+            .checked_add(bytes.len())
+            .ok_or_else(|| crate::Error::new("virtual UART input length wraps around"))?;
+        if input_total > MAX_DEVICE_STREAM_BYTES {
+            return bail("virtual UART input exceeds the byte limit");
+        }
+        self.input.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    pub fn output(&self) -> &[u8] {
+        &self.output
+    }
+
+    pub fn clear_output(&mut self) {
+        self.output.clear();
+    }
+}
+
+/// Bounded Android-style property store. Names are key-shaped, values are non-empty printable strings without NUL.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PropertyStore {
+    properties: std::collections::BTreeMap<String, String>,
+}
+
+impl PropertyStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set(&mut self, name: &str, value: &str) -> Result<()> {
+        if name.is_empty() || name.len() > PROPERTY_NAME_MAX {
+            return bail("property name is empty or longer than 32 bytes");
+        }
+        if !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        {
+            return bail("property name contains an unsupported character");
+        }
+        if value.is_empty() || value.len() > PROPERTY_VALUE_MAX {
+            return bail("property value is empty or longer than 92 bytes");
+        }
+        if value.bytes().any(|byte| byte == 0 || byte == b'\n') {
+            return bail("property value contains NUL or newline");
+        }
+        if !self.properties.contains_key(name) && self.properties.len() >= MAX_PROPERTIES {
+            return bail("property store has reached its 1024-entry limit");
+        }
+        self.properties.insert(name.to_string(), value.to_string());
+        Ok(())
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.properties.get(name).map(String::as_str)
+    }
+
+    pub fn len(&self) -> usize {
+        self.properties.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.properties.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,5 +284,46 @@ mod tests {
         assert!(fb.pixel_argb(2, 0).is_err());
         assert!(fb.pixel_argb(0, 2).is_err());
         assert_eq!(8, fb.bytes().len());
+    }
+
+    #[test]
+    fn serial_uart_bounds_logs_and_scripted_input() {
+        let mut serial = SerialConsole::new();
+        serial.write(b"console ready\n").unwrap();
+        assert_eq!(b"console ready\n", serial.output());
+        serial.clear_output();
+        assert!(serial.output().is_empty());
+        serial.push_input(b"> command\n").unwrap();
+        let mut buffer = [0u8; 4];
+        assert_eq!(4, serial.read(&mut buffer));
+        assert_eq!(b"> co", &buffer);
+        let mut rest = [0u8; 8];
+        assert_eq!(6, serial.read(&mut rest));
+        assert_eq!(b"mmand\n", &rest[..6]);
+        let oversized = vec![0u8; MAX_DEVICE_STREAM_BYTES + 1];
+        assert!(serial.push_input(&oversized).is_err());
+        assert!(serial.write(&oversized).is_err());
+    }
+
+    #[test]
+    fn property_store_enforces_android_shape_and_limits() {
+        let mut properties = PropertyStore::new();
+        let mut limited = PropertyStore::new();
+        properties.set("sys.boot_completed", "1").unwrap();
+        properties.set("ro.debuggable", "0").unwrap();
+        assert_eq!(Some("1"), properties.get("sys.boot_completed"));
+        assert_eq!(2, properties.len());
+        assert!(properties.set("bad name", "x").is_err());
+        assert!(properties.set("too.long.name.with.more.than.thirtytwo.bytes", "x").is_err());
+        assert!(properties.set("bad\0name", "x").is_err());
+        assert!(properties.set("empty.value", "").is_err());
+        assert!(properties.set("too.long.value", &"x".repeat(PROPERTY_VALUE_MAX + 1)).is_err());
+        assert!(properties.set("bad.value", "line\nbreak").is_err());
+        for index in 0..MAX_PROPERTIES {
+            assert!(limited.set(&format!("prop.{index}"), "1").is_ok());
+        }
+        assert_eq!(MAX_PROPERTIES, limited.len());
+        assert!(limited.set("prop.overflowing", "1").is_err());
+        assert_eq!(2, properties.len());
     }
 }
