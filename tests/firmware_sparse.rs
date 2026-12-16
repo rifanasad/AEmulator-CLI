@@ -152,7 +152,10 @@ fn import_img_can_expand_sparse_partitions_on_request() {
     std::fs::write(&source, sparse_image(16, 2, &[(0xCAC1, 2, (1..=32).collect())])).unwrap();
     let imported = import_img_with_options(&source, &directory.join("images"), ImportOptions { expand_sparse: true }).unwrap();
     assert_eq!(32, imported.partitions[0].size);
-    assert_eq!((1..=32).collect::<Vec<u8>>(), std::fs::read(imported.root.join("partitions/system.img")).unwrap());
+    assert_eq!(
+        (1..=32).collect::<Vec<u8>>(),
+        std::fs::read(imported.root.join("partitions/system.img")).unwrap()
+    );
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -170,7 +173,10 @@ fn archive_import_can_expand_sparse_partitions_on_request() {
     std::fs::write(&archive, builder.into_inner().unwrap()).unwrap();
     let imported = import_firmware_with_options(&archive, &directory.join("images"), ImportOptions { expand_sparse: true }).unwrap();
     assert_eq!(32, imported.partitions[0].size);
-    assert_eq!((1..=32).collect::<Vec<u8>>(), std::fs::read(imported.root.join("partitions/system.img")).unwrap());
+    assert_eq!(
+        (1..=32).collect::<Vec<u8>>(),
+        std::fs::read(imported.root.join("partitions/system.img")).unwrap()
+    );
     let _ = std::fs::remove_dir_all(directory);
 }
 

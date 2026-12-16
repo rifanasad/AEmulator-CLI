@@ -121,9 +121,13 @@ fn rom_command(arguments: &[String]) -> Result<i32> {
                 return Err(Error::new(rom_usage()));
             };
             let options = parse_import_options(&arguments[2..])?;
-            let imported = import_firmware_with_options(Path::new(source), &options.images_dir, ImportOptions {
-                expand_sparse: options.expand_sparse,
-            })?;
+            let imported = import_firmware_with_options(
+                Path::new(source),
+                &options.images_dir,
+                ImportOptions {
+                    expand_sparse: options.expand_sparse,
+                },
+            )?;
             print_imported(&imported);
             Ok(0)
         }
