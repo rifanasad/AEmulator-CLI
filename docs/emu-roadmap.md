@@ -108,8 +108,12 @@ akan menjadi kernel yang benar.
   membuka snapshot read-only karakter device; snapshot deterministik `name=value\n`, karakter kontrol pada value
   ditolak, write/lseek/pread gagal dengan `EBADF`/`ESPIPE`, dan read tidak menyentuh host. Total test 181. Ini
   permukaan kompatibilitas bounded, bukan property area Android penuh.
+  Input event node dasar hijau pada run **49926173876** (commit `c1d30b5`): path exact `/dev/input/event0` membuka
+  antrian evdev host-seeded read-only. Event 24-byte AArch64 (`timeval` + type/code/value) hanya dikirim sebagai
+  record utuh, batas antrian 4.096, timestamp bounded, write ditolak, dan `lseek`/`pread` tetap `ESPIPE`; total
+  test 183. Ini belum mencakup evdev `ioctl` capability query atau bus input penuh.
   **E6 belum selesai**: analyzer/`image.json` bootable, bus device/console/fb0/input penuh,
-  `ioctl`/mmap device, input event node, dan snapshot belum ada.
+  `ioctl`/mmap device, dan snapshot belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

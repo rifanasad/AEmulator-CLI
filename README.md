@@ -35,8 +35,8 @@ The released `main` branch remains the separate machine-control CLI. This branch
   extraction, archive/updater-script symlink metadata, and bounded updater-script mode rules (`set_perm`,
   `set_perm_recursive`, `set_metadata`, and `set_metadata_recursive`) are present; modes apply only to staged regular
   files, map partition layout prefixes, and never follow host symlinks. The property store is guest-visible as a
-  bounded read-only `/dev/__properties__` snapshot. Boot/ramdisk analysis and the full device bus/input path remain
-  unfinished.
+  bounded read-only `/dev/__properties__` snapshot, and `/dev/input/event0` exposes whole 24-byte host-seeded evdev
+  records. Boot/ramdisk analysis, evdev ioctls, and the full device bus/input path remain unfinished.
   Imported `image.json` is staging metadata and sets `bootable: false`.
 
 See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
@@ -156,6 +156,11 @@ Property-store guest visibility is green in run
 [49924555862](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49924555862) at commit `0f80bc6`, bringing
 the suite to 181 tests; that run proves the exact `/dev/__properties__` path opens a deterministic read-only
 character-device snapshot, control-character values are rejected, writes fail, and `lseek`/`pread` return `ESPIPE`.
+The basic input event node is green in run
+[49926173876](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49926173876) at commit `c1d30b5`, bringing
+the suite to 183 tests; that run proves `/dev/input/event0` drains bounded host-seeded AArch64 evdev records as
+whole 24-byte events, denies guest writes, and keeps `lseek`/`pread` at `ESPIPE`. It does not yet provide evdev
+capability ioctls or the full device bus.
 E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, and no device `ioctl`/mmap or
 full device bus/input yet.
 E4 was verified in run
