@@ -435,7 +435,7 @@ fn import_zip_to_staging(source: &Path, staging: &Path) -> Result<StagedImport> 
         let declared = entry.size();
         let destination = staging.join(&target.relative);
         let bytes = write_archive_entry(&mut entry, &destination, declared, &mut total)?;
-        record_staged_entry(&staging, target, bytes, &mut files, &mut partitions)?;
+        record_staged_entry(staging, target, bytes, &mut files, &mut partitions)?;
     }
     validate_staged_firmware(&files, &partitions)?;
     Ok((files, partitions, warnings))
@@ -480,7 +480,7 @@ fn import_tar_to_staging(source: &Path, staging: &Path, limit: Option<u64>) -> R
         let declared = entry.size();
         let destination = staging.join(&target.relative);
         let bytes = write_archive_entry(&mut entry, &destination, declared, &mut total)?;
-        record_staged_entry(&staging, target, bytes, &mut files, &mut partitions)?;
+        record_staged_entry(staging, target, bytes, &mut files, &mut partitions)?;
     }
     validate_staged_firmware(&files, &partitions)?;
     Ok((files, partitions, warnings))
