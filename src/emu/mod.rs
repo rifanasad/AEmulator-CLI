@@ -1,6 +1,7 @@
 //! The dependency-free execution core.
 
 pub mod cpu;
+pub mod device;
 pub mod elf;
 pub mod linux;
 pub mod machine;
