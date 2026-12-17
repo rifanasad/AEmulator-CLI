@@ -201,8 +201,7 @@ fn decode_devices(input: &mut Reader<'_>) -> Result<crate::emu::device::Devices>
     devices.framebuffer = framebuffer;
 
     let properties = input.bytes()?;
-    let property_text = String::from_utf8(properties)
-        .map_err(|_| crate::Error::new("snapshot property snapshot is not valid UTF-8"))?;
+    let property_text = String::from_utf8(properties).map_err(|_| crate::Error::new("snapshot property snapshot is not valid UTF-8"))?;
     for line in property_text.lines() {
         let Some((name, value)) = line.split_once('=') else {
             return bail(format!("snapshot property line '{line}' has no '=' separator"));
@@ -489,7 +488,10 @@ mod tests {
         let mut file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
 
         let truncated = file[..file.len() - 1].to_vec();
-        assert!(CoreSnapshot::from_bytes(&truncated).is_err(), "a truncated snapshot must not decode");
+        assert!(
+            CoreSnapshot::from_bytes(&truncated).is_err(),
+            "a truncated snapshot must not decode"
+        );
         let corrupt_length = file.len();
         file.push(0);
         assert!(CoreSnapshot::from_bytes(&file).is_err(), "trailing bytes must not decode");

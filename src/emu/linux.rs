@@ -4,8 +4,8 @@
 //! failure). The CPU core stays pure: every host effect goes through the [`Host`] trait, so tests use
 //! [`MemoryHost`] while the real binary uses [`StdHost`].
 
-use crate::emu::cpu::aarch64::Registers;
 use crate::emu::codec::{Reader, Writer};
+use crate::emu::cpu::aarch64::Registers;
 use crate::emu::device::{
     DeviceAccess, DeviceEntry, DeviceKind, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, FBIOPAN_DISPLAY, FBIOPUT_VSCREENINFO,
     FB_VAR_SCREENINFO_SIZE,
@@ -196,8 +196,7 @@ impl LinuxState {
         let next_tid = input.u64()?;
         let vtime_ns = input.u64()?;
         let rng = input.u64()?;
-        let count = usize::try_from(input.u32()?)
-            .map_err(|_| Error::new("snapshot thread count exceeds the address space"))?;
+        let count = usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot thread count exceeds the address space"))?;
         if count > crate::emu::snapshot::MAX_SNAPSHOT_THREADS {
             return bail(format!(
                 "snapshot thread count {count} exceeds the {}-thread limit",

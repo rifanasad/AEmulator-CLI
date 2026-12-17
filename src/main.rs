@@ -155,7 +155,11 @@ fn snapshot_command(arguments: &[String]) -> Result<i32> {
             let machine = snapshot.machine();
             println!("snapshot file: {} bytes", file_bytes.len());
             println!("guest pages: {}", machine.mem.allocated_pages());
-            println!("framebuffer: {}x{}", machine.devices.framebuffer.width(), machine.devices.framebuffer.height());
+            println!(
+                "framebuffer: {}x{}",
+                machine.devices.framebuffer.width(),
+                machine.devices.framebuffer.height()
+            );
             println!("console output: {} bytes", machine.devices.console.output().len());
             println!("properties: {}", machine.devices.properties.len());
             println!("input events: {}", machine.devices.input.len());

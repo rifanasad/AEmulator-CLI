@@ -230,8 +230,7 @@ impl Memory {
     /// Decodes a page map. Page addresses must be page aligned, permissions must be known, and every page must
     /// carry exactly one mapped page of bytes.
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self> {
-        let count = usize::try_from(input.u32()?)
-            .map_err(|_| Error::new("snapshot page count exceeds the address space"))?;
+        let count = usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot page count exceeds the address space"))?;
         if count > crate::emu::snapshot::MAX_SNAPSHOT_PAGES {
             return bail(format!(
                 "snapshot page count {count} exceeds the {}-page limit",

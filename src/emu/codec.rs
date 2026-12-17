@@ -96,15 +96,11 @@ impl<'a> Reader<'a> {
     }
 
     pub(crate) fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_le_bytes(
-            self.take(CODEC_U64_SIZE)?.try_into().expect("eight bytes"),
-        ))
+        Ok(u64::from_le_bytes(self.take(CODEC_U64_SIZE)?.try_into().expect("eight bytes")))
     }
 
     pub(crate) fn i64(&mut self) -> Result<i64> {
-        Ok(i64::from_le_bytes(
-            self.take(CODEC_U64_SIZE)?.try_into().expect("eight bytes"),
-        ))
+        Ok(i64::from_le_bytes(self.take(CODEC_U64_SIZE)?.try_into().expect("eight bytes")))
     }
 
     pub(crate) fn boolean(&mut self) -> Result<bool> {
@@ -183,3 +179,4 @@ mod tests {
         assert!(reader.finish().is_err());
     }
 }
+
