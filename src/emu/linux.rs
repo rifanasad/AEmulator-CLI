@@ -6,7 +6,7 @@
 
 use crate::emu::cpu::aarch64::Registers;
 use crate::emu::device::{DeviceAccess, DeviceEntry, DeviceKind, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO};
-use crate::emu::device::{InputDevice, EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME};
+use crate::emu::device::{InputDevice, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME};
 use crate::emu::fd::FdAllocator;
 use crate::emu::machine::{Machine, Stop};
 use crate::emu::memory::{READ, WRITE};
