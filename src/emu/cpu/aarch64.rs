@@ -62,8 +62,8 @@ impl Registers {
     /// Snapshot codec for the architectural register state: 31 integer words, 32 NEON pairs, sp/pc/tpidr, PSTATE
     /// bits, and the optional exclusive address. Register 31 is XZR and is not encoded.
     pub(crate) fn encode(&self, out: &mut Writer) {
-        for index in 0..31 {
-            out.u64(self.x[index]);
+        for word in &self.x {
+            out.u64(*word);
         }
         for vector in &self.v {
             out.u64(vector[0]);
@@ -84,13 +84,12 @@ impl Registers {
 
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self> {
         let mut registers = Self::new();
-        for index in 0..31 {
-            registers.x[index] = input.u64()?;
+        for word in registers.x.iter_mut() {
+            *word = input.u64()?;
         }
-        for index in 0..32 {
-            let low = input.u64()?;
-            let high = input.u64()?;
-            registers.v[index] = [low, high];
+        for vector in registers.v.iter_mut() {
+            vector[0] = input.u64()?;
+            vector[1] = input.u64()?;
         }
         registers.sp = input.u64()?;
         registers.pc = input.u64()?;
