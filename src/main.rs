@@ -395,18 +395,28 @@ mod tests {
         values.iter().map(|value| value.to_string()).collect()
     }
 
-    #[path = "../../tests/guest/programs.rs"]
-    mod guest;
     use aemu_cli::emu::console::ConsoleState;
+    use aemu_cli::emu::memory::{Memory, EXEC, READ, WRITE};
 
     fn console_test_machine() -> Machine {
-        let mut memory = aemu_cli::emu::memory::Memory::new();
-        memory.map(0x1000, 0x1000, aemu_cli::emu::memory::READ | aemu_cli::emu::memory::EXEC).unwrap();
-        memory.map(0x3000, 0x1000, aemu_cli::emu::memory::READ | aemu_cli::emu::memory::WRITE).unwrap();
-        memory.map(0x8000, 0x1000, aemu_cli::emu::memory::READ | aemu_cli::emu::memory::WRITE).unwrap();
-        let code: Vec<u8> = guest::HELLO.iter().flat_map(|word| word.to_le_bytes()).collect();
-        memory.initialize(0x1000, &code).unwrap();
-        memory.initialize(guest::HELLO_STRING_ADDR, &guest::HELLO_STRING).unwrap();
+        let mut memory = Memory::new();
+        memory.map(0x1000, 0x1000, READ | EXEC).unwrap();
+        memory.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        memory.map(0x8000, 0x1000, READ | WRITE).unwrap();
+        // movz x8, #64; movz x0, #1; movz x1, #0x3000; movz x2, #6; svc #0; movz x8, #93; movz x0, #42; svc #0
+        let code = [
+            0xD2800808u32,
+            0xD2800020,
+            0xD2860001,
+            0xD28000C2,
+            0xD4000001,
+            0xD2800BA8,
+            0xD2800540,
+            0xD4000001,
+        ];
+        let bytes: Vec<u8> = code.into_iter().flat_map(|word| word.to_le_bytes()).collect();
+        memory.initialize(0x1000, &bytes).unwrap();
+        memory.initialize(0x3000, b"hello\n").unwrap();
         Machine::new(memory, 0x1000, 0x8000)
     }
 
