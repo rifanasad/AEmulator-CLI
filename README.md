@@ -208,9 +208,14 @@ suite at 213 tests and adds `tests/guest/e6_devices.c`, which opens `/dev/graphi
 `/dev/console`, and `/dev/__properties__` through raw syscalls, reads exact `fb_var_screeninfo`/`fb_fix_screeninfo`
 and evdev identity, writes an RGB565 red pixel to fb0 and reads the same bytes back through a second lease, writes
 the virtual UART, reads the empty property snapshot, prints `devices ok`, and exits 0 after 392 instructions.
-Persistent snapshots remain absent.
-E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no mutating framebuffer
-ioctls, no shared-live framebuffer mapping, no persistent snapshot CLI, and no full device bus/input yet.
+Strict mutating framebuffer ioctls are green in run
+[50103281598](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50103281598) at commit `315ae43`, bringing
+the suite to 216 tests; `FBIOPUT_VSCREENINFO` accepts only the exact current geometry and copies the identical var
+back, every other var is `EINVAL`, `FBIOPAN_DISPLAY` always fails with `EINVAL` because the virtual surface has no
+pan operation, bad pointers fault before validation, other devices report `ENOTTY`, unknown descriptors report
+`EBADF`, and no request mutates the framebuffer. Persistent snapshots remain absent.
+E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no shared-live framebuffer
+mapping, no persistent snapshot CLI, and no full device bus/input yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

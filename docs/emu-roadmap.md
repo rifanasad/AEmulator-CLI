@@ -155,8 +155,14 @@ akan menjadi kernel yang benar.
   E3/E4/E5 tetap hijau. Ini bukti "init userspace kecil (bukan Android) memakai devices lewat syscall" dan
   "framebuffer menampilkan pola yang ditulis guest" sesuai bukti E6; bukti host-side bytes tetap berada di
   `tests/device_syscalls.rs`.
+  Ioctl mutating framebuffer hijau pada run **50103281598** (commit `315ae43`): `FBIOPUT_VSCREENINFO` hanya menerima
+  geometri eksak yang dilaporkan permukaan virtual (byte-for-byte termasuk `activate`) dan menyalin var identik
+  kembali seperti kernel; var lain `EINVAL`. `FBIOPAN_DISPLAY` selalu `EINVAL` karena permukaan virtual tidak punya
+  op pan (kernel `fb_pan_display` menolak driver tanpa pan op). Pointer invalid `EFAULT` sebelum validasi, device
+  lain `ENOTTY`, fd asing `EBADF`, request ber-encode size/direction gagal closed, dan tidak ada request yang
+  mengubah framebuffer; total test 216, binary 3.003.016 byte. Ini permukaan mutating bounded, bukan double-buffer.
   **E6 belum selesai**: boot-plan/bootability analyzer, bus device/console/fb0/input penuh,
-  ioctl mutasi, snapshot persisten, dan framebuffer shared-live belum ada.
+  snapshot persisten, dan framebuffer shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
