@@ -35,7 +35,7 @@ pub enum Stop {
     StepLimit,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Machine {
     pub regs: Registers,
     pub mem: Memory,

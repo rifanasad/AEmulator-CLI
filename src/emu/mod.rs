@@ -7,3 +7,4 @@ pub mod fd;
 pub mod linux;
 pub mod machine;
 pub mod memory;
+pub mod snapshot;

@@ -251,6 +251,10 @@ impl SerialConsole {
         &self.output
     }
 
+    pub fn pending_input(&self) -> &[u8] {
+        &self.input
+    }
+
     pub fn clear_output(&mut self) {
         self.output.clear();
     }
@@ -313,6 +317,14 @@ impl PropertyStore {
             bytes.push(b'\n');
         }
         bytes
+    }
+
+    /// Exact size of [`Self::snapshot`] without allocating the serialized bytes.
+    pub fn snapshot_len(&self) -> usize {
+        self.properties
+            .iter()
+            .map(|(name, value)| name.len() + 1 + value.len() + 1)
+            .sum()
     }
 }
 
@@ -402,6 +414,10 @@ impl InputDevice {
 
     pub fn is_empty(&self) -> bool {
         self.events.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.events.clear();
     }
 }
 

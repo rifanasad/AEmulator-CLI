@@ -9,7 +9,7 @@ pub const WRITE: u8 = 2;
 pub const EXEC: u8 = 4;
 const ALL_PERMISSIONS: u8 = READ | WRITE | EXEC;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Page {
     data: Vec<u8>,
     permissions: u8,
@@ -26,7 +26,7 @@ impl Page {
 
 /// Only touched guest pages consume host memory. Mapping overlapping pages adds their permissions, which is useful
 /// for adjacent ELF segments; unmapping removes whole pages in the requested range.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Memory {
     pages: BTreeMap<u64, Page>,
 }
