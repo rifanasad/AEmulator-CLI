@@ -1241,8 +1241,9 @@ fn sync_framebuffer_shares(machine: &mut Machine, state: &LinuxState) -> Result<
             continue;
         }
         if share.length > device_length {
+            let share_length = share.length;
             return bail(format!(
-                "shared framebuffer mapping is {share.length} bytes, longer than the {device_length}-byte device"
+                "shared framebuffer mapping is {share_length} bytes, longer than the {device_length}-byte device"
             ));
         }
         let mut buffer = vec![0; share.length];
@@ -1258,8 +1259,9 @@ fn push_framebuffer_shares(machine: &mut Machine, state: &LinuxState) -> Result<
     let device_length = machine.devices.framebuffer.bytes().len();
     for share in &state.framebuffer_shares {
         if share.length > device_length {
+            let share_length = share.length;
             return bail(format!(
-                "shared framebuffer mapping is {share.length} bytes, longer than the {device_length}-byte device"
+                "shared framebuffer mapping is {share_length} bytes, longer than the {device_length}-byte device"
             ));
         }
         let bytes = machine.devices.framebuffer.bytes()[..share.length].to_vec();
