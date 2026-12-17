@@ -93,13 +93,13 @@ impl CoreSnapshot {
         self.machine.mem.encode(&mut writer)?;
         encode_devices(&self.machine.devices, &mut writer)?;
         self.state.encode(&mut writer)?;
-        if writer.bytes().len() > MAX_SNAPSHOT_FILE_BYTES {
+        if writer.as_bytes().len() > MAX_SNAPSHOT_FILE_BYTES {
             return bail(format!(
                 "snapshot file is {} bytes, exceeding the {MAX_SNAPSHOT_FILE_BYTES}-byte limit",
-                writer.bytes().len()
+                writer.as_bytes().len()
             ));
         }
-        Ok(writer.bytes().to_vec())
+        Ok(writer.as_bytes().to_vec())
     }
 
     /// Decodes one snapshot from the bounded file format. Truncated, trailing, foreign-magic, wrong-version, or
@@ -306,7 +306,7 @@ fn validate_snapshot_name(name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{CoreSnapshot, SnapshotStore, MAX_SNAPSHOT_NAME_BYTES, MAX_SNAPSHOT_PAGES, MAX_SNAPSHOT_SLOTS};
-    use crate::emu::device::{InputEvent, EV_KEY};
+    use crate::emu::device::{InputEvent, EV_KEY, INPUT_EVENT_SIZE};
     use crate::emu::linux::LinuxState;
     use crate::emu::machine::Machine;
     use crate::emu::memory::{Memory, READ, WRITE};

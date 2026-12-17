@@ -20,7 +20,7 @@ impl Writer {
         Self::default()
     }
 
-    pub(crate) fn bytes(&self) -> &[u8] {
+    pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
@@ -145,7 +145,7 @@ mod tests {
         writer.u64(0x0123_4567_89ab_cdef);
         writer.boolean(true);
         writer.bytes(b"payload");
-        let mut reader = Reader::new(writer.bytes());
+        let mut reader = Reader::new(writer.as_bytes());
         assert_eq!(9, reader.u8().unwrap());
         assert_eq!(0xdead_beef, reader.u32().unwrap());
         assert_eq!(0x0123_4567_89ab_cdef, reader.u64().unwrap());
@@ -169,7 +169,7 @@ mod tests {
 
         let mut writer = Writer::new();
         writer.bytes(b"abc");
-        let mut reader = Reader::new(writer.bytes());
+        let mut reader = Reader::new(writer.as_bytes());
         assert_eq!(3, reader.u32().unwrap());
         assert_eq!(b"abc", reader.bytes().unwrap().as_slice());
         reader.finish().unwrap();
