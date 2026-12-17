@@ -709,6 +709,12 @@ impl AshmemRegion {
     }
 }
 
+impl Default for AshmemRegion {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The virtual devices the machine owns. The guest reaches them through syscalls; the shell reads the framebuffer here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Devices {
