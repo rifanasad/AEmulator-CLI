@@ -478,7 +478,10 @@ mod tests {
         state.register_framebuffer_share(0x1000, 2, true).unwrap();
         let file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
         let restored = CoreSnapshot::from_bytes(&file).unwrap();
-        assert!(restored.state().has_framebuffer_share(0x1000, 2), "the live share must survive persistence");
+        assert!(
+            restored.state().has_framebuffer_share(0x1000, 2),
+            "the live share must survive persistence"
+        );
     }
 
     #[test]

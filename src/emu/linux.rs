@@ -174,13 +174,16 @@ impl LinuxState {
     /// Drops the live share whose guest range matches exactly; returns false when nothing was released.
     pub(crate) fn release_framebuffer_share(&mut self, base: u64, length: usize) -> bool {
         let before = self.framebuffer_shares.len();
-        self.framebuffer_shares.retain(|share| !(share.base == base && share.length == length));
+        self.framebuffer_shares
+            .retain(|share| !(share.base == base && share.length == length));
         self.framebuffer_shares.len() != before
     }
 
     /// Reports whether an active share covers the exact guest range.
     pub(crate) fn has_framebuffer_share(&self, base: u64, length: usize) -> bool {
-        self.framebuffer_shares.iter().any(|share| share.base == base && share.length == length)
+        self.framebuffer_shares
+            .iter()
+            .any(|share| share.base == base && share.length == length)
     }
 
     pub(crate) fn ensure_threads(&mut self, machine: &Machine) {
@@ -250,8 +253,8 @@ impl LinuxState {
         let next_tid = input.u64()?;
         let vtime_ns = input.u64()?;
         let rng = input.u64()?;
-        let share_count = usize::try_from(input.u32()?)
-            .map_err(|_| Error::new("snapshot framebuffer share count exceeds the address space"))?;
+        let share_count =
+            usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot framebuffer share count exceeds the address space"))?;
         if share_count > MAX_FRAMEBUFFER_SHARES {
             return bail(format!(
                 "snapshot framebuffer share count {share_count} exceeds the {MAX_FRAMEBUFFER_SHARES}-mapping limit"
@@ -260,8 +263,8 @@ impl LinuxState {
         let mut framebuffer_shares = Vec::new();
         for _ in 0..share_count {
             let base = input.u64()?;
-            let length = usize::try_from(input.u32()?)
-                .map_err(|_| Error::new("snapshot framebuffer share length exceeds the address space"))?;
+            let length =
+                usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot framebuffer share length exceeds the address space"))?;
             if length == 0 {
                 return bail("snapshot framebuffer share length zero is not a mapping");
             }
