@@ -690,7 +690,11 @@ fn framebuffer_put_vscreeninfo_accepts_only_the_current_geometry() {
         "a nonzero yoffset is a different mode"
     );
 
-    assert_eq!(current, fixture.machine.devices.framebuffer.var_screeninfo_bytes(), "a rejected var never mutates the device");
+    assert_eq!(
+        current,
+        fixture.machine.devices.framebuffer.var_screeninfo_bytes(),
+        "a rejected var never mutates the device"
+    );
     assert_eq!(1, fixture.machine.devices.framebuffer.width());
     assert_eq!(1, fixture.machine.devices.framebuffer.height());
 }
