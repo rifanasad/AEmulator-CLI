@@ -181,8 +181,14 @@ akan menjadi kernel yang benar.
   byte, ukuran berlebih, page unaligned, dan tabel thread tidak koheren; CLI `aemu snapshot save|load|info`
   melakukan pre-check ukuran file sebelum membaca; total test 228, binary 3.033.992 byte. Ini persistence bounded
   untuk core state, bukan snapshot host fd dan bukan shared-live.
-  **E6 belum selesai**: analisis bootability (boot plan deskriptif sudah ada), device bus/console/fb0/input penuh
-  (ashmem baru metadata), dan framebuffer/ashmem shared-live belum ada.
+  Boot-readiness deskriptif hijau pada run **50170541931** (commit `d4624a6`): `image.json` mendapat field top-level
+  additive `boot_readiness` berisi komponen runtime dasar (init, linker, libc, zygote, framework) dengan alternatif
+  path staged yang diterima, flag `present`, path `found` pertama, daftar `missing` berurutan, dan flag kelengkapan
+  `ready`; dihitung hanya dari daftar file staged yang bounded, tidak mengikuti symlink, dan tidak pernah mem-flip
+  `bootable` yang tetap `false`; total test 230, binary 3.038.280 byte. Ini readiness deskriptif, bukan keputusan
+  bahwa Android boot.
+  **E6 belum selesai**: analisis bootability (boot-readiness deskriptif sudah ada), device bus/console/fb0/input
+  penuh (ashmem baru metadata), dan framebuffer/ashmem shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

@@ -235,6 +235,13 @@ layout and pixels, the property snapshot, input events, ashmem metadata, and the
 bounded to 8192 pages, 1024 threads, 64 MiB of core bytes plus a 1 MiB file overhead. Decoding is fail-closed: the
 wrong magic or version, truncated, trailing, oversized, unaligned, or incoherent thread tables are rejected, and
 `aemu snapshot info`/`load` pre-check the file size before reading.
+A descriptive boot-readiness report is green in run
+[50170541931](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50170541931) at commit `d4624a6`, bringing
+the suite to 230 tests; `image.json` gains an additive top-level `boot_readiness` listing the base runtime
+components (init, linker, libc, zygote, framework) with each component's accepted staged alternatives, a `present`
+flag, the first matching `found` path, an ordered `missing` list, and a `ready` completeness flag. It is computed
+only from the bounded staged file list, never follows symlinks, and never flips `bootable`, which stays `false`;
+it is descriptive readiness, not a decision that Android boots.
 E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no shared-live framebuffer
 or ashmem mapping, and no full device bus/input data path yet.
 E4 was verified in run
