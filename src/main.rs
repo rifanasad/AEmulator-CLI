@@ -2,11 +2,13 @@
 
 use aemu_cli::catalog::{Catalog, Rom, DEFAULT_CATALOG_URL};
 use aemu_cli::download::{download_to_cache, fetch_catalog, DownloadRequest, UreqClient};
+use aemu_cli::emu::console::{ConsoleEvent, ConsoleSession};
 use aemu_cli::emu::elf::Elf;
 use aemu_cli::emu::linux::{self, LinuxState, StdHost};
 use aemu_cli::emu::machine::Machine;
 use aemu_cli::firmware::{import_firmware_with_options, ImportOptions, ImportedFirmware};
 use aemu_cli::{Error, Result};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 const DEFAULT_MAX_STEPS: u64 = 10_000_000;
@@ -85,6 +87,7 @@ fn dispatch(arguments: Vec<String>) -> Result<i32> {
             eprintln!("aemu: guest exited with code {} after {} instructions", exit.code, exit.steps);
             Ok(exit.code)
         }
+        "console" => console_command(&arguments[1..]),
         "rom" => rom_command(&arguments[1..]),
         "help" | "--help" | "-h" => {
             println!("{}", usage());
@@ -92,6 +95,55 @@ fn dispatch(arguments: Vec<String>) -> Result<i32> {
         }
         _ => Err(Error::new(format!("unknown command '{command}'\n{}", usage()))),
     }
+}
+
+fn console_command(arguments: &[String]) -> Result<i32> {
+    let Some(elf_path) = arguments.first() else {
+        return Err(Error::new(console_usage()));
+    };
+    if arguments.len() > 1 {
+        return Err(Error::new(console_usage()));
+    }
+    let bytes = std::fs::read(elf_path)?;
+    let (machine, initial_brk) = Machine::from_elf(&bytes)?;
+    let mut session = ConsoleSession::new(
+        machine,
+        StdHost::new(),
+        LinuxState::new(initial_brk),
+    );
+    for line in std::io::stdin().lock().lines() {
+        if let Some(code) = run_console_script(&mut session, &line?)? {
+            eprintln!("aemu: console guest exited with code {code}");
+            return Ok(code);
+        }
+    }
+    eprintln!("aemu: console state is {:?}", session.state());
+    Ok(0)
+}
+
+fn run_console_script<H: linux::Host>(
+    session: &mut ConsoleSession<H>,
+    input: &str,
+) -> Result<Option<i32>> {
+    for command in input.split_whitespace() {
+        match command {
+            "pause" => session.pause()?,
+            "resume" => session.resume()?,
+            "stop" => session.stop()?,
+            "step" => {
+                if let ConsoleEvent::Exited(code) = session.step()? {
+                    return Ok(Some(code));
+                }
+            }
+            _ => {
+                return Err(Error::new(format!(
+                    "unknown console command '{command}'\n{}",
+                    console_usage()
+                )))
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn rom_command(arguments: &[String]) -> Result<i32> {
@@ -312,6 +364,10 @@ fn download_cache_dir() -> PathBuf {
         .join("downloads")
 }
 
+fn console_usage() -> &'static str {
+    "usage: aemu console <elf-path> [stdin commands: pause resume step stop]"
+}
+
 fn rom_usage() -> &'static str {
     "usage: aemu rom list\n       aemu rom search <terms...>\n       aemu rom import <path> [--images-dir DIR] [--expand]\n       aemu rom download <url> [--sha256 HEX] [--name FILE] [--cache-dir DIR] [--import] [--expand] [--images-dir DIR]"
 }
@@ -322,6 +378,7 @@ fn usage() -> &'static str {
         "  aemu info\n",
         "  aemu elf <path>\n",
         "  aemu exec [--max-steps N] <path> [guest arguments...]\n",
+        "  aemu console <elf-path> [stdin commands: pause resume step stop]\n",
         "  aemu rom list\n",
         "  aemu rom search <terms...>\n",
         "  aemu rom import <path> [--images-dir DIR] [--expand]\n",
@@ -336,6 +393,46 @@ mod tests {
 
     fn strings(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[path = "guest/programs.rs"]
+    mod guest;
+    use aemu_cli::emu::console::ConsoleState;
+
+    fn console_test_machine() -> Machine {
+        let mut memory = aemu_cli::emu::memory::Memory::new();
+        memory.map(0x1000, 0x1000, aemu_cli::emu::memory::READ | aemu_cli::emu::memory::EXEC).unwrap();
+        memory.map(0x3000, 0x1000, aemu_cli::emu::memory::READ | aemu_cli::emu::memory::WRITE).unwrap();
+        memory.map(0x8000, 0x1000, aemu_cli::emu::memory::READ | aemu_cli::emu::memory::WRITE).unwrap();
+        let code: Vec<u8> = guest::HELLO.iter().flat_map(|word| word.to_le_bytes()).collect();
+        memory.initialize(0x1000, &code).unwrap();
+        memory.initialize(guest::HELLO_STRING_ADDR, &guest::HELLO_STRING).unwrap();
+        Machine::new(memory, 0x1000, 0x8000)
+    }
+
+    #[test]
+    fn console_script_controls_guest_progress_and_reports_exit_code() {
+        let mut session = ConsoleSession::new(
+            console_test_machine(),
+            linux::MemoryHost::new(),
+            LinuxState::new(0x5000),
+        );
+        assert!(run_console_script(&mut session, "step step step step pause resume step").unwrap().is_none());
+        assert_eq!(b"hello\n", session.host().stdout().as_slice());
+        assert_eq!(Some(42), run_console_script(&mut session, "step step step").unwrap());
+        assert_eq!(ConsoleState::Stopped, session.state());
+    }
+
+    #[test]
+    fn console_script_rejects_unknown_commands_without_advancing() {
+        let mut session = ConsoleSession::new(
+            console_test_machine(),
+            linux::MemoryHost::new(),
+            LinuxState::new(0x5000),
+        );
+        assert!(run_console_script(&mut session, "unknown").is_err());
+        assert_eq!(0x1000, session.machine().regs.pc);
+        assert!(session.host().stdout().is_empty());
     }
 
     #[test]
