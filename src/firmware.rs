@@ -738,12 +738,14 @@ fn finish_staging(staging: &Path, final_root: &Path, result: Result<StagedImport
     match result {
         Ok(mut staged) => {
             let outcome = (|| -> Result<()> {
-                let file_paths: Vec<&str> = staged.files.iter().map(|file| file.path.as_str()).collect();
-                let analysis = analyzer::analyze(&staging.join("root"), &file_paths);
-                for warning in analysis.warnings() {
-                    staged.push_warning(warning.to_string());
+                let analysis_paths: Vec<&str> = staged.files.iter().map(|file| file.path.as_str()).collect();
+                let analysis = analyzer::analyze(&staging.join("root"), &analysis_paths);
+                let analyzer_warnings: Vec<String> = analysis.warnings().to_vec();
+                for warning in analyzer_warnings {
+                    staged.push_warning(warning);
                 }
                 staged.finish_warnings();
+                let file_paths: Vec<&str> = staged.files.iter().map(|file| file.path.as_str()).collect();
                 updater::apply_modes(&staging.join("root"), &staged.file_modes, &file_paths)?;
                 write_image_json(
                     staging,

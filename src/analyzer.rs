@@ -166,7 +166,7 @@ pub fn analyze(root: &Path, file_paths: &[&str]) -> Analysis {
         push_warning(
             &mut warnings,
             &mut omitted_warnings,
-            "firmware profile skipped a non-numeric API level",
+            "firmware profile skipped a non-numeric API level".to_string(),
         );
     }
     let profile = FirmwareProfile {
@@ -196,7 +196,7 @@ fn read_property_file(
     warnings: &mut Vec<String>,
     omitted: &mut usize,
 ) -> std::result::Result<Option<BTreeMap<String, String>>, String> {
-    let mut file = match File::open(root.join(relative)) {
+    let file = match File::open(root.join(relative)) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
