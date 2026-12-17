@@ -105,6 +105,26 @@ jobs:
             exit 1
           fi
 
+      - name: Build and run the E6 devices guest
+        shell: bash
+        run: |
+          # clang, lld and llvm come from the E3 clang guest step above, as for the e4/e5 steps.
+          set -o pipefail
+          exec > >(tee guest-e6-devices.setup.log) 2>&1
+          set -x
+          clang --target=aarch64-linux-musl -fuse-ld=lld -O1 -ffreestanding -fno-builtin -fno-stack-protector \
+            -nostdlib -static -Wl,-e,_start -Wl,--build-id=none -o guest-e6-devices tests/guest/e6_devices.c
+          llvm-objdump -d guest-e6-devices > guest-e6-devices.disassembly
+          set +e
+          target/release/aemu exec guest-e6-devices > guest-e6-devices.out 2> guest-e6-devices.run.log
+          status=$?
+          set -e
+          cat guest-e6-devices.out guest-e6-devices.run.log
+          echo "E6 devices guest exited with status $status"
+          if [ "$status" -ne 0 ] || [ "$(cat guest-e6-devices.out)" != "devices ok" ]; then
+            exit 1
+          fi
+
       - name: Build and run the dynamic musl guest
         shell: bash
         run: |
@@ -169,6 +189,10 @@ jobs:
             guest-e4-threads.out
             guest-e4-threads.run.log
             guest-e4-threads.disassembly
+            guest-e6-devices.setup.log
+            guest-e6-devices.out
+            guest-e6-devices.run.log
+            guest-e6-devices.disassembly
             guest-e5-dynamic.setup.log
             guest-e5-dynamic.out
             guest-e5-dynamic.run.log
