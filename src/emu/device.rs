@@ -321,10 +321,7 @@ impl PropertyStore {
 
     /// Exact size of [`Self::snapshot`] without allocating the serialized bytes.
     pub fn snapshot_len(&self) -> usize {
-        self.properties
-            .iter()
-            .map(|(name, value)| name.len() + 1 + value.len() + 1)
-            .sum()
+        self.properties.iter().map(|(name, value)| name.len() + 1 + value.len() + 1).sum()
     }
 }
 

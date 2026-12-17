@@ -187,9 +187,7 @@ mod tests {
         let (machine, state) = machine_with_state(1);
         let mut store = SnapshotStore::new();
         assert!(store.save("", &machine, &state).is_err());
-        assert!(store
-            .save(&"x".repeat(MAX_SNAPSHOT_NAME_BYTES + 1), &machine, &state)
-            .is_err());
+        assert!(store.save(&"x".repeat(MAX_SNAPSHOT_NAME_BYTES + 1), &machine, &state).is_err());
         assert!(store.save("bad/name", &machine, &state).is_err());
         assert!(store.save(&"x".repeat(MAX_SNAPSHOT_NAME_BYTES), &machine, &state).is_ok());
         assert!(store.contains(&"x".repeat(MAX_SNAPSHOT_NAME_BYTES)));
