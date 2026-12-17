@@ -13,7 +13,7 @@ use aemu_cli::emu::device::{ASHMEM_GET_PIN_STATUS, ASHMEM_PIN, ASHMEM_UNPIN};
 use aemu_cli::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_NAME, ASHMEM_SET_PROT_MASK, ASHMEM_SET_SIZE};
 use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
 use aemu_cli::emu::linux::{
-    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ,
+    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT, NR_PREAD64, NR_READ,
     NR_READV, NR_WRITE, NR_WRITEV,
 };
 use aemu_cli::emu::machine::Machine;
@@ -29,6 +29,7 @@ const EFAULT: i64 = 14;
 const ENXIO: i64 = 6;
 const EINVAL: i64 = 22;
 const ENOENT: i64 = 2;
+const ENOMEM: i64 = 12;
 const ENOSYS: i64 = 38;
 const ESPIPE: i64 = 29;
 const ENOTTY: i64 = 25;
