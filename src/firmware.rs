@@ -1,6 +1,7 @@
 //! Firmware import primitives: safe archive paths, partition naming, image detection and MD5 validation.
 //! Extraction is disk-backed and staged atomically; an image is never marked bootable by these primitives alone.
 
+use crate::analyzer;
 use crate::error::{bail, Error, Result};
 use crate::ext4::{extract_ext4_image, Ext4ExtractLimits};
 use crate::symlink::{self, MAX_SYMLINK_TARGET_BYTES};
@@ -658,6 +659,7 @@ fn write_image_json(
     files: &[ImportedFile],
     symlinks: &[ImportedSymlink],
     partitions: &[PartitionImage],
+    profile: &analyzer::FirmwareProfile,
     warnings: &[String],
 ) -> Result<()> {
     let files: Vec<serde_json::Value> = files
@@ -682,6 +684,7 @@ fn write_image_json(
     let document = serde_json::json!({
         "schema": 1,
         "bootable": false,
+        "profile": profile.to_json(),
         "rootfs": files,
         "symlinks": symlinks,
         "partitions": partitions,
@@ -734,11 +737,22 @@ fn import_archive(
 fn finish_staging(staging: &Path, final_root: &Path, result: Result<StagedImport>) -> Result<ImportedFirmware> {
     match result {
         Ok(mut staged) => {
-            staged.finish_warnings();
             let outcome = (|| -> Result<()> {
                 let file_paths: Vec<&str> = staged.files.iter().map(|file| file.path.as_str()).collect();
+                let analysis = analyzer::analyze(&staging.join("root"), &file_paths);
+                for warning in analysis.warnings() {
+                    staged.push_warning(warning.to_string());
+                }
+                staged.finish_warnings();
                 updater::apply_modes(&staging.join("root"), &staged.file_modes, &file_paths)?;
-                write_image_json(staging, &staged.files, &staged.symlinks, &staged.partitions, &staged.warnings)?;
+                write_image_json(
+                    staging,
+                    &staged.files,
+                    &staged.symlinks,
+                    &staged.partitions,
+                    analysis.profile(),
+                    &staged.warnings,
+                )?;
                 std::fs::rename(staging, final_root)?;
                 Ok(())
             })();
