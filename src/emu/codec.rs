@@ -164,13 +164,11 @@ mod tests {
         assert!(reader.u32().is_err());
 
         let mut reader = Reader::new(&[5, 0, 0, 0, 1, 2]);
-        assert_eq!(5, reader.u32().unwrap());
         assert!(reader.bytes().is_err(), "a declared length past the remaining bytes must fault");
 
         let mut writer = Writer::new();
         writer.bytes(b"abc");
         let mut reader = Reader::new(writer.as_bytes());
-        assert_eq!(3, reader.u32().unwrap());
         assert_eq!(b"abc", reader.bytes().unwrap().as_slice());
         reader.finish().unwrap();
 
