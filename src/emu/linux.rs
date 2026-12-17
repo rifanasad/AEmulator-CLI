@@ -1333,11 +1333,9 @@ fn device_mmap(machine: &mut Machine, state: &mut LinuxState, kind: DeviceKind, 
         let _ = machine.mem.unmap(base, rounded);
         return (-EFAULT) as u64;
     }
-    if shared {
-        if state.register_framebuffer_share(base, length as usize, writable).is_err() {
-            let _ = machine.mem.unmap(base, rounded);
-            return (-ENOMEM) as u64;
-        }
+    if shared && state.register_framebuffer_share(base, length as usize, writable).is_err() {
+        let _ = machine.mem.unmap(base, rounded);
+        return (-ENOMEM) as u64;
     }
     if advance {
         state.next_mmap += rounded;
