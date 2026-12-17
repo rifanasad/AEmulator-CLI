@@ -30,7 +30,6 @@ const ENXIO: i64 = 6;
 const EINVAL: i64 = 22;
 const ENOENT: i64 = 2;
 const ENOMEM: i64 = 12;
-const ENOSYS: i64 = 38;
 const ESPIPE: i64 = 29;
 const ENOTTY: i64 = 25;
 
