@@ -268,7 +268,11 @@ impl BootReadiness {
 
     /// Names of the base components whose alternatives are absent from the staged image.
     pub fn missing(&self) -> Vec<&'static str> {
-        self.components.iter().filter(|component| !component.present).map(|component| component.name).collect()
+        self.components
+            .iter()
+            .filter(|component| !component.present)
+            .map(|component| component.name)
+            .collect()
     }
 
     /// True only when every base component is present. This is a completeness flag, not a bootability claim.
