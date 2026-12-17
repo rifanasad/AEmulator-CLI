@@ -8,10 +8,10 @@ use aemu_cli::emu::device::{
     FBIOGET_VSCREENINFO, FBIOPAN_DISPLAY, FBIOPUT_VSCREENINFO, FB_FIX_SCREENINFO_SIZE, FB_VAR_SCREENINFO_SIZE, FRAMEBUFFER_PATH,
     INPUT_PATH, PROPERTIES_PATH,
 };
-use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
 use aemu_cli::emu::device::{ASHMEM_GET_NAME, ASHMEM_GET_SIZE, ASHMEM_NAME_LEN, ASHMEM_PATH};
-use aemu_cli::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_NAME, ASHMEM_SET_PROT_MASK, ASHMEM_SET_SIZE};
 use aemu_cli::emu::device::{ASHMEM_GET_PIN_STATUS, ASHMEM_PIN, ASHMEM_UNPIN};
+use aemu_cli::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_NAME, ASHMEM_SET_PROT_MASK, ASHMEM_SET_SIZE};
+use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
 use aemu_cli::emu::linux::{
     handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ,
     NR_READV, NR_WRITE, NR_WRITEV,
@@ -1195,5 +1195,8 @@ fn ashmem_rejects_bad_pointers_and_defers_pin_and_data_paths() {
     let (read_result, _) = fixture.guest_read(fd, 1);
     assert_eq!((-EIO) as u64, read_result);
     assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 0, 0));
-    assert_eq!((-ENXIO) as u64, fixture.syscall(NR_MMAP, [0, 4096, READ as u64, MAP_PRIVATE, fd, 0]));
+    assert_eq!(
+        (-ENXIO) as u64,
+        fixture.syscall(NR_MMAP, [0, 4096, READ as u64, MAP_PRIVATE, fd, 0])
+    );
 }
