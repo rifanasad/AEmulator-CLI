@@ -657,22 +657,38 @@ fn framebuffer_put_vscreeninfo_accepts_only_the_current_geometry() {
     let current = fixture.machine.devices.framebuffer.var_screeninfo_bytes();
 
     fixture.machine.mem.initialize(INFO_PAGE, &current).unwrap();
-    assert_eq!(0, fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE), "the exact current geometry is a no-op accept");
+    assert_eq!(
+        0,
+        fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE),
+        "the exact current geometry is a no-op accept"
+    );
 
     let mut changed = current;
     changed[24..28].copy_from_slice(&32u32.to_le_bytes());
     fixture.machine.mem.initialize(INFO_PAGE, &changed).unwrap();
-    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE), "a 32bpp request is a different mode");
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE),
+        "a 32bpp request is a different mode"
+    );
 
     let mut changed = current;
     changed[0..4].copy_from_slice(&2u32.to_le_bytes());
     fixture.machine.mem.initialize(INFO_PAGE, &changed).unwrap();
-    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE), "a different xres is a different mode");
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE),
+        "a different xres is a different mode"
+    );
 
     let mut changed = current;
     changed[20..24].copy_from_slice(&1u32.to_le_bytes());
     fixture.machine.mem.initialize(INFO_PAGE, &changed).unwrap();
-    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE), "a nonzero yoffset is a different mode");
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE),
+        "a nonzero yoffset is a different mode"
+    );
 
     assert_eq!(current, fixture.machine.devices.framebuffer.var_screeninfo_bytes(), "a rejected var never mutates the device");
     assert_eq!(1, fixture.machine.devices.framebuffer.width());
