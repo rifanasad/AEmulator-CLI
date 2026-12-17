@@ -395,7 +395,7 @@ mod tests {
         values.iter().map(|value| value.to_string()).collect()
     }
 
-    #[path = "guest/programs.rs"]
+    #[path = "../../tests/guest/programs.rs"]
     mod guest;
     use aemu_cli::emu::console::ConsoleState;
 
