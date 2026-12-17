@@ -174,8 +174,15 @@ akan menjadi kernel yang benar.
   `PIN`/`UNPIN`/`GET_PIN_STATUS` serta request tak dikenal; read/write, `lseek`, dan mmap tetap fail-closed; total
   test 222, binary 3.007.496 byte. Ini metadata/ABI bounded, bukan shared-live ashmem, backing pages, atau semantik
   purge/pin penuh.
+  Snapshot persisten dan CLI hijau pada run **50165254169** (commit `391ffc8`): format file `AUEMSNP1` versi 1
+  menyimpan register, halaman memori guest yang mapped, stream console, layout dan piksel framebuffer, snapshot
+  properti, event input, metadata ashmem, serta tabel thread kooperatif, dengan batas 8192 halaman, 1024 thread,
+  64 MiB core byte + 1 MiB overhead file. Decoder fail-closed menolak magic/version salah, input terpotong, trailing
+  byte, ukuran berlebih, page unaligned, dan tabel thread tidak koheren; CLI `aemu snapshot save|load|info`
+  melakukan pre-check ukuran file sebelum membaca; total test 228, binary 3.033.992 byte. Ini persistence bounded
+  untuk core state, bukan snapshot host fd dan bukan shared-live.
   **E6 belum selesai**: analisis bootability (boot plan deskriptif sudah ada), device bus/console/fb0/input penuh
-  (ashmem baru metadata), snapshot persisten, dan framebuffer/ashmem shared-live belum ada.
+  (ashmem baru metadata), dan framebuffer/ashmem shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

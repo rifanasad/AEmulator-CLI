@@ -228,9 +228,15 @@ the suite to 222 tests; `/dev/ashmem` supports exact `ASHMEM_SET_NAME`/`GET_NAME
 `SET_PROT_MASK`/`GET_PROT_MASK` requests, including the default `dev/ashmem` name, 255-byte truncation with a final
 NUL, `EFAULT` on bad pointers, a 16 MiB size bound, and `ENOTTY` for pin and unknown requests. Read/write, `lseek`,
 and mmap remain fail-closed; this is a metadata/ABI surface, not shared-live ashmem backing or purge semantics.
-Persistent snapshots remain absent.
+A bounded snapshot file format and `aemu snapshot save|load|info` CLI are green in run
+[50165254169](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50165254169) at commit `391ffc8`, bringing
+the suite to 228 tests; `AUEMSNP1` version 1 captures registers, sparse guest pages, console streams, framebuffer
+layout and pixels, the property snapshot, input events, ashmem metadata, and the cooperative thread table, and is
+bounded to 8192 pages, 1024 threads, 64 MiB of core bytes plus a 1 MiB file overhead. Decoding is fail-closed: the
+wrong magic or version, truncated, trailing, oversized, unaligned, or incoherent thread tables are rejected, and
+`aemu snapshot info`/`load` pre-check the file size before reading.
 E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no shared-live framebuffer
-or ashmem mapping, no persistent snapshot CLI, and no full device bus/input data path yet.
+or ashmem mapping, and no full device bus/input data path yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
