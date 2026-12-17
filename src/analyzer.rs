@@ -51,13 +51,13 @@ const EM_X86_64: u16 = 62;
 const EM_AARCH64: u16 = 183;
 const ELF_HEADER_SIZE: usize = 20;
 
-/// Ordered descriptive boot steps mirroring the E7 supervisor chain (init -> servicemanager -> SurfaceFlinger ->
-/// zygote -> system_server). Each step lists the staged rootfs paths it needs; presence is checked against the
-/// bounded staged regular-file list only, never the host filesystem, and never decides that the image boots. A
-/// step is present only when every listed path exists (AND semantics), so the 64-bit `zygote` path reports missing
-/// on a 32-bit-only image; that is descriptive metadata, not a boot defect signal.
-const BOOT_PLAN_STEPS: [(&str, &[&str]); 5] = [
-    ("init", &["init"]),
+/// Ordered descriptive boot steps mirroring the E7 supervisor service chain. The E7 supervisor replaces the guest
+/// init, so the plan starts at servicemanager rather than probing an init the emulator never runs. Each step lists
+/// the staged rootfs paths it needs; presence is checked against the bounded staged regular-file list only, never
+/// the host filesystem, and never decides that the image boots. A step is present only when every listed path
+/// exists (AND semantics), so the 64-bit `zygote` path reports missing on a 32-bit-only image; that is descriptive
+/// metadata, not a boot defect signal.
+const BOOT_PLAN_STEPS: [(&str, &[&str]); 4] = [
     ("servicemanager", &["system/bin/servicemanager"]),
     ("surfaceflinger", &["system/bin/surfaceflinger"]),
     ("zygote", &["system/bin/app_process64"]),
@@ -535,7 +535,6 @@ mod tests {
     #[test]
     fn boot_plan_marks_every_step_present_when_all_required_files_exist() {
         let available: std::collections::HashSet<&str> = [
-            "init",
             "system/bin/servicemanager",
             "system/bin/surfaceflinger",
             "system/bin/app_process64",
@@ -546,17 +545,17 @@ mod tests {
         let plan = BootPlan::from_files(&available);
         assert!(plan.complete(), "every boot step has its required files");
         assert!(plan.missing().is_empty());
-        assert_eq!(5, plan.steps().len());
+        assert_eq!(4, plan.steps().len());
         assert!(plan.steps().iter().all(|step| step.present()));
         let json = plan.to_json();
         assert_eq!(Some(true), json["complete"].as_bool());
-        assert_eq!(5, json["steps"].as_array().map_or(0, Vec::len));
+        assert_eq!(4, json["steps"].as_array().map_or(0, Vec::len));
         assert_eq!(serde_json::json!([]), json["missing"]);
     }
 
     #[test]
     fn boot_plan_reports_missing_steps_in_order_without_claiming_bootability() {
-        let available: std::collections::HashSet<&str> = ["init", "system/bin/servicemanager"].into_iter().collect();
+        let available: std::collections::HashSet<&str> = ["system/bin/servicemanager"].into_iter().collect();
         let plan = BootPlan::from_files(&available);
         assert!(!plan.complete());
         assert_eq!(vec!["surfaceflinger", "zygote", "system_server"], plan.missing());
@@ -564,8 +563,7 @@ mod tests {
         assert_eq!(Some(false), json["complete"].as_bool());
         assert_eq!(serde_json::json!(["surfaceflinger", "zygote", "system_server"]), json["missing"]);
         assert_eq!(Some(true), json["steps"][0]["present"].as_bool());
-        assert_eq!(Some(true), json["steps"][1]["present"].as_bool());
-        assert_eq!(Some(false), json["steps"][2]["present"].as_bool());
+        assert_eq!(Some(false), json["steps"][1]["present"].as_bool());
     }
 
     #[test]

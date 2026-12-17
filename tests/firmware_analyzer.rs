@@ -119,13 +119,12 @@ fn analyzer_ignores_symlink_metadata_and_reports_invalid_properties() {
 fn analyzer_records_a_descriptive_boot_plan_without_marking_the_image_bootable() {
     let directory = temp_dir("analyzer-boot-plan");
     let build_prop = "ro.build.version.sdk=25\nro.product.cpu.abi=armeabi-v7a\n";
-    // init and servicemanager are present; surfaceflinger, zygote and system_server are absent. The dummy payloads
-    // are not ELF, so the architecture probe simply skips them without warning.
+    // Only servicemanager is present; surfaceflinger, zygote and system_server are absent. The dummy payload is not
+    // ELF, so the architecture probe simply skips it without warning.
     let payload = b"not-an-elf-padding-0123456789abcdef";
     let archive = zip_archive(&[
         ("META-INF/com/google/android/updater-script", b""),
         ("system/build.prop", build_prop.as_bytes()),
-        ("init", payload),
         ("system/bin/servicemanager", payload),
     ]);
     let source = write_image_file(&directory, "firmware.zip", &archive);
@@ -139,10 +138,9 @@ fn analyzer_records_a_descriptive_boot_plan_without_marking_the_image_bootable()
         boot_plan["missing"]
     );
     let steps = boot_plan["steps"].as_array().unwrap();
-    assert_eq!(5, steps.len());
-    assert_eq!(Some(true), steps[0]["present"].as_bool(), "init is present");
-    assert_eq!(Some(true), steps[1]["present"].as_bool(), "servicemanager is present");
-    assert_eq!(Some(false), steps[2]["present"].as_bool(), "surfaceflinger is absent");
+    assert_eq!(4, steps.len());
+    assert_eq!(Some(true), steps[0]["present"].as_bool(), "servicemanager is present");
+    assert_eq!(Some(false), steps[1]["present"].as_bool(), "surfaceflinger is absent");
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
     let _ = std::fs::remove_dir_all(directory);
 }
