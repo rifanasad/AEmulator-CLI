@@ -5,7 +5,10 @@
 //! [`MemoryHost`] while the real binary uses [`StdHost`].
 
 use crate::emu::cpu::aarch64::Registers;
-use crate::emu::device::{DeviceAccess, DeviceEntry, DeviceKind, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO};
+use crate::emu::device::{
+    DeviceAccess, DeviceEntry, DeviceKind, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, FBIOPAN_DISPLAY, FBIOPUT_VSCREENINFO,
+    FB_VAR_SCREENINFO_SIZE,
+};
 use crate::emu::device::{InputDevice, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME};
 use crate::emu::fd::FdAllocator;
 use crate::emu::machine::{Machine, Stop};
@@ -780,9 +783,10 @@ const EVDEV_IOCTL_TYPE: u64 = 0x45;
 const EVDEV_BIT_TYPE_MASK: u64 = 0x1f;
 const EVDEV_BIT_BASE_NR: u64 = 0x20;
 
-/// Handles only the bounded virtual-device ioctl surface. Framebuffer descriptors expose screeninfo queries, input
-/// descriptors expose evdev identity/name/capability queries, and devices without an ioctl surface report `ENOTTY`
-/// rather than leaking host ioctl behavior; an unknown descriptor reports `EBADF`.
+/// Handles only the bounded virtual-device ioctl surface. Framebuffer descriptors expose screeninfo queries and a
+/// strict `FBIOPUT_VSCREENINFO` that accepts only the current geometry plus an always-`EINVAL` `FBIOPAN_DISPLAY`,
+/// input descriptors expose evdev identity/name/capability queries, and devices without an ioctl surface report
+/// `ENOTTY` rather than leaking host ioctl behavior; an unknown descriptor reports `EBADF`.
 fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, request: u64, argument: u64) -> i64 {
     let Some(entry) = host.device_entry(fd) else {
         return match host.fd_kind(fd) {
@@ -798,15 +802,57 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, request: u64, ar
 }
 
 fn framebuffer_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
-    let bytes = match request {
-        FBIOGET_VSCREENINFO => machine.devices.framebuffer.var_screeninfo_bytes().to_vec(),
-        FBIOGET_FSCREENINFO => machine.devices.framebuffer.fix_screeninfo_bytes().to_vec(),
-        _ => return -ENOTTY,
-    };
-    match machine.mem.write(argument, &bytes) {
+    if request == FBIOGET_VSCREENINFO {
+        return write_screeninfo(machine, &machine.devices.framebuffer.var_screeninfo_bytes(), argument);
+    }
+    if request == FBIOGET_FSCREENINFO {
+        return write_screeninfo(machine, &machine.devices.framebuffer.fix_screeninfo_bytes(), argument);
+    }
+    if request == FBIOPUT_VSCREENINFO {
+        return framebuffer_set_var(machine, argument);
+    }
+    if request == FBIOPAN_DISPLAY {
+        return framebuffer_pan_display(machine, argument);
+    }
+    -ENOTTY
+}
+
+fn write_screeninfo(machine: &mut Machine, bytes: &[u8], argument: u64) -> i64 {
+    match machine.mem.write(argument, bytes) {
         Ok(()) => 0,
         Err(_) => -EFAULT,
     }
+}
+
+/// FBIOPUT_VSCREENINFO accepts only the geometry the virtual surface already reports. A driver without fb_check_var
+/// would accept and normalize any var; this surface has no alternate mode and rejects instead of silently
+/// reinterpreting, so a different var is EINVAL. `activate` participates in the exact comparison: only a byte-for-byte
+/// match, including that field, is the kernel's no-op path. An accepted request copies the identical var back,
+/// exactly like the kernel's copy_to_user, so a read-only buffer faults.
+fn framebuffer_set_var(machine: &mut Machine, argument: u64) -> i64 {
+    let current = machine.devices.framebuffer.var_screeninfo_bytes();
+    let mut requested = [0u8; FB_VAR_SCREENINFO_SIZE];
+    if machine.mem.read(argument, &mut requested).is_err() {
+        return -EFAULT;
+    }
+    if requested != current {
+        return -EINVAL;
+    }
+    match machine.mem.write(argument, &current) {
+        Ok(()) => 0,
+        Err(_) => -EFAULT,
+    }
+}
+
+/// FBIOPAN_DISPLAY always fails with EINVAL: the kernel's fb_pan_display returns EINVAL when the driver has no pan
+/// operation, and this virtual surface exposes no pan or wrap steps. The EFAULT check runs first because the kernel
+/// copies the var from the guest before pan validation.
+fn framebuffer_pan_display(machine: &mut Machine, argument: u64) -> i64 {
+    let mut requested = [0u8; FB_VAR_SCREENINFO_SIZE];
+    if machine.mem.read(argument, &mut requested).is_err() {
+        return -EFAULT;
+    }
+    -EINVAL
 }
 
 fn input_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {

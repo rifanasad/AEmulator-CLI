@@ -27,7 +27,9 @@ pub const INPUT_ID_SIZE: usize = 8;
 /// Fixed virtual evdev name reported by `EVIOCGNAME`.
 pub const INPUT_DEVICE_NAME: &str = "aemu-input0";
 pub const FBIOGET_VSCREENINFO: u64 = 0x4600;
+pub const FBIOPUT_VSCREENINFO: u64 = 0x4601;
 pub const FBIOGET_FSCREENINFO: u64 = 0x4602;
+pub const FBIOPAN_DISPLAY: u64 = 0x4606;
 /// Constant-size AArch64 evdev requests and variable-length request bases with a zero length field.
 pub const EVIOCGVERSION: u64 = 0x8004_4501;
 pub const EVIOCGID: u64 = 0x8008_4502;

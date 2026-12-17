@@ -5,7 +5,8 @@
 
 use aemu_cli::emu::device::{
     DeviceKind, InputEvent, CONSOLE_PATH, EV_ABS, EV_FF, EV_KEY, EV_LED, EV_MSC, EV_REL, EV_SND, EV_SW, EV_SYN, FBIOGET_FSCREENINFO,
-    FBIOGET_VSCREENINFO, FB_FIX_SCREENINFO_SIZE, FB_VAR_SCREENINFO_SIZE, FRAMEBUFFER_PATH, INPUT_PATH, PROPERTIES_PATH,
+    FBIOGET_VSCREENINFO, FBIOPAN_DISPLAY, FBIOPUT_VSCREENINFO, FB_FIX_SCREENINFO_SIZE, FB_VAR_SCREENINFO_SIZE, FRAMEBUFFER_PATH,
+    INPUT_PATH, PROPERTIES_PATH,
 };
 use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
 use aemu_cli::emu::linux::{
@@ -639,13 +640,119 @@ fn framebuffer_ioctl_rejects_bad_targets_and_foreign_requests() {
     );
     assert_eq!(
         (-ENOTTY) as u64,
-        fixture.syscall(NR_IOCTL, [framebuffer, 0x4601, INFO_PAGE, 0, 0, 0]),
+        fixture.syscall(NR_IOCTL, [framebuffer, 0x4607, INFO_PAGE, 0, 0, 0]),
         "unimplemented framebuffer ioctls fail closed"
     );
     assert_eq!(
         (-ENOTTY) as u64,
         fixture.syscall(NR_IOCTL, [console, FBIOGET_VSCREENINFO, INFO_PAGE, 0, 0, 0]),
         "framebuffer ioctls do not leak onto the console"
+    );
+}
+
+#[test]
+fn framebuffer_put_vscreeninfo_accepts_only_the_current_geometry() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
+    let current = fixture.machine.devices.framebuffer.var_screeninfo_bytes();
+
+    fixture.machine.mem.initialize(INFO_PAGE, &current).unwrap();
+    assert_eq!(0, fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE), "the exact current geometry is a no-op accept");
+
+    let mut changed = current;
+    changed[24..28].copy_from_slice(&32u32.to_le_bytes());
+    fixture.machine.mem.initialize(INFO_PAGE, &changed).unwrap();
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE), "a 32bpp request is a different mode");
+
+    let mut changed = current;
+    changed[0..4].copy_from_slice(&2u32.to_le_bytes());
+    fixture.machine.mem.initialize(INFO_PAGE, &changed).unwrap();
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE), "a different xres is a different mode");
+
+    let mut changed = current;
+    changed[20..24].copy_from_slice(&1u32.to_le_bytes());
+    fixture.machine.mem.initialize(INFO_PAGE, &changed).unwrap();
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, FBIOPUT_VSCREENINFO, INFO_PAGE), "a nonzero yoffset is a different mode");
+
+    assert_eq!(current, fixture.machine.devices.framebuffer.var_screeninfo_bytes(), "a rejected var never mutates the device");
+    assert_eq!(1, fixture.machine.devices.framebuffer.width());
+    assert_eq!(1, fixture.machine.devices.framebuffer.height());
+}
+
+#[test]
+fn framebuffer_pan_display_is_always_einval_on_a_valid_pointer() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
+    let current = fixture.machine.devices.framebuffer.var_screeninfo_bytes();
+
+    fixture.machine.mem.initialize(INFO_PAGE, &current).unwrap();
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(NR_IOCTL, [fd, FBIOPAN_DISPLAY, INFO_PAGE, 0, 0, 0]),
+        "a surface without a pan op rejects every pan request, zero offsets included"
+    );
+
+    let mut moved = current;
+    moved[20..24].copy_from_slice(&1u32.to_le_bytes());
+    fixture.machine.mem.initialize(INFO_PAGE, &moved).unwrap();
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(NR_IOCTL, [fd, FBIOPAN_DISPLAY, INFO_PAGE, 0, 0, 0]),
+        "a nonzero yoffset pan is rejected too"
+    );
+
+    assert_eq!(current, fixture.machine.devices.framebuffer.var_screeninfo_bytes());
+    assert!(fixture.host.writes.is_empty());
+}
+
+#[test]
+fn framebuffer_mutating_ioctl_rejects_bad_targets_and_foreign_requests() {
+    let mut fixture = Fixture::new();
+    let framebuffer = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
+    let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDONLY);
+    let input = fixture.guest_open(INPUT_PATH, AT_FDCWD, O_RDONLY);
+    let current = fixture.machine.devices.framebuffer.var_screeninfo_bytes();
+    fixture.machine.mem.initialize(INFO_PAGE, &current).unwrap();
+
+    assert_eq!(
+        (-EFAULT) as u64,
+        fixture.syscall(NR_IOCTL, [framebuffer, FBIOPUT_VSCREENINFO, 0xdead_0000, 0, 0, 0]),
+        "PUT faults before validation on an unmapped buffer"
+    );
+    assert_eq!(
+        (-EFAULT) as u64,
+        fixture.syscall(NR_IOCTL, [framebuffer, FBIOPAN_DISPLAY, 0xdead_0000, 0, 0, 0]),
+        "PAN faults before validation on an unmapped buffer"
+    );
+    assert_eq!(
+        (-ENOTTY) as u64,
+        fixture.syscall(NR_IOCTL, [console, FBIOPUT_VSCREENINFO, INFO_PAGE, 0, 0, 0]),
+        "mutating framebuffer ioctls do not leak onto the console"
+    );
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(NR_IOCTL, [input, FBIOPAN_DISPLAY, INFO_PAGE, 0, 0, 0]),
+        "a framebuffer request on the input node is a foreign request"
+    );
+    assert_eq!(
+        (-EFAULT) as u64,
+        fixture.syscall(NR_IOCTL, [framebuffer, FBIOPAN_DISPLAY, 0x6FF0, 0, 0, 0]),
+        "a var buffer that crosses the end of the mapping faults page-wise"
+    );
+    assert_eq!(
+        (-ENOTTY) as u64,
+        fixture.syscall(NR_IOCTL, [framebuffer, 0x4607, INFO_PAGE, 0, 0, 0]),
+        "an undefined framebuffer ioctl still fails closed"
+    );
+    assert_eq!(
+        (-ENOTTY) as u64,
+        fixture.syscall(NR_IOCTL, [framebuffer, 0xC0A0_4601, INFO_PAGE, 0, 0, 0]),
+        "a size/direction-annotated encoding is not the legacy cmd and fails closed"
+    );
+    assert_eq!(
+        (-EBADF) as u64,
+        fixture.syscall(NR_IOCTL, [999, FBIOPUT_VSCREENINFO, INFO_PAGE, 0, 0, 0]),
+        "an unknown descriptor cannot use the mutating surface"
     );
 }
 
