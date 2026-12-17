@@ -688,6 +688,16 @@ impl AshmemRegion {
         bytes
     }
 
+    /// The explicit guest-set name without its terminator, or `None` while the kernel default is in effect. The
+    /// snapshot file uses this to preserve the default/non-default distinction exactly.
+    pub fn name(&self) -> Option<&[u8]> {
+        if self.name.is_empty() {
+            None
+        } else {
+            Some(&self.name)
+        }
+    }
+
     pub fn set_size(&mut self, size: u64) -> Result<()> {
         if size > Self::MAX_SIZE_BYTES {
             return bail(format!("ashmem size exceeds the {}-byte limit", Self::MAX_SIZE_BYTES));
