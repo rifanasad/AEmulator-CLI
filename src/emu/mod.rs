@@ -1,5 +1,6 @@
 //! The dependency-free execution core.
 
+pub mod console;
 pub mod cpu;
 pub mod device;
 pub mod elf;

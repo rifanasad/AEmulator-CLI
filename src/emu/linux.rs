@@ -62,7 +62,7 @@ const ENOSYS: i64 = 38;
 const AT_FDCWD: i64 = -100;
 const MAX_IO: u64 = 16 * 1024 * 1024;
 const MMAP_BASE: u64 = 0x1000_0000;
-const TIME_SLICE: u64 = 512;
+pub(crate) const TIME_SLICE: u64 = 512;
 
 const CLONE_VM: u64 = 0x0000_0100;
 const CLONE_SETTLS: u64 = 0x0008_0000;
@@ -134,7 +134,7 @@ impl LinuxState {
         }
     }
 
-    fn ensure_threads(&mut self, machine: &Machine) {
+    pub(crate) fn ensure_threads(&mut self, machine: &Machine) {
         if self.threads.is_empty() {
             self.threads.insert(
                 1,
@@ -180,7 +180,7 @@ impl LinuxState {
     }
 
     /// Round-robin preemption at the end of a time slice. The reservation is dropped by `switch_to`.
-    fn rotate(&mut self, machine: &mut Machine) -> bool {
+    pub(crate) fn rotate(&mut self, machine: &mut Machine) -> bool {
         match self.next_runnable(self.current) {
             Some(next) if next != self.current => {
                 self.switch_to(machine, next);
