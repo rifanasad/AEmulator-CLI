@@ -271,7 +271,11 @@ pub fn analyze(root: &Path, file_paths: &[&str]) -> Analysis {
     if omitted_warnings > 0 {
         warnings.push(format!("{omitted_warnings} additional firmware analyzer warnings omitted"));
     }
-    Analysis { profile, boot_plan, warnings }
+    Analysis {
+        profile,
+        boot_plan,
+        warnings,
+    }
 }
 
 fn push_warning(warnings: &mut Vec<String>, omitted: &mut usize, message: String) {

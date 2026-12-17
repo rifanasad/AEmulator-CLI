@@ -134,7 +134,10 @@ fn analyzer_records_a_descriptive_boot_plan_without_marking_the_image_bootable()
     assert_eq!(Some(false), document["bootable"].as_bool(), "a boot plan never flips bootable");
     let boot_plan = &document["boot_plan"];
     assert_eq!(Some(false), boot_plan["complete"].as_bool());
-    assert_eq!(serde_json::json!(["surfaceflinger", "zygote", "system_server"]), boot_plan["missing"]);
+    assert_eq!(
+        serde_json::json!(["surfaceflinger", "zygote", "system_server"]),
+        boot_plan["missing"]
+    );
     let steps = boot_plan["steps"].as_array().unwrap();
     assert_eq!(5, steps.len());
     assert_eq!(Some(true), steps[0]["present"].as_bool(), "init is present");
