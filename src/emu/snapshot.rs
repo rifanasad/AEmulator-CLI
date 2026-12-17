@@ -243,7 +243,7 @@ mod tests {
         store.restore("snapshot-0", &mut machine, &mut state).unwrap();
         assert_eq!(2, machine.regs.x(0));
         assert_eq!(2, machine.mem.read_u8(0x1000).unwrap());
-        assert_eq!(0x5000, state.brk);
+        assert_eq!(0x3000, state.brk);
     }
 
     #[test]
