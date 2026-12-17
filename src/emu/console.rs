@@ -261,17 +261,21 @@ mod tests {
         ];
         let bytes: Vec<u8> = code.into_iter().flat_map(|word| word.to_le_bytes()).collect();
         memory.initialize(0x1000, &bytes).unwrap();
-        let mut session = ConsoleSession::new(
-            Machine::new(memory, 0x1000, 0x8000),
-            MemoryHost::new(),
-            LinuxState::new(0x5000),
-        );
+        let mut session = ConsoleSession::new(Machine::new(memory, 0x1000, 0x8000), MemoryHost::new(), LinuxState::new(0x5000));
         for _ in 0..526 {
             session.step().unwrap();
         }
-        assert_eq!(1, session.machine().mem.read_u64(0x2000).unwrap(), "the child ran before the parent's 600-iteration loop ended");
+        assert_eq!(
+            1,
+            session.machine().mem.read_u64(0x2000).unwrap(),
+            "the child ran before the parent's 600-iteration loop ended"
+        );
         assert_eq!(ConsoleState::Running, session.state());
-        assert_eq!(0x1024, session.machine().regs.pc, "the parent resumes at its saved SUBS instruction");
+        assert_eq!(
+            0x1024,
+            session.machine().regs.pc,
+            "the parent resumes at its saved SUBS instruction"
+        );
         assert_eq!(430, session.machine().regs.x(2), "the parent keeps the 430-loop counter");
     }
 }
