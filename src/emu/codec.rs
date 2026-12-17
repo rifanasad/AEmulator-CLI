@@ -179,4 +179,3 @@ mod tests {
         assert!(reader.finish().is_err());
     }
 }
-
