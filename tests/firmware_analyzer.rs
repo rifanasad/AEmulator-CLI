@@ -116,6 +116,42 @@ fn analyzer_ignores_symlink_metadata_and_reports_invalid_properties() {
 }
 
 #[test]
+fn analyzer_records_descriptive_boot_readiness_without_marking_the_image_bootable() {
+    let directory = temp_dir("analyzer-readiness");
+    let build_prop = "ro.build.version.sdk=25\nro.product.cpu.abi=armeabi-v7a\n";
+    // Not-ELF payloads so the architecture probe skips them; every base component except init is present.
+    let payload = b"not-an-elf-padding-0123456789abcdef";
+    let archive = zip_archive(&[
+        ("META-INF/com/google/android/updater-script", b""),
+        ("system/build.prop", build_prop.as_bytes()),
+        ("system/bin/linker", payload),
+        ("system/lib/libc.so", payload),
+        ("system/bin/app_process", payload),
+        ("system/framework/framework.jar", b"framework-bytes"),
+    ]);
+    let source = write_image_file(&directory, "firmware.zip", &archive);
+    let imported = import_firmware(&source, &directory.join("images")).unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&std::fs::read(imported.root.join("image.json")).unwrap()).unwrap();
+    assert_eq!(
+        Some(false),
+        document["bootable"].as_bool(),
+        "readiness never marks the image bootable"
+    );
+    let readiness = &document["boot_readiness"];
+    assert_eq!(Some(false), readiness["ready"].as_bool());
+    assert_eq!(serde_json::json!(["init"]), readiness["missing"]);
+    let components = readiness["components"].as_array().unwrap();
+    assert_eq!(5, components.len());
+    assert_eq!(Some(false), components[0]["present"].as_bool(), "init is absent");
+    assert_eq!(Some("system/bin/linker"), components[1]["found"].as_str());
+    assert_eq!(Some("system/lib/libc.so"), components[2]["found"].as_str());
+    assert_eq!(Some("system/bin/app_process"), components[3]["found"].as_str());
+    assert_eq!(Some("system/framework/framework.jar"), components[4]["found"].as_str());
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+#[test]
 fn analyzer_records_a_descriptive_boot_plan_without_marking_the_image_bootable() {
     let directory = temp_dir("analyzer-boot-plan");
     let build_prop = "ro.build.version.sdk=25\nro.product.cpu.abi=armeabi-v7a\n";

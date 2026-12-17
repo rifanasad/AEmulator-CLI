@@ -661,6 +661,7 @@ fn write_image_json(
     partitions: &[PartitionImage],
     profile: &analyzer::FirmwareProfile,
     boot_plan: &analyzer::BootPlan,
+    readiness: &analyzer::BootReadiness,
     warnings: &[String],
 ) -> Result<()> {
     let files: Vec<serde_json::Value> = files
@@ -687,6 +688,7 @@ fn write_image_json(
         "bootable": false,
         "profile": profile.to_json(),
         "boot_plan": boot_plan.to_json(),
+        "boot_readiness": readiness.to_json(),
         "rootfs": files,
         "symlinks": symlinks,
         "partitions": partitions,
@@ -756,6 +758,7 @@ fn finish_staging(staging: &Path, final_root: &Path, result: Result<StagedImport
                     &staged.partitions,
                     analysis.profile(),
                     analysis.boot_plan(),
+                    analysis.readiness(),
                     &staged.warnings,
                 )?;
                 std::fs::rename(staging, final_root)?;

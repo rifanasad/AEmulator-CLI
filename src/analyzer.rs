@@ -64,6 +64,19 @@ const BOOT_PLAN_STEPS: [(&str, &[&str]); 4] = [
     ("system_server", &["system/framework/services.jar"]),
 ];
 
+/// Base runtime components an image needs before the E7 supervisor can start. Each component accepts any of its
+/// staged alternatives (for example 32-bit or 64-bit paths), so presence is descriptive of the staged layout only.
+const BOOT_READINESS_COMPONENTS: [(&str, &[&str]); 5] = [
+    ("init", &["init", "sbin/init", "system/bin/init"]),
+    ("linker", &["system/bin/linker64", "system/bin/linker"]),
+    ("libc", &["system/lib64/libc.so", "system/lib/libc.so"]),
+    ("zygote", &["system/bin/app_process64", "system/bin/app_process"]),
+    (
+        "framework",
+        &["system/framework/framework.jar", "system/framework/framework-res.apk"],
+    ),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestArch {
     Arm,
@@ -197,10 +210,91 @@ impl BootPlan {
     }
 }
 
+/// One base runtime component of the descriptive boot-readiness report. `present` is true when any staged
+/// alternative exists, and `found` names the first matching alternative.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootReadinessComponent {
+    name: &'static str,
+    alternatives: &'static [&'static str],
+    present: bool,
+    found: Option<&'static str>,
+}
+
+impl BootReadinessComponent {
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub const fn alternatives(&self) -> &'static [&'static str] {
+        self.alternatives
+    }
+
+    pub const fn present(&self) -> bool {
+        self.present
+    }
+
+    pub const fn found(&self) -> Option<&'static str> {
+        self.found
+    }
+}
+
+/// Descriptive boot-readiness report for the staged rootfs. `ready` reports that every base runtime component was
+/// found in the bounded staged file list; it never claims that Android boots and never flips `bootable`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootReadiness {
+    components: Vec<BootReadinessComponent>,
+}
+
+impl BootReadiness {
+    fn from_files(available: &HashSet<&str>) -> Self {
+        let components = BOOT_READINESS_COMPONENTS
+            .iter()
+            .map(|(name, alternatives)| {
+                let found = alternatives.iter().copied().find(|path| available.contains(path));
+                BootReadinessComponent {
+                    name,
+                    alternatives,
+                    present: found.is_some(),
+                    found,
+                }
+            })
+            .collect();
+        Self { components }
+    }
+
+    pub fn components(&self) -> &[BootReadinessComponent] {
+        &self.components
+    }
+
+    /// Names of the base components whose alternatives are absent from the staged image.
+    pub fn missing(&self) -> Vec<&'static str> {
+        self.components.iter().filter(|component| !component.present).map(|component| component.name).collect()
+    }
+
+    /// True only when every base component is present. This is a completeness flag, not a bootability claim.
+    pub fn ready(&self) -> bool {
+        self.components.iter().all(|component| component.present)
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "components": self.components.iter().map(|component| serde_json::json!({
+                "name": component.name,
+                "required": component.alternatives,
+                "present": component.present,
+                "found": component.found,
+            })).collect::<Vec<_>>(),
+            "missing": self.missing(),
+            "ready": self.ready(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Analysis {
     profile: FirmwareProfile,
     boot_plan: BootPlan,
+    readiness: BootReadiness,
     warnings: Vec<String>,
 }
 
@@ -211,6 +305,10 @@ impl Analysis {
 
     pub const fn boot_plan(&self) -> &BootPlan {
         &self.boot_plan
+    }
+
+    pub const fn readiness(&self) -> &BootReadiness {
+        &self.readiness
     }
 
     pub fn warnings(&self) -> &[String] {
@@ -268,12 +366,14 @@ pub fn analyze(root: &Path, file_paths: &[&str]) -> Analysis {
         has_build_prop,
     };
     let boot_plan = BootPlan::from_files(&available);
+    let readiness = BootReadiness::from_files(&available);
     if omitted_warnings > 0 {
         warnings.push(format!("{omitted_warnings} additional firmware analyzer warnings omitted"));
     }
     Analysis {
         profile,
         boot_plan,
+        readiness,
         warnings,
     }
 }
@@ -408,7 +508,7 @@ fn detect_arch(root: &Path, available: &HashSet<&str>, abi: &str, warnings: &mut
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze, parse_properties, BootPlan, GuestArch, MAX_PROFILE_PROPERTY_FILE_BYTES};
+    use super::{analyze, parse_properties, BootPlan, BootReadiness, GuestArch, MAX_PROFILE_PROPERTY_FILE_BYTES};
     use std::fs;
     use std::path::PathBuf;
 
@@ -564,6 +664,31 @@ mod tests {
         assert_eq!(serde_json::json!(["surfaceflinger", "zygote", "system_server"]), json["missing"]);
         assert_eq!(Some(true), json["steps"][0]["present"].as_bool());
         assert_eq!(Some(false), json["steps"][1]["present"].as_bool());
+    }
+
+    #[test]
+    fn boot_readiness_reports_alternatives_and_missing_components() {
+        let available: std::collections::HashSet<&str> = [
+            "system/bin/linker",
+            "system/lib/libc.so",
+            "system/bin/app_process",
+            "system/framework/framework.jar",
+        ]
+        .into_iter()
+        .collect();
+        let readiness = BootReadiness::from_files(&available);
+        assert!(!readiness.ready(), "the init component is still missing");
+        assert_eq!(vec!["init"], readiness.missing());
+        let components = readiness.components();
+        assert_eq!(5, components.len());
+        assert!(!components[0].present());
+        assert_eq!(None, components[0].found());
+        assert!(components[1].present());
+        assert_eq!(Some("system/bin/linker"), components[1].found());
+        let json = readiness.to_json();
+        assert_eq!(Some(false), json["ready"].as_bool());
+        assert_eq!(serde_json::json!(["init"]), json["missing"]);
+        assert_eq!(Some("system/lib/libc.so"), json["components"][2]["found"].as_str());
     }
 
     #[test]
