@@ -9,7 +9,6 @@ use crate::emu::machine::Machine;
 use crate::error::{bail, Error, Result};
 use std::collections::BTreeMap;
 
-
 /// Eight in-process slots are enough for CLI checkpointing while bounding memory duplication.
 pub const MAX_SNAPSHOT_SLOTS: usize = 8;
 /// 8,192 mapped sparse pages is 32 MiB of guest memory per snapshot.
