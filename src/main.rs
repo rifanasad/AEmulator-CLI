@@ -106,11 +106,7 @@ fn console_command(arguments: &[String]) -> Result<i32> {
     }
     let bytes = std::fs::read(elf_path)?;
     let (machine, initial_brk) = Machine::from_elf(&bytes)?;
-    let mut session = ConsoleSession::new(
-        machine,
-        StdHost::new(),
-        LinuxState::new(initial_brk),
-    );
+    let mut session = ConsoleSession::new(machine, StdHost::new(), LinuxState::new(initial_brk));
     for line in std::io::stdin().lock().lines() {
         if let Some(code) = run_console_script(&mut session, &line?)? {
             eprintln!("aemu: console guest exited with code {code}");
@@ -121,10 +117,7 @@ fn console_command(arguments: &[String]) -> Result<i32> {
     Ok(0)
 }
 
-fn run_console_script<H: linux::Host>(
-    session: &mut ConsoleSession<H>,
-    input: &str,
-) -> Result<Option<i32>> {
+fn run_console_script<H: linux::Host>(session: &mut ConsoleSession<H>, input: &str) -> Result<Option<i32>> {
     for command in input.split_whitespace() {
         match command {
             "pause" => session.pause()?,
@@ -135,12 +128,7 @@ fn run_console_script<H: linux::Host>(
                     return Ok(Some(code));
                 }
             }
-            _ => {
-                return Err(Error::new(format!(
-                    "unknown console command '{command}'\n{}",
-                    console_usage()
-                )))
-            }
+            _ => return Err(Error::new(format!("unknown console command '{command}'\n{}", console_usage()))),
         }
     }
     Ok(None)
@@ -422,12 +410,10 @@ mod tests {
 
     #[test]
     fn console_script_controls_guest_progress_and_reports_exit_code() {
-        let mut session = ConsoleSession::new(
-            console_test_machine(),
-            linux::MemoryHost::new(),
-            LinuxState::new(0x5000),
-        );
-        assert!(run_console_script(&mut session, "step step step step pause resume step").unwrap().is_none());
+        let mut session = ConsoleSession::new(console_test_machine(), linux::MemoryHost::new(), LinuxState::new(0x5000));
+        assert!(run_console_script(&mut session, "step step step step pause resume step")
+            .unwrap()
+            .is_none());
         assert_eq!(b"hello\n", session.host().stdout().as_slice());
         assert_eq!(Some(42), run_console_script(&mut session, "step step step").unwrap());
         assert_eq!(ConsoleState::Stopped, session.state());
@@ -435,11 +421,7 @@ mod tests {
 
     #[test]
     fn console_script_rejects_unknown_commands_without_advancing() {
-        let mut session = ConsoleSession::new(
-            console_test_machine(),
-            linux::MemoryHost::new(),
-            LinuxState::new(0x5000),
-        );
+        let mut session = ConsoleSession::new(console_test_machine(), linux::MemoryHost::new(), LinuxState::new(0x5000));
         assert!(run_console_script(&mut session, "unknown").is_err());
         assert_eq!(0x1000, session.machine().regs.pc);
         assert!(session.host().stdout().is_empty());
