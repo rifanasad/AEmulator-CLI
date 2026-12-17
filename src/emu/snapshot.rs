@@ -37,6 +37,7 @@ impl CoreSnapshot {
             + machine.devices.console.pending_input().len()
             + machine.devices.framebuffer.bytes().len()
             + machine.devices.properties.snapshot_len()
+            + machine.devices.ashmem.name_bytes().len()
             + machine.devices.input.len() * crate::emu::device::INPUT_EVENT_SIZE;
         let total_bytes = pages
             .checked_mul(crate::emu::memory::PAGE_SIZE as usize)

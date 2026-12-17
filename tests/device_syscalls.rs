@@ -9,6 +9,9 @@ use aemu_cli::emu::device::{
     INPUT_PATH, PROPERTIES_PATH,
 };
 use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
+use aemu_cli::emu::device::{ASHMEM_GET_NAME, ASHMEM_GET_SIZE, ASHMEM_NAME_LEN, ASHMEM_PATH};
+use aemu_cli::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_NAME, ASHMEM_SET_PROT_MASK, ASHMEM_SET_SIZE};
+use aemu_cli::emu::device::{ASHMEM_GET_PIN_STATUS, ASHMEM_PIN, ASHMEM_UNPIN};
 use aemu_cli::emu::linux::{
     handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ,
     NR_READV, NR_WRITE, NR_WRITEV,
@@ -20,6 +23,8 @@ use aemu_cli::emu::memory::{Memory, READ, WRITE};
 const AT_FDCWD: i64 = -100;
 const EBADF: i64 = 9;
 const EACCES: i64 = 13;
+const EIO: i64 = 5;
+const ENOSPC: i64 = 28;
 const EFAULT: i64 = 14;
 const ENXIO: i64 = 6;
 const EINVAL: i64 = 22;
@@ -1115,4 +1120,80 @@ fn openat_access_is_ignored_only_for_virtual_device_creation_flags() {
     assert_eq!(Some(DeviceKind::Framebuffer), fixture.device_kind(framebuffer));
     assert_eq!(files_before, fixture.host.files, "virtual O_CREAT/O_TRUNC never touch host files");
     assert!(fixture.host.files.is_empty());
+}
+
+#[test]
+fn ashmem_ioctl_encodings_match_the_aarch64_linux_abi() {
+    assert_eq!(0x4100_7701, ASHMEM_SET_NAME);
+    assert_eq!(0x8100_7702, ASHMEM_GET_NAME);
+    assert_eq!(0x4008_7703, ASHMEM_SET_SIZE);
+    assert_eq!(0x0000_7704, ASHMEM_GET_SIZE);
+    assert_eq!(0x4008_7705, ASHMEM_SET_PROT_MASK);
+    assert_eq!(0x0000_7706, ASHMEM_GET_PROT_MASK);
+    assert_eq!(0x4008_7707, ASHMEM_PIN);
+    assert_eq!(0x4008_7708, ASHMEM_UNPIN);
+    assert_eq!(0x0000_7709, ASHMEM_GET_PIN_STATUS);
+    assert_eq!(256, ASHMEM_NAME_LEN);
+}
+
+#[test]
+fn ashmem_name_size_and_protection_metadata_round_trip() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(ASHMEM_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(Some(DeviceKind::Ashmem), fixture.device_kind(fd));
+    assert_eq!((CHAR_DEVICE_MODE, 0), fixture.guest_fstat(fd));
+
+    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_GET_NAME, INFO_PAGE));
+    let mut default_name = [0u8; 11];
+    fixture.machine.mem.read(INFO_PAGE, &mut default_name).unwrap();
+    assert_eq!(&b"dev/ashmem\0"[..], &default_name[..]);
+
+    fixture.machine.mem.initialize(PATH_PAGE, b"surface\0").unwrap();
+    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_SET_NAME, PATH_PAGE));
+    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_GET_NAME, INFO_PAGE));
+    let mut name = [0u8; 8];
+    fixture.machine.mem.read(INFO_PAGE, &mut name).unwrap();
+    assert_eq!(&b"surface\0"[..], &name[..]);
+
+    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_SET_SIZE, 4096));
+    assert_eq!(4096, fixture.guest_ioctl(fd, ASHMEM_GET_SIZE, 0));
+    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_SET_PROT_MASK, 0x3));
+    assert_eq!(3, fixture.guest_ioctl(fd, ASHMEM_GET_PROT_MASK, 0));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, ASHMEM_SET_SIZE, 16 * 1024 * 1024 + 1));
+    assert_eq!(
+        4096,
+        fixture.guest_ioctl(fd, ASHMEM_GET_SIZE, 0),
+        "a rejected size leaves the old value"
+    );
+}
+
+#[test]
+fn ashmem_rejects_bad_pointers_and_defers_pin_and_data_paths() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(ASHMEM_PATH, AT_FDCWD, O_RDWR);
+
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, ASHMEM_SET_NAME, 0xdead_0000));
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, ASHMEM_GET_NAME, 0xdead_0000));
+
+    let long_name = vec![b'x'; ASHMEM_NAME_LEN];
+    fixture.machine.mem.initialize(DATA_PAGE, &long_name).unwrap();
+    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_SET_NAME, DATA_PAGE));
+    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_GET_NAME, INFO_PAGE));
+    let mut truncated = vec![0u8; ASHMEM_NAME_LEN];
+    fixture.machine.mem.read(INFO_PAGE, &mut truncated).unwrap();
+    assert_eq!(&long_name[..ASHMEM_NAME_LEN - 1], &truncated[..ASHMEM_NAME_LEN - 1]);
+    assert_eq!(
+        0,
+        truncated[ASHMEM_NAME_LEN - 1],
+        "an unterminated 256-byte name is truncated with a final NUL"
+    );
+
+    assert_eq!((-ENOTTY) as u64, fixture.guest_ioctl(fd, ASHMEM_PIN, INFO_PAGE));
+    assert_eq!((-ENOTTY) as u64, fixture.guest_ioctl(fd, ASHMEM_UNPIN, INFO_PAGE));
+    assert_eq!((-ENOTTY) as u64, fixture.guest_ioctl(fd, ASHMEM_GET_PIN_STATUS, INFO_PAGE));
+    assert_eq!((-ENOSPC) as u64, fixture.guest_write(fd, &[0xAA]));
+    let (read_result, _) = fixture.guest_read(fd, 1);
+    assert_eq!((-EIO) as u64, read_result);
+    assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 0, 0));
+    assert_eq!((-ENXIO) as u64, fixture.syscall(NR_MMAP, [0, 4096, READ as u64, MAP_PRIVATE, fd, 0]));
 }

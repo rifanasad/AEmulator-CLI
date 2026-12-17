@@ -10,6 +10,8 @@ use crate::emu::device::{
     FB_VAR_SCREENINFO_SIZE,
 };
 use crate::emu::device::{InputDevice, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME};
+use crate::emu::device::{ASHMEM_GET_NAME, ASHMEM_GET_SIZE, ASHMEM_NAME_LEN, ASHMEM_SET_NAME, ASHMEM_SET_SIZE};
+use crate::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_PROT_MASK};
 use crate::emu::fd::FdAllocator;
 use crate::emu::machine::{Machine, Stop};
 use crate::emu::memory::{READ, WRITE};
@@ -626,7 +628,7 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
         };
     };
     match entry.kind() {
-        DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input => (-ESPIPE) as u64,
+        DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Ashmem => (-ESPIPE) as u64,
         DeviceKind::Framebuffer => {
             let length = match i64::try_from(machine.devices.framebuffer.bytes().len()) {
                 Ok(length) => length,
@@ -753,7 +755,7 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
         // Every virtual device is a character device; the console has no size, the framebuffer reports its byte length.
         Some(entry) => {
             let size = match entry.kind() {
-                DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input => 0,
+                DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Ashmem => 0,
                 DeviceKind::Framebuffer => machine.devices.framebuffer.bytes().len() as u64,
             };
             (0o020620u32, size)
@@ -785,8 +787,9 @@ const EVDEV_BIT_BASE_NR: u64 = 0x20;
 
 /// Handles only the bounded virtual-device ioctl surface. Framebuffer descriptors expose screeninfo queries and a
 /// strict `FBIOPUT_VSCREENINFO` that accepts only the current geometry plus an always-`EINVAL` `FBIOPAN_DISPLAY`,
-/// input descriptors expose evdev identity/name/capability queries, and devices without an ioctl surface report
-/// `ENOTTY` rather than leaking host ioctl behavior; an unknown descriptor reports `EBADF`.
+/// input descriptors expose evdev identity/name/capability queries, ashmem descriptors expose name/size/protection
+/// metadata, and devices without an ioctl surface report `ENOTTY` rather than leaking host ioctl behavior; an
+/// unknown descriptor reports `EBADF`.
 fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, request: u64, argument: u64) -> i64 {
     let Some(entry) = host.device_entry(fd) else {
         return match host.fd_kind(fd) {
@@ -797,6 +800,7 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, request: u64, ar
     match entry.kind() {
         DeviceKind::Framebuffer => framebuffer_ioctl(machine, request, argument),
         DeviceKind::Input => input_ioctl(machine, request, argument),
+        DeviceKind::Ashmem => ashmem_ioctl(machine, request, argument),
         DeviceKind::Console | DeviceKind::Properties => -ENOTTY,
     }
 }
@@ -853,6 +857,59 @@ fn framebuffer_pan_display(machine: &mut Machine, argument: u64) -> i64 {
         return -EFAULT;
     }
     -EINVAL
+}
+
+/// Handles the bounded ashmem metadata surface. Pin/unpin and the data path are deferred, so those requests and any
+/// unknown command fail closed with `ENOTTY`. `SET_SIZE`/`SET_PROT_MASK` take their values directly; name requests
+/// copy through guest memory with the usual `EFAULT` behavior.
+fn ashmem_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
+    match request {
+        ASHMEM_SET_NAME => ashmem_set_name(machine, argument),
+        ASHMEM_GET_NAME => {
+            let bytes = machine.devices.ashmem.name_bytes();
+            match machine.mem.write(argument, &bytes) {
+                Ok(()) => 0,
+                Err(_) => -EFAULT,
+            }
+        }
+        ASHMEM_SET_SIZE => match machine.devices.ashmem.set_size(argument) {
+            Ok(()) => 0,
+            Err(_) => -EINVAL,
+        },
+        ASHMEM_GET_SIZE => machine.devices.ashmem.size() as i64,
+        ASHMEM_SET_PROT_MASK => {
+            machine.devices.ashmem.set_prot_mask(argument);
+            0
+        }
+        ASHMEM_GET_PROT_MASK => machine.devices.ashmem.prot_mask() as i64,
+        _ => -ENOTTY,
+    }
+}
+
+/// Copies a bounded ashmem name from the guest. A missing NUL within `ASHMEM_NAME_LEN` is truncated to 255 bytes,
+/// matching the kernel's `strscpy` destination bound; an unmapped byte faults instead of being replaced.
+fn ashmem_set_name(machine: &mut Machine, argument: u64) -> i64 {
+    let mut name = Vec::new();
+    for offset in 0..ASHMEM_NAME_LEN {
+        let Some(address) = argument.checked_add(offset as u64) else {
+            return -EFAULT;
+        };
+        let byte = match machine.mem.read_u8(address) {
+            Ok(byte) => byte,
+            Err(_) => return -EFAULT,
+        };
+        if byte == 0 {
+            break;
+        }
+        name.push(byte);
+    }
+    if name.len() == ASHMEM_NAME_LEN {
+        name.truncate(ASHMEM_NAME_LEN - 1);
+    }
+    match machine.devices.ashmem.set_name(&name) {
+        Ok(()) => 0,
+        Err(_) => -EINVAL,
+    }
 }
 
 fn input_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {

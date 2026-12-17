@@ -506,6 +506,37 @@ pub const FRAMEBUFFER_PATH: &str = "/dev/graphics/fb0";
 pub const PROPERTIES_PATH: &str = "/dev/__properties__";
 /// The exact virtual evdev node for host-seeded touch/key events.
 pub const INPUT_PATH: &str = "/dev/input/event0";
+/// The exact virtual ashmem node for bounded anonymous shared-memory descriptors.
+pub const ASHMEM_PATH: &str = "/dev/ashmem";
+
+/// Linux `ASHMEM_NAME_LEN`.
+pub const ASHMEM_NAME_LEN: usize = 256;
+/// `ASHMEM_SET_NAME` = `_IOW(0x77, 1, char[256])` on the AArch64 LP64 ABI.
+pub const ASHMEM_SET_NAME: u64 = 0x4100_7701;
+/// `ASHMEM_GET_NAME` = `_IOR(0x77, 2, char[256])`.
+pub const ASHMEM_GET_NAME: u64 = 0x8100_7702;
+/// `ASHMEM_SET_SIZE` = `_IOW(0x77, 3, size_t)` (8-byte size_t).
+pub const ASHMEM_SET_SIZE: u64 = 0x4008_7703;
+/// `ASHMEM_GET_SIZE` = `_IO(0x77, 4)`.
+pub const ASHMEM_GET_SIZE: u64 = 0x0000_7704;
+/// `ASHMEM_SET_PROT_MASK` = `_IOW(0x77, 5, unsigned long)`.
+pub const ASHMEM_SET_PROT_MASK: u64 = 0x4008_7705;
+/// `ASHMEM_GET_PROT_MASK` = `_IO(0x77, 6)`.
+pub const ASHMEM_GET_PROT_MASK: u64 = 0x0000_7706;
+/// `ASHMEM_PIN` = `_IOW(0x77, 7, struct ashmem_pin)` (8 bytes).
+pub const ASHMEM_PIN: u64 = 0x4008_7707;
+/// `ASHMEM_UNPIN` = `_IOW(0x77, 8, struct ashmem_pin)`.
+pub const ASHMEM_UNPIN: u64 = 0x4008_7708;
+/// `ASHMEM_GET_PIN_STATUS` = `_IO(0x77, 9)`.
+pub const ASHMEM_GET_PIN_STATUS: u64 = 0x0000_7709;
+/// Linux `ASHMEM_IS_UNPINNED`.
+pub const ASHMEM_IS_UNPINNED: i64 = 0;
+/// Linux `ASHMEM_IS_PINNED`.
+pub const ASHMEM_IS_PINNED: i64 = 1;
+/// Linux `ASHMEM_NOT_PURGED`.
+pub const ASHMEM_NOT_PURGED: i64 = 0;
+/// The kernel default ashmem name returned by `ASHMEM_GET_NAME` when no name is set.
+pub const ASHMEM_NAME_DEF: &str = "dev/ashmem";
 
 /// Which virtual device a descriptor was opened on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -514,6 +545,7 @@ pub enum DeviceKind {
     Framebuffer,
     Properties,
     Input,
+    Ashmem,
 }
 
 impl DeviceKind {
@@ -524,6 +556,7 @@ impl DeviceKind {
             FRAMEBUFFER_PATH => Some(Self::Framebuffer),
             PROPERTIES_PATH => Some(Self::Properties),
             INPUT_PATH => Some(Self::Input),
+            ASHMEM_PATH => Some(Self::Ashmem),
             _ => None,
         }
     }
@@ -614,6 +647,68 @@ impl Transfer {
     }
 }
 
+/// A bounded ashmem region. This is the metadata/ABI surface for the E6 device bus; the shared-live mmap and data
+/// transfer paths are deferred. The region carries no page backing, so `size` and `prot_mask` are descriptive
+/// values only. Names are stored without their NUL terminator and bounded by `ASHMEM_NAME_LEN`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AshmemRegion {
+    name: Vec<u8>,
+    size: u64,
+    prot_mask: u64,
+}
+
+impl AshmemRegion {
+    /// Anonymous shared-memory regions stay bounded even though this pass exposes no backing store.
+    pub const MAX_SIZE_BYTES: u64 = 16 * 1024 * 1024;
+
+    pub const fn new() -> Self {
+        Self {
+            name: Vec::new(),
+            size: 0,
+            prot_mask: 0,
+        }
+    }
+
+    pub fn set_name(&mut self, name: &[u8]) -> Result<()> {
+        if name.len() >= ASHMEM_NAME_LEN {
+            return bail("ashmem name must fit in the 256-byte ABI buffer including NUL");
+        }
+        self.name = name.to_vec();
+        Ok(())
+    }
+
+    /// The NUL-terminated name for `ASHMEM_GET_NAME`, defaulting to the kernel's `dev/ashmem` when unset.
+    pub fn name_bytes(&self) -> Vec<u8> {
+        let mut bytes = if self.name.is_empty() {
+            ASHMEM_NAME_DEF.as_bytes().to_vec()
+        } else {
+            self.name.clone()
+        };
+        bytes.push(0);
+        bytes
+    }
+
+    pub fn set_size(&mut self, size: u64) -> Result<()> {
+        if size > Self::MAX_SIZE_BYTES {
+            return bail(format!("ashmem size exceeds the {}-byte limit", Self::MAX_SIZE_BYTES));
+        }
+        self.size = size;
+        Ok(())
+    }
+
+    pub const fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn set_prot_mask(&mut self, prot_mask: u64) {
+        self.prot_mask = prot_mask;
+    }
+
+    pub const fn prot_mask(&self) -> u64 {
+        self.prot_mask
+    }
+}
+
 /// The virtual devices the machine owns. The guest reaches them through syscalls; the shell reads the framebuffer here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Devices {
@@ -621,6 +716,7 @@ pub struct Devices {
     pub framebuffer: FrameBuffer,
     pub properties: PropertyStore,
     pub input: InputDevice,
+    pub ashmem: AshmemRegion,
 }
 
 impl Devices {
@@ -630,6 +726,7 @@ impl Devices {
             framebuffer: Self::default_framebuffer(),
             properties: PropertyStore::new(),
             input: InputDevice::new(),
+            ashmem: AshmemRegion::new(),
         }
     }
 
@@ -644,6 +741,7 @@ impl Devices {
     pub fn write(&mut self, entry: &DeviceEntry, bytes: &[u8]) -> Result<Transfer> {
         match entry.kind {
             DeviceKind::Properties | DeviceKind::Input => bail("the device is read-only"),
+            DeviceKind::Ashmem => bail("ashmem does not support a read/write data path"),
             DeviceKind::Console => {
                 self.console.write(bytes)?;
                 Ok(Transfer {
@@ -668,6 +766,7 @@ impl Devices {
     /// offset and advances it, returning a short count at its end.
     pub fn read(&mut self, entry: &DeviceEntry, output: &mut [u8]) -> Result<Transfer> {
         match entry.kind {
+            DeviceKind::Ashmem => bail("ashmem does not support a read/write data path"),
             DeviceKind::Properties => {
                 let snapshot = self.properties.snapshot();
                 let start = Self::checked_start(entry.offset)?;
