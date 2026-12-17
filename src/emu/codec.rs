@@ -163,7 +163,7 @@ mod tests {
         let mut reader = Reader::new(&[1, 2]);
         assert!(reader.u32().is_err());
 
-        let mut reader = Reader::new(&[0, 0, 0, 5, 1, 2]);
+        let mut reader = Reader::new(&[5, 0, 0, 0, 1, 2]);
         assert_eq!(5, reader.u32().unwrap());
         assert!(reader.bytes().is_err(), "a declared length past the remaining bytes must fault");
 
