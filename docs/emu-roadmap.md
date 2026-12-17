@@ -146,6 +146,15 @@ akan menjadi kernel yang benar.
   key 96 byte, abs 8 byte, properti `INPUT_PROP_DIRECT`, zero-length tanpa menyentuh memori, pointer invalid
   `EFAULT`, request asing/tipe tidak didukung `EINVAL`, device lain `ENOTTY`, dan antrian event tidak berubah;
   total test 213. Ini query capability bounded, bukan seluruh permukaan evdev.
+  Guest userspace kecil membuktikan jalur device end-to-end pada run **50094113244** (commit `7fa05a2`):
+  `tests/guest/e6_devices.c` dibangun freestanding dengan clang dan dijalankan `aemu exec`; ia membuka
+  `/dev/graphics/fb0`, `/dev/input/event0`, `/dev/console`, dan `/dev/__properties__` lewat syscall mentah,
+  membaca `fb_var_screeninfo`/`fb_fix_screeninfo` dan identitas evdev, menulis satu piksel RGB565 merah ke fb0 dan
+  membaca byte yang sama kembali lewat lease kedua, menulis UART virtual, membaca snapshot properti kosong, lalu
+  mencetak `devices ok` dan exit 0 setelah 392 instruksi; total test tetap 213, binary 3.002.504 byte, dan guest
+  E3/E4/E5 tetap hijau. Ini bukti "init userspace kecil (bukan Android) memakai devices lewat syscall" dan
+  "framebuffer menampilkan pola yang ditulis guest" sesuai bukti E6; bukti host-side bytes tetap berada di
+  `tests/device_syscalls.rs`.
   **E6 belum selesai**: boot-plan/bootability analyzer, bus device/console/fb0/input penuh,
   ioctl mutasi, snapshot persisten, dan framebuffer shared-live belum ada.
 

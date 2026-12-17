@@ -37,7 +37,8 @@ The released `main` branch remains the separate machine-control CLI. This branch
   `set_perm_recursive`, `set_metadata`, and `set_metadata_recursive`) are present; modes apply only to staged regular
   files, map partition layout prefixes, and never follow host symlinks. The property store is guest-visible as a
   bounded read-only `/dev/__properties__` snapshot, and `/dev/input/event0` exposes whole 24-byte host-seeded evdev
-  records plus bounded identity, name, property, and capability bitmap ioctl queries. Boot/ramdisk analysis and
+  records plus bounded identity, name, property, and capability bitmap ioctl queries; a CI-built small userspace
+  program opens all four virtual devices through raw syscalls. Boot/ramdisk analysis and
   the full device bus/input path remain unfinished.
   Imported `image.json` is staging metadata and sets `bootable: false`.
 
@@ -201,7 +202,13 @@ the suite to 213 tests; that run proves exact AArch64 `EVIOCGVERSION`, `EVIOCGID
 and `EVIOCGBIT` encodings and results for `/dev/input/event0`, fixed queries returning status zero, variable
 queries returning the copied byte count, zero-length queries leaving memory untouched, `EFAULT` on bad pointers,
 `EINVAL` on foreign or malformed requests, `ENOTTY` on other devices, and no mutation of the event queue or
-framebuffer. Persistent snapshots remain absent.
+framebuffer. A small CI-built userspace guest now proves the device path end to end: run
+[50094113244](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50094113244) at commit `7fa05a2` keeps the
+suite at 213 tests and adds `tests/guest/e6_devices.c`, which opens `/dev/graphics/fb0`, `/dev/input/event0`,
+`/dev/console`, and `/dev/__properties__` through raw syscalls, reads exact `fb_var_screeninfo`/`fb_fix_screeninfo`
+and evdev identity, writes an RGB565 red pixel to fb0 and reads the same bytes back through a second lease, writes
+the virtual UART, reads the empty property snapshot, prints `devices ok`, and exits 0 after 392 instructions.
+Persistent snapshots remain absent.
 E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no mutating framebuffer
 ioctls, no shared-live framebuffer mapping, no persistent snapshot CLI, and no full device bus/input yet.
 E4 was verified in run
