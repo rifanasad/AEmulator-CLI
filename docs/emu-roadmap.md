@@ -122,7 +122,12 @@ akan menjadi kernel yang benar.
   `fb_fix_screeninfo` 80 byte), termasuk RGB565 bitfield, line length, packed-pixel type, truecolor visual, dan
   `aemu-fb0`; request asing/device lain `ENOTTY`, buffer invalid `EFAULT`; total test 186. Hanya dua query
   information ini yang diklaim; ioctl mutasi, panning, colormap, dan evdev capability ioctl belum ada.
-  **E6 belum selesai**: analyzer/`image.json` bootable, bus device/console/fb0/input penuh,
+  Analyzer profil firmware hijau pada run **49944358571** (commit `eb4942b`): `image.json` memuat field additive
+  `profile` berisi `api`, `release`, `abi`, `arch`, dan `has_build_prop`; parser properti bounded 256 KiB per file
+  dan 1.024 properti, arch dari probe ELF 64-bit lebih dulu dengan fallback ABI, symlink tidak diikuti, warning
+  capped, dan staging tetap read-only. Total test 196. Ini profil deskriptif; `bootable` tetap `false` dan analyzer
+  init/boot-plan belum ada.
+  **E6 belum selesai**: boot-plan/bootability analyzer, bus device/console/fb0/input penuh,
   ioctl mutasi/evdev capability, snapshot penuh, dan framebuffer shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,

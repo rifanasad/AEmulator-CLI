@@ -81,6 +81,7 @@ src/
     cpu/aarch64/extra.rs  compiler instruction families used from E3
     device.rs             bounded virtual UART, framebuffer, and property store
   catalog.rs             ROM catalog JSON and rom.list parsing/search
+  analyzer.rs            bounded firmware profile analysis
   download.rs            bounded HTTP downloads and SHA-256 verification
   firmware.rs            ZIP/TAR/Odin/IMG staging import primitives
   updater.rs             bounded updater-script parsing and mode rules
@@ -171,6 +172,11 @@ Framebuffer information ioctls are green in run
 the suite to 186 tests; that run proves exact AArch64 LP64 `FBIOGET_VSCREENINFO` and `FBIOGET_FSCREENINFO` layouts,
 RGB565 bitfields, packed/truecolor metadata, line length, and fail-closed `ENOTTY`/`EFAULT` paths. Mutating ioctls,
 panning, colormap ioctls, and evdev capability ioctls remain absent.
+The bounded firmware analyzer profile is green in run
+[49944358571](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49944358571) at commit `eb4942b`, bringing
+the suite to 196 tests; that run proves additive `image.json` profile extraction from staged regular files,
+bounded property parsing, 64-bit-first ELF probes with ABI fallback, no symlink following, and `bootable: false`.
+Boot planning and bootability analysis remain absent.
 E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no mutating framebuffer
 ioctls, no shared-live framebuffer mapping, and no full device bus/input yet.
 E4 was verified in run
