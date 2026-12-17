@@ -13,8 +13,8 @@ use aemu_cli::emu::device::{ASHMEM_GET_PIN_STATUS, ASHMEM_PIN, ASHMEM_UNPIN};
 use aemu_cli::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_NAME, ASHMEM_SET_PROT_MASK, ASHMEM_SET_SIZE};
 use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
 use aemu_cli::emu::linux::{
-    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT, NR_PREAD64, NR_READ,
-    NR_READV, NR_WRITE, NR_WRITEV,
+    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT,
+    NR_PREAD64, NR_READ, NR_READV, NR_WRITE, NR_WRITEV,
 };
 use aemu_cli::emu::machine::Machine;
 use aemu_cli::emu::memory::{Memory, EXEC, READ, WRITE};
