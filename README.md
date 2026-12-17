@@ -38,8 +38,9 @@ The released `main` branch remains the separate machine-control CLI. This branch
   files, map partition layout prefixes, and never follow host symlinks. The property store is guest-visible as a
   bounded read-only `/dev/__properties__` snapshot, and `/dev/input/event0` exposes whole 24-byte host-seeded evdev
   records plus bounded identity, name, property, and capability bitmap ioctl queries; a CI-built small userspace
-  program opens all four virtual devices through raw syscalls. Boot/ramdisk analysis and
-  the full device bus/input path remain unfinished.
+  program opens four of the virtual devices through raw syscalls. `/dev/ashmem` adds a bounded metadata-only region
+  with exact name, size, and protection-mask ioctls, but no shared-live mapping or data path. Boot/ramdisk analysis
+  and the full device bus/input path remain unfinished.
   Imported `image.json` is staging metadata and sets `bootable: false`.
 
 See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
@@ -220,9 +221,16 @@ suite to 219 tests; `image.json` gains an additive top-level `boot_plan` listing
 (servicemanager, surfaceflinger, zygote, system_server) with each step's required staged paths, a `present` flag, an
 ordered `missing` list, and a `complete` flag. The plan starts at servicemanager because the E7 supervisor replaces
 the guest init, is computed only from the bounded staged file list, never follows symlinks, and never flips
-`bootable`, which stays `false`. Persistent snapshots remain absent.
+`bootable`, which stays `false`.
+A bounded ashmem compatibility surface is green in run
+[50139272569](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50139272569) at commit `9133ad8`, bringing
+the suite to 222 tests; `/dev/ashmem` supports exact `ASHMEM_SET_NAME`/`GET_NAME`, `SET_SIZE`/`GET_SIZE`, and
+`SET_PROT_MASK`/`GET_PROT_MASK` requests, including the default `dev/ashmem` name, 255-byte truncation with a final
+NUL, `EFAULT` on bad pointers, a 16 MiB size bound, and `ENOTTY` for pin and unknown requests. Read/write, `lseek`,
+and mmap remain fail-closed; this is a metadata/ABI surface, not shared-live ashmem backing or purge semantics.
+Persistent snapshots remain absent.
 E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no shared-live framebuffer
-mapping, no persistent snapshot CLI, and no full device bus/input yet.
+or ashmem mapping, no persistent snapshot CLI, and no full device bus/input data path yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

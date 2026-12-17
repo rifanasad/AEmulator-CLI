@@ -167,8 +167,15 @@ akan menjadi kernel yang benar.
   flag `complete`. Plan dimulai dari servicemanager karena supervisor E7 menggantikan init guest, dihitung hanya dari
   daftar file staged yang bounded, tidak pernah mengikuti symlink, dan tidak pernah mem-flip `bootable` yang tetap
   `false`; total test 219, binary 3.006.152 byte. Ini metadata deskriptif, bukan analisis bootability.
-  **E6 belum selesai**: analisis bootability (boot plan deskriptif sudah ada), bus device/console/fb0/input penuh,
-  snapshot persisten, dan framebuffer shared-live belum ada.
+  Ashmem compatibility surface hijau pada run **50139272569** (commit `9133ad8`): `/dev/ashmem` melayani
+  `ASHMEM_SET_NAME`/`GET_NAME`, `SET_SIZE`/`GET_SIZE`, dan `SET_PROT_MASK`/`GET_PROT_MASK` dengan encoding
+  AArch64 LP64 eksak (`__ASHMEMIOC=0x77`, `ASHMEM_NAME_LEN=256`), nama default `dev/ashmem`, truncation 255 byte +
+  NUL bila tidak ada terminator, `EFAULT` untuk pointer invalid, batas ukuran 16 MiB, dan `ENOTTY` untuk
+  `PIN`/`UNPIN`/`GET_PIN_STATUS` serta request tak dikenal; read/write, `lseek`, dan mmap tetap fail-closed; total
+  test 222, binary 3.007.496 byte. Ini metadata/ABI bounded, bukan shared-live ashmem, backing pages, atau semantik
+  purge/pin penuh.
+  **E6 belum selesai**: analisis bootability (boot plan deskriptif sudah ada), device bus/console/fb0/input penuh
+  (ashmem baru metadata), snapshot persisten, dan framebuffer/ashmem shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
