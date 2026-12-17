@@ -15,12 +15,7 @@ pub const MAX_PROFILE_PROPERTY_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_PROFILE_PROPERTIES: usize = 1024;
 const MAX_ANALYZER_WARNINGS: usize = 100;
 
-const PROPERTY_SOURCES: [&str; 4] = [
-    "default.prop",
-    "etc/default.prop",
-    "system/etc/prop.default",
-    "system/build.prop",
-];
+const PROPERTY_SOURCES: [&str; 4] = ["default.prop", "etc/default.prop", "system/etc/prop.default", "system/build.prop"];
 
 const ELF_PROBES_64: [&str; 6] = [
     "system/bin/app_process64",
@@ -168,7 +163,11 @@ pub fn analyze(root: &Path, file_paths: &[&str]) -> Analysis {
         .unwrap_or_else(|| "armeabi-v7a".to_string());
     let arch = detect_arch(root, &available, &abi, &mut warnings, &mut omitted_warnings);
     if merged.contains_key("ro.build.version.sdk") && api.is_none() {
-        push_warning(&mut warnings, &mut omitted_warnings, "firmware profile skipped a non-numeric API level");
+        push_warning(
+            &mut warnings,
+            &mut omitted_warnings,
+            "firmware profile skipped a non-numeric API level",
+        );
     }
     let profile = FirmwareProfile {
         api: api.unwrap_or(0),
@@ -205,10 +204,7 @@ fn read_property_file(
         }
     };
     let mut bytes = Vec::new();
-    if let Err(error) = file
-        .take(MAX_PROFILE_PROPERTY_FILE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-    {
+    if let Err(error) = file.take(MAX_PROFILE_PROPERTY_FILE_BYTES as u64 + 1).read_to_end(&mut bytes) {
         return Err(format!("firmware profile could not read {relative}: {error}"));
     }
     if bytes.len() > MAX_PROFILE_PROPERTY_FILE_BYTES {
@@ -230,12 +226,7 @@ fn read_property_file(
     Ok(Some(parse_properties(&text, relative, warnings, omitted)))
 }
 
-fn parse_properties(
-    text: &str,
-    relative: &str,
-    warnings: &mut Vec<String>,
-    omitted: &mut usize,
-) -> BTreeMap<String, String> {
+fn parse_properties(text: &str, relative: &str, warnings: &mut Vec<String>, omitted: &mut usize) -> BTreeMap<String, String> {
     let mut properties = BTreeMap::new();
     for line in text.lines() {
         let line = line.trim();
@@ -252,11 +243,7 @@ fn parse_properties(
         };
         let name = name.trim();
         let value = value.trim();
-        if name.is_empty()
-            || value.is_empty()
-            || name.chars().any(char::is_control)
-            || value.chars().any(char::is_control)
-        {
+        if name.is_empty() || value.is_empty() || name.chars().any(char::is_control) || value.chars().any(char::is_control) {
             push_warning(
                 warnings,
                 omitted,
@@ -277,13 +264,7 @@ fn parse_properties(
     properties
 }
 
-fn detect_arch(
-    root: &Path,
-    available: &HashSet<&str>,
-    abi: &str,
-    warnings: &mut Vec<String>,
-    omitted: &mut usize,
-) -> GuestArch {
+fn detect_arch(root: &Path, available: &HashSet<&str>, abi: &str, warnings: &mut Vec<String>, omitted: &mut usize) -> GuestArch {
     for probe in ELF_PROBES_64.into_iter().chain(ELF_PROBES_32) {
         if !available.contains(probe) {
             continue;
@@ -423,10 +404,7 @@ mod tests {
         fs::write(root.join("system/build.prop"), b"ro.product.cpu.abi=armeabi-v7a\n").unwrap();
         fs::write(root.join("system/bin/linker64"), elf_header(2, 62)).unwrap();
         fs::write(root.join("system/bin/linker"), elf_header(1, 40)).unwrap();
-        let analysis = analyze(
-            &root,
-            &["system/build.prop", "system/bin/linker64", "system/bin/linker"],
-        );
+        let analysis = analyze(&root, &["system/build.prop", "system/bin/linker64", "system/bin/linker"]);
         assert_eq!(GuestArch::X86_64, analysis.profile().arch());
         assert!(analysis.warnings().is_empty(), "{:?}", analysis.warnings());
         let _ = fs::remove_dir_all(root);

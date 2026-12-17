@@ -22,7 +22,10 @@ fn analyzer_profile_is_recorded_without_marking_the_image_bootable() {
     // A minimal ELF32 little-endian header: class 1 and e_machine 40 (ARM) at offset 18.
     let elf32_arm: [u8; 20] = [0x7f, b'E', b'L', b'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 40, 0];
     let archive = zip_archive(&[
-        ("META-INF/com/google/android/updater-script", b"set_perm(0, 0, 0755, \"/system/bin/linker\");\n"),
+        (
+            "META-INF/com/google/android/updater-script",
+            b"set_perm(0, 0, 0755, \"/system/bin/linker\");\n",
+        ),
         ("system/build.prop", build_prop.as_bytes()),
         ("system/bin/linker", &elf32_arm),
     ]);
@@ -39,12 +42,17 @@ fn analyzer_profile_is_recorded_without_marking_the_image_bootable() {
         }),
         image_profile(&imported)
     );
-    let document: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(imported.root.join("image.json")).unwrap()).unwrap();
+    let document: serde_json::Value = serde_json::from_slice(&std::fs::read(imported.root.join("image.json")).unwrap()).unwrap();
     assert_eq!(Some(1), document["schema"].as_i64());
     assert_eq!(Some(false), document["bootable"].as_bool());
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
-    assert_eq!(0o100755, std::fs::metadata(imported.root.join("root/system/bin/linker")).unwrap().permissions().mode());
+    assert_eq!(
+        0o100755,
+        std::fs::metadata(imported.root.join("root/system/bin/linker"))
+            .unwrap()
+            .permissions()
+            .mode()
+    );
     let _ = std::fs::remove_dir_all(directory);
 }
 
