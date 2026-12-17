@@ -126,6 +126,17 @@ pub struct LinuxState {
     next_tid: u64,
     vtime_ns: u64,
     rng: u64,
+    framebuffer_shares: Vec<FramebufferShare>,
+}
+
+/// One active `MAP_SHARED` framebuffer mapping. The share is copied in both directions across syscall boundaries:
+/// guest stores reach the device before a framebuffer read/ioctl/exit, and framebuffer writes are copied back so a
+/// later guest load sees them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FramebufferShare {
+    base: u64,
+    length: usize,
+    writable: bool,
 }
 
 impl LinuxState {
@@ -138,7 +149,38 @@ impl LinuxState {
             next_tid: 2,
             vtime_ns: 0,
             rng: 0x9E37_79B9_7F4A_7C15,
+            framebuffer_shares: Vec::new(),
         }
+    }
+
+    /// Records one bounded active `MAP_SHARED` framebuffer mapping. A second concurrent share is rejected; the
+    /// bounded E6 surface does not emulate multiple overlapping shared windows.
+    pub(crate) fn register_framebuffer_share(&mut self, base: u64, length: usize, writable: bool) -> Result<()> {
+        if self.framebuffer_shares.len() >= MAX_FRAMEBUFFER_SHARES {
+            return bail(format!(
+                "the bounded framebuffer surface already has its {MAX_FRAMEBUFFER_SHARES} shared mapping"
+            ));
+        }
+        if length == 0 {
+            return bail("a shared framebuffer mapping cannot be empty");
+        }
+        if base.checked_add(length as u64).is_none() {
+            return bail("shared framebuffer mapping range wraps around");
+        }
+        self.framebuffer_shares.push(FramebufferShare { base, length, writable });
+        Ok(())
+    }
+
+    /// Drops the live share whose guest range matches exactly; returns false when nothing was released.
+    pub(crate) fn release_framebuffer_share(&mut self, base: u64, length: usize) -> bool {
+        let before = self.framebuffer_shares.len();
+        self.framebuffer_shares.retain(|share| !(share.base == base && share.length == length));
+        self.framebuffer_shares.len() != before
+    }
+
+    /// Reports whether an active share covers the exact guest range.
+    pub(crate) fn has_framebuffer_share(&self, base: u64, length: usize) -> bool {
+        self.framebuffer_shares.iter().any(|share| share.base == base && share.length == length)
     }
 
     pub(crate) fn ensure_threads(&mut self, machine: &Machine) {
@@ -166,12 +208,24 @@ impl LinuxState {
                 crate::emu::snapshot::MAX_SNAPSHOT_THREADS
             ));
         }
+        if self.framebuffer_shares.len() > MAX_FRAMEBUFFER_SHARES {
+            return bail(format!(
+                "snapshot has {} shared framebuffer mappings, exceeding the {MAX_FRAMEBUFFER_SHARES}-mapping limit",
+                self.framebuffer_shares.len()
+            ));
+        }
         out.u64(self.brk);
         out.u64(self.next_mmap);
         out.u64(self.current);
         out.u64(self.next_tid);
         out.u64(self.vtime_ns);
         out.u64(self.rng);
+        out.u32(self.framebuffer_shares.len() as u32);
+        for share in &self.framebuffer_shares {
+            out.u64(share.base);
+            out.u32(share.length as u32);
+            out.boolean(share.writable);
+        }
         out.u32(self.threads.len() as u32);
         for (tid, thread) in &self.threads {
             out.u64(*tid);
@@ -196,6 +250,30 @@ impl LinuxState {
         let next_tid = input.u64()?;
         let vtime_ns = input.u64()?;
         let rng = input.u64()?;
+        let share_count = usize::try_from(input.u32()?)
+            .map_err(|_| Error::new("snapshot framebuffer share count exceeds the address space"))?;
+        if share_count > MAX_FRAMEBUFFER_SHARES {
+            return bail(format!(
+                "snapshot framebuffer share count {share_count} exceeds the {MAX_FRAMEBUFFER_SHARES}-mapping limit"
+            ));
+        }
+        let mut framebuffer_shares = Vec::new();
+        for _ in 0..share_count {
+            let base = input.u64()?;
+            let length = usize::try_from(input.u32()?)
+                .map_err(|_| Error::new("snapshot framebuffer share length exceeds the address space"))?;
+            if length == 0 {
+                return bail("snapshot framebuffer share length zero is not a mapping");
+            }
+            if base.checked_add(length as u64).is_none() {
+                return bail("snapshot framebuffer share range wraps around");
+            }
+            framebuffer_shares.push(FramebufferShare {
+                base,
+                length,
+                writable: input.boolean()?,
+            });
+        }
         let count = usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot thread count exceeds the address space"))?;
         if count > crate::emu::snapshot::MAX_SNAPSHOT_THREADS {
             return bail(format!(
@@ -239,6 +317,7 @@ impl LinuxState {
             next_tid,
             vtime_ns,
             rng,
+            framebuffer_shares,
         };
         state.validate_decoded_threads()?;
         Ok(state)
@@ -386,6 +465,7 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
     let arg = |index: u8| machine.regs.x(index);
     match number {
         NR_EXIT | NR_EXIT_GROUP => {
+            sync_framebuffer_shares(machine, state)?;
             let code = arg(0) as i32;
             if number == NR_EXIT_GROUP || state.threads.len() <= 1 {
                 return Ok(Some(code));
@@ -632,7 +712,7 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             let (fd, address, count) = (arg(0), arg(1), arg(2).min(MAX_IO));
             let mut buffer = vec![0u8; count as usize];
             let result = match machine.mem.read(address, &mut buffer) {
-                Ok(()) => device_write(machine, host, fd, &buffer),
+                Ok(()) => device_write(machine, host, state, fd, &buffer),
                 Err(_) => -EFAULT,
             };
             machine.regs.set_x(0, result as u64);
@@ -640,7 +720,7 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
         NR_READ => {
             let (fd, address, count) = (arg(0), arg(1), arg(2).min(MAX_IO));
             let mut buffer = vec![0u8; count as usize];
-            let result = device_read(machine, host, fd, &mut buffer);
+            let result = device_read(machine, host, state, fd, &mut buffer);
             if result >= 0 {
                 match machine.mem.write(address, &buffer[..result as usize]) {
                     Ok(()) => machine.regs.set_x(0, result as u64),
@@ -651,11 +731,11 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             }
         }
         NR_WRITEV => {
-            let result = writev(machine, host, arg(0), arg(1), arg(2));
+            let result = writev(machine, host, state, arg(0), arg(1), arg(2));
             machine.regs.set_x(0, result as u64);
         }
         NR_READV => {
-            let result = readv(machine, host, arg(0), arg(1), arg(2));
+            let result = readv(machine, host, state, arg(0), arg(1), arg(2));
             machine.regs.set_x(0, result as u64);
         }
         NR_LSEEK => {
@@ -689,7 +769,7 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             machine.regs.set_x(0, result as u64);
         }
         NR_IOCTL => {
-            let result = ioctl(machine, host, arg(0), arg(1), arg(2));
+            let result = ioctl(machine, host, state, arg(0), arg(1), arg(2));
             machine.regs.set_x(0, result as u64);
         }
         NR_CLOSE => {
@@ -716,6 +796,13 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             machine.regs.set_x(0, result);
         }
         NR_MUNMAP => {
+            // The bounded E6 surface releases a live share only for an exact base+length unmap; a partial unmap or
+            // MAP_FIXED overlap can leave a share whose window is gone, so it is treated as a documented limit.
+            let length = usize::try_from(arg(1)).unwrap_or(0);
+            if length != 0 && state.has_framebuffer_share(arg(0), length) {
+                sync_framebuffer_shares(machine, state)?;
+                state.release_framebuffer_share(arg(0), length);
+            }
             machine.mem.unmap(arg(0), arg(1))?;
             machine.regs.set_x(0, 0);
         }
@@ -767,15 +854,21 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
 
 /// Writes through a device descriptor when the fd holds a device lease, otherwise through the host. A console
 /// write past the UART byte limit returns ENOSPC; a framebuffer transfer reports a bounded error too.
-fn device_write<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, bytes: &[u8]) -> i64 {
+fn device_write<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u64, bytes: &[u8]) -> i64 {
     let Some(entry) = host.device_entry(fd) else {
         return host.write(fd, bytes);
     };
     if !entry.allows_write() {
         return -EBADF; // a descriptor opened without write access cannot transfer bytes
     }
+    if entry.kind() == DeviceKind::Framebuffer && sync_framebuffer_shares(machine, state).is_err() {
+        return -EFAULT;
+    }
     match machine.devices.write(&entry, bytes) {
         Ok(transfer) => {
+            if entry.kind() == DeviceKind::Framebuffer && push_framebuffer_shares(machine, state).is_err() {
+                return -EFAULT;
+            }
             host.set_device_offset(fd, transfer.offset());
             transfer.count() as i64
         }
@@ -785,12 +878,15 @@ fn device_write<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, bytes: &[
 
 /// Reads through a device descriptor when the fd holds a device lease, otherwise through the host. Console reads drain
 /// scripted input; framebuffer reads clip to the remaining bytes and advance the descriptor offset.
-fn device_read<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, buffer: &mut [u8]) -> i64 {
+fn device_read<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u64, buffer: &mut [u8]) -> i64 {
     let Some(entry) = host.device_entry(fd) else {
         return host.read(fd, buffer);
     };
     if !entry.allows_read() {
         return -EBADF; // a descriptor opened without read access cannot receive bytes
+    }
+    if entry.kind() == DeviceKind::Framebuffer && sync_framebuffer_shares(machine, state).is_err() {
+        return -EFAULT;
     }
     match machine.devices.read(&entry, buffer) {
         Ok(transfer) => {
@@ -801,7 +897,7 @@ fn device_read<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, buffer: &m
     }
 }
 
-fn writev<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, iov: u64, count: u64) -> i64 {
+fn writev<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u64, iov: u64, count: u64) -> i64 {
     if count > 1024 {
         return -EINVAL;
     }
@@ -818,7 +914,7 @@ fn writev<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, iov: u64, count
         if machine.mem.read(address, &mut buffer).is_err() {
             return if total > 0 { total } else { -EFAULT };
         }
-        let result = device_write(machine, host, fd, &buffer);
+        let result = device_write(machine, host, state, fd, &buffer);
         if result < 0 {
             return if total > 0 { total } else { result };
         }
@@ -830,7 +926,7 @@ fn writev<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, iov: u64, count
     total
 }
 
-fn readv<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, iov: u64, count: u64) -> i64 {
+fn readv<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u64, iov: u64, count: u64) -> i64 {
     if count > 1024 {
         return -EINVAL;
     }
@@ -844,7 +940,7 @@ fn readv<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, iov: u64, count:
             return -EINVAL;
         }
         let mut buffer = vec![0u8; length as usize];
-        let result = device_read(machine, host, fd, &mut buffer);
+        let result = device_read(machine, host, state, fd, &mut buffer);
         if result < 0 {
             return if total > 0 { total } else { result };
         }
@@ -888,6 +984,8 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
 const MAP_SHARED: u64 = 1;
 const MAP_PRIVATE: u64 = 2;
 const MAP_FIXED: u64 = 0x10;
+/// The bounded E6 framebuffer surface models one live shared window; overlapping concurrent windows are out of scope.
+const MAX_FRAMEBUFFER_SHARES: usize = 1;
 
 const IOC_SIZE_MASK: u64 = 0x3fff_0000;
 const IOC_READ: u64 = 2;
@@ -900,7 +998,7 @@ const EVDEV_BIT_BASE_NR: u64 = 0x20;
 /// input descriptors expose evdev identity/name/capability queries, ashmem descriptors expose name/size/protection
 /// metadata, and devices without an ioctl surface report `ENOTTY` rather than leaking host ioctl behavior; an
 /// unknown descriptor reports `EBADF`.
-fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, request: u64, argument: u64) -> i64 {
+fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u64, request: u64, argument: u64) -> i64 {
     let Some(entry) = host.device_entry(fd) else {
         return match host.fd_kind(fd) {
             FdKind::Missing => -EBADF,
@@ -908,7 +1006,12 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, request: u64, ar
         };
     };
     match entry.kind() {
-        DeviceKind::Framebuffer => framebuffer_ioctl(machine, request, argument),
+        DeviceKind::Framebuffer => {
+            if sync_framebuffer_shares(machine, state).is_err() {
+                return -EFAULT;
+            }
+            framebuffer_ioctl(machine, request, argument)
+        }
         DeviceKind::Input => input_ioctl(machine, request, argument),
         DeviceKind::Ashmem => ashmem_ioctl(machine, request, argument),
         DeviceKind::Console | DeviceKind::Properties => -ENOTTY,
@@ -1124,9 +1227,45 @@ fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, ar
     base
 }
 
-/// Maps a bounded device surface. Only the framebuffer is available, as a read-only `MAP_PRIVATE` snapshot; its
-/// bytes are copied once, so guest stores do not reach the live device and shared mappings fail instead of pretending
-/// to be backed. Non-framebuffer devices remain outside the mapping surface.
+/// Copies writable shared framebuffer mappings into the device. Call this before the device may be observed
+/// (framebuffer read/ioctl/exit) so guest stores are live.
+fn sync_framebuffer_shares(machine: &mut Machine, state: &LinuxState) -> Result<()> {
+    let device_length = machine.devices.framebuffer.bytes().len();
+    for share in &state.framebuffer_shares {
+        if !share.writable {
+            continue;
+        }
+        if share.length > device_length {
+            return bail(format!(
+                "shared framebuffer mapping is {share.length} bytes, longer than the {device_length}-byte device"
+            ));
+        }
+        let mut buffer = vec![0; share.length];
+        machine.mem.read(share.base, &mut buffer)?;
+        machine.devices.framebuffer.write(0, &buffer)?;
+    }
+    Ok(())
+}
+
+/// Copies the device framebuffer into every shared mapping, so a later guest load observes framebuffer writes made
+/// through a descriptor or host path.
+fn push_framebuffer_shares(machine: &mut Machine, state: &LinuxState) -> Result<()> {
+    let device_length = machine.devices.framebuffer.bytes().len();
+    for share in &state.framebuffer_shares {
+        if share.length > device_length {
+            return bail(format!(
+                "shared framebuffer mapping is {share.length} bytes, longer than the {device_length}-byte device"
+            ));
+        }
+        let bytes = machine.devices.framebuffer.bytes()[..share.length].to_vec();
+        machine.mem.initialize(share.base, &bytes)?;
+    }
+    Ok(())
+}
+
+/// Maps a bounded device surface. Only the framebuffer is available. A `MAP_PRIVATE` mapping is a read-only
+/// snapshot copied once; a `MAP_SHARED` mapping is a live window initialized from the device and copied in both
+/// directions across framebuffer read/ioctl/exit. Non-framebuffer devices remain outside the mapping surface.
 fn device_mmap(machine: &mut Machine, state: &mut LinuxState, kind: DeviceKind, arguments: [u64; 6]) -> u64 {
     let [address, length, prot, flags, _fd, offset] = arguments;
     if kind != DeviceKind::Framebuffer {
@@ -1135,15 +1274,24 @@ fn device_mmap(machine: &mut Machine, state: &mut LinuxState, kind: DeviceKind, 
     if length == 0 || offset != 0 {
         return (-EINVAL) as u64;
     }
-    if flags & MAP_SHARED != 0 {
-        return (-ENOSYS) as u64;
-    }
-    if flags & MAP_PRIVATE == 0 {
+    let shared = flags & MAP_SHARED != 0;
+    let private = flags & MAP_PRIVATE != 0;
+    if shared == private {
         return (-EINVAL) as u64;
     }
-    if prot != READ as u64 {
-        return (-EACCES) as u64;
-    }
+    let (permissions, writable) = if shared {
+        let readable = prot & READ as u64 != 0;
+        let writes = prot & WRITE as u64 != 0;
+        if !readable || prot & !(READ | WRITE) as u64 != 0 {
+            return (-EACCES) as u64;
+        }
+        (READ | if writes { WRITE } else { 0 }, writes)
+    } else {
+        if prot != READ as u64 {
+            return (-EACCES) as u64;
+        }
+        (READ, false)
+    };
     let framebuffer = machine.devices.framebuffer.bytes().to_vec();
     if length > framebuffer.len() as u64 {
         return (-EINVAL) as u64;
@@ -1170,13 +1318,19 @@ fn device_mmap(machine: &mut Machine, state: &mut LinuxState, kind: DeviceKind, 
     if fixed && machine.mem.unmap(base, rounded).is_err() {
         return (-EINVAL) as u64;
     }
-    if machine.mem.map(base, rounded, READ).is_err() {
+    if machine.mem.map(base, rounded, permissions).is_err() {
         return (-ENOMEM) as u64;
     }
     let copy_length = rounded.min(framebuffer.len() as u64) as usize;
     if machine.mem.initialize(base, &framebuffer[..copy_length]).is_err() {
         let _ = machine.mem.unmap(base, rounded);
         return (-EFAULT) as u64;
+    }
+    if shared {
+        if state.register_framebuffer_share(base, length as usize, writable).is_err() {
+            let _ = machine.mem.unmap(base, rounded);
+            return -ENOMEM;
+        }
     }
     if advance {
         state.next_mmap += rounded;

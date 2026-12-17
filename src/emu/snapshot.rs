@@ -24,7 +24,7 @@ pub const MAX_SNAPSHOT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SNAPSHOT_THREADS: usize = 1024;
 /// Snapshot file magic and format version; any other prefix is rejected before parsing state.
 pub const SNAPSHOT_FILE_MAGIC: [u8; 8] = *b"AUEMSNP1";
-pub const SNAPSHOT_FILE_VERSION: u32 = 1;
+pub const SNAPSHOT_FILE_VERSION: u32 = 2;
 /// A snapshot file carries the same bounded core bytes plus a small fixed header and length prefixes.
 pub const MAX_SNAPSHOT_FILE_BYTES: usize = MAX_SNAPSHOT_TOTAL_BYTES + 1024 * 1024;
 pub const MAX_SNAPSHOT_NAME_BYTES: usize = 64;
@@ -83,7 +83,7 @@ impl CoreSnapshot {
         Ok(())
     }
 
-    /// Encodes this snapshot into the bounded `AUEMSNP1` file format. Encoding is deterministic and fails closed
+    /// Encodes this snapshot into the bounded `AUEMSNP` file format. Encoding is deterministic and fails closed
     /// when any captured surface exceeds its bound.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let mut writer = Writer::new();
@@ -114,7 +114,7 @@ impl CoreSnapshot {
         let mut reader = Reader::new(bytes);
         let magic = reader.bytes()?;
         if magic.as_slice() != SNAPSHOT_FILE_MAGIC {
-            return bail("snapshot file magic is not AUEMSNP1");
+            return bail("snapshot file magic is not AUEMSNP");
         }
         let version = reader.u32()?;
         if version != SNAPSHOT_FILE_VERSION {
@@ -473,6 +473,15 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_file_round_trips_a_shared_framebuffer_share() {
+        let (machine, mut state) = machine_with_state(0xAB);
+        state.register_framebuffer_share(0x1000, 2, true).unwrap();
+        let file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
+        let restored = CoreSnapshot::from_bytes(&file).unwrap();
+        assert!(restored.state().has_framebuffer_share(0x1000, 2), "the live share must survive persistence");
+    }
+
+    #[test]
     fn snapshot_file_preserves_the_default_ashmem_name() {
         let (machine, state) = machine_with_state(1);
         let file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
@@ -500,7 +509,7 @@ mod tests {
         file[4] ^= 0xFF;
         assert!(CoreSnapshot::from_bytes(&file).is_err(), "a foreign magic must not decode");
         file[4] ^= 0xFF;
-        file[8..12].copy_from_slice(&2u32.to_le_bytes());
+        file[8..12].copy_from_slice(&3u32.to_le_bytes());
         assert!(CoreSnapshot::from_bytes(&file).is_err(), "an unknown version must not decode");
     }
 

@@ -17,7 +17,7 @@ use aemu_cli::emu::linux::{
     NR_READV, NR_WRITE, NR_WRITEV,
 };
 use aemu_cli::emu::machine::Machine;
-use aemu_cli::emu::memory::{Memory, READ, WRITE};
+use aemu_cli::emu::memory::{Memory, EXEC, READ, WRITE};
 
 /// The syscall module keeps `AT_FDCWD` private, so the tests restate the AArch64 ABI value.
 const AT_FDCWD: i64 = -100;
@@ -824,7 +824,14 @@ fn framebuffer_private_mmap_is_a_read_only_snapshot() {
     assert!(fixture.machine.mem.write_u8(base, 0x11).is_err(), "the snapshot is read-only");
 
     let shared = fixture.syscall(NR_MMAP, [0, 2, (READ | WRITE) as u64, MAP_SHARED, fd, 0]);
-    assert_eq!((-ENOSYS) as u64, shared, "writable shared framebuffer mappings are not claimed yet");
+    assert_ne!(0, shared, "a MAP_SHARED framebuffer mapping is now a live window");
+    let mut shared_bytes = [0u8; 2];
+    fixture.machine.mem.read(shared, &mut shared_bytes).unwrap();
+    assert_eq!([0xAB, 0xCD], shared_bytes, "the shared window starts as the current device bytes");
+    assert!(
+        fixture.machine.mem.write_u8(shared, 0x11).is_ok(),
+        "MAP_SHARED framebuffer windows are writable"
+    );
     let writable_private = fixture.syscall(NR_MMAP, [0, 2, WRITE as u64, MAP_PRIVATE, fd, 0]);
     assert_eq!((-EACCES) as u64, writable_private, "writable private snapshots are not claimed");
 
@@ -837,6 +844,73 @@ fn framebuffer_private_mmap_is_a_read_only_snapshot() {
         (-EINVAL) as u64,
         fixture.syscall(NR_MMAP, [0, 2, READ as u64, MAP_PRIVATE, fd, 4096])
     );
+}
+
+#[test]
+fn framebuffer_shared_mmap_writes_reach_the_device_live() {
+    let mut fixture = Fixture::new();
+    let writer = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(2, fixture.guest_write(writer, &[0x11, 0x22]));
+
+    let returned = fixture.syscall(NR_MMAP, [0, 2, (READ | WRITE) as u64, MAP_SHARED, writer, 0]);
+    let base = i64::try_from(returned).unwrap();
+    assert!(base > 0, "MAP_SHARED framebuffer mapping failed: {returned:#x}");
+    let base = base as u64;
+    let mut mapped = [0u8; 2];
+    fixture.machine.mem.read(base, &mut mapped).unwrap();
+    assert_eq!([0x11, 0x22], mapped, "the shared window starts as the current device bytes");
+
+    // Guest stores through the mapping reach the device before the next framebuffer read.
+    fixture.machine.mem.write(base, &[0x33, 0x44]).unwrap();
+    let reader = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDONLY);
+    let (returned, device_bytes) = fixture.guest_read(reader, 2);
+    assert_eq!(2, returned);
+    assert_eq!(&[0x33, 0x44][..], device_bytes.as_slice());
+    assert_eq!(&[0x33, 0x44][..], fixture.machine.devices.framebuffer.bytes());
+
+    // A device write is copied back into the shared window, so a later guest load sees it.
+    let device_writer = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_WRONLY);
+    assert_eq!(2, fixture.guest_write(device_writer, &[0xAB, 0xCD]));
+    let mut mirrored = [0u8; 2];
+    fixture.machine.mem.read(base, &mut mirrored).unwrap();
+    assert_eq!([0xAB, 0xCD], mirrored);
+}
+
+#[test]
+fn framebuffer_shared_mmap_rejects_bad_requests_and_bounded_exclusivity() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDWR);
+
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(NR_MMAP, [0, 2, (READ | WRITE) as u64, MAP_SHARED, fd, 4096]),
+        "a nonzero framebuffer offset is not claimed"
+    );
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(NR_MMAP, [0, 3, (READ | WRITE) as u64, MAP_SHARED, fd, 0]),
+        "a length past the 2-byte device is not claimed"
+    );
+    assert_eq!(
+        (-EACCES) as u64,
+        fixture.syscall(NR_MMAP, [0, 2, EXEC as u64, MAP_SHARED, fd, 0]),
+        "an unreadable shared window is rejected"
+    );
+
+    let returned = fixture.syscall(NR_MMAP, [0, 2, (READ | WRITE) as u64, MAP_SHARED, fd, 0]);
+    let base = i64::try_from(returned).unwrap();
+    assert!(base > 0, "MAP_SHARED framebuffer mapping failed: {returned:#x}");
+    let base = base as u64;
+    assert_eq!(
+        (-ENOMEM) as u64,
+        fixture.syscall(NR_MMAP, [0, 2, (READ | WRITE) as u64, MAP_SHARED, fd, 0]),
+        "the bounded surface allows only one live shared window"
+    );
+
+    assert_eq!(0, fixture.syscall(NR_MUNMAP, [base, 2, 0, 0, 0, 0]));
+    let remapped = fixture.syscall(NR_MMAP, [0, 2, READ as u64, MAP_SHARED, fd, 0]);
+    let remapped_base = i64::try_from(remapped).unwrap();
+    assert!(remapped_base > 0, "releasing the exact share allows a new mapping: {remapped:#x}");
 }
 
 #[test]
