@@ -80,6 +80,8 @@ src/
     cpu/aarch64.rs        architectural register state
     cpu/aarch64/extra.rs  compiler instruction families used from E3
     device.rs             bounded virtual UART, framebuffer, and property store
+    snapshot.rs           bounded in-process core snapshots
+    console.rs            console pause/resume/stop control
   catalog.rs             ROM catalog JSON and rom.list parsing/search
   analyzer.rs            bounded firmware profile analysis
   download.rs            bounded HTTP downloads and SHA-256 verification
@@ -182,6 +184,11 @@ The bounded in-process core snapshot is green in run
 the suite to 202 tests; that run proves coherent `Machine` + `LinuxState` pause/restore with slot/page/byte limits,
 overwrite semantics, boundary validation, and missing-restore failure without mutating live state. Host-backed
 descriptors are not captured; persistent snapshots and the console CLI remain absent.
+Console pause/resume/stop control is green in run
+[49990543859](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49990543859) at commit `1e6df65`, bringing
+the suite to 206 tests; that run proves single-instruction stepping, pending-SVC pause with no output, stop from
+Running/Paused, invalid-transition fail-closed behavior, and thread rotation at the same 512-instruction boundary
+as `linux::run`. The interactive `aemu console` command remains absent.
 E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no mutating framebuffer
 ioctls, no shared-live framebuffer mapping, and no full device bus/input yet.
 E4 was verified in run

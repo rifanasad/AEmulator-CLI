@@ -133,8 +133,12 @@ akan menjadi kernel yang benar.
   overwrite di slot penuh, boundary 64-byte name dan failure restore tanpa mengubah live state. Total test 202.
   Host-backed descriptors sengaja tidak ikut. Ini pause/restore in-process; snapshot persisten dan CLI masih
   belum ada.
+  Console pause/resume/stop hijau pada run **49990543859** (commit `1e6df65`): `ConsoleSession` mengeksekusi
+  satu instruksi per langkah dengan PC efek yang tepat, pause sebelum pending SVC tanpa output, stop dari Running
+  atau Paused, transisi invalid fail-closed, dan rotasi thread pada slice 512 yang sama dengan `linux::run`; total
+  test 206. Ini primitive in-process; integrasi perintah `aemu console` interaktif masih belum ada.
   **E6 belum selesai**: boot-plan/bootability analyzer, bus device/console/fb0/input penuh,
-  ioctl mutasi/evdev capability, snapshot persisten/CLI, dan framebuffer shared-live belum ada.
+  ioctl mutasi/evdev capability, snapshot persisten/CLI interaktif, dan framebuffer shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
