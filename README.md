@@ -54,6 +54,7 @@ cargo test --all-targets
 target/release/aemu info
 target/release/aemu elf ./program
 target/release/aemu exec --max-steps 10000000 ./program
+target/release/aemu console ./program
 target/release/aemu exec /lib/ld-musl-aarch64.so.1 --library-path /usr/lib/aarch64-linux-musl ./dynamic-program
 target/release/aemu rom list
 target/release/aemu rom search "pixel 15"
@@ -63,8 +64,10 @@ target/release/aemu rom import ./sparse-system.img --images-dir ./images --expan
 ```
 
 `aemu exec` runs an AArch64 ELF and forwards argv and its file/console syscalls to the host. The second form runs the
-musl dynamic linker as a guest; that linker maps and relocates the dynamic program. This is not a Linux distribution
-or an Android system yet; devices, Android's bionic ABI and most syscalls are still ahead on the roadmap.
+musl dynamic linker as a guest; that linker maps and relocates the dynamic program. `aemu console` reads
+whitespace-separated `pause`, `resume`, `step`, and `stop` commands from stdin and executes one instruction per
+`step` through the bounded console state machine. This is not a Linux distribution or an Android system yet;
+devices, Android's bionic ABI and most syscalls are still ahead on the roadmap.
 
 ## Repository layout
 
@@ -188,9 +191,13 @@ Console pause/resume/stop control is green in run
 [49990543859](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49990543859) at commit `1e6df65`, bringing
 the suite to 206 tests; that run proves single-instruction stepping, pending-SVC pause with no output, stop from
 Running/Paused, invalid-transition fail-closed behavior, and thread rotation at the same 512-instruction boundary
-as `linux::run`. The interactive `aemu console` command remains absent.
-E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no mutating framebuffer
-ioctls, no shared-live framebuffer mapping, and no full device bus/input yet.
+as `linux::run`. The interactive `aemu console` script command is green in run
+[50072553179](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50072553179) at commit `706ae5b`, bringing
+the suite to 208 tests; it reads `pause`/`resume`/`step`/`stop` commands from stdin, reports the guest exit code,
+and rejects unknown commands without advancing the guest. Persistent snapshots remain absent.
+E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no evdev capability ioctls,
+no mutating framebuffer ioctls, no shared-live framebuffer mapping, no persistent snapshot CLI, and no full device
+bus/input yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

@@ -112,7 +112,6 @@ akan menjadi kernel yang benar.
   antrian evdev host-seeded read-only. Event 24-byte AArch64 (`timeval` + type/code/value) hanya dikirim sebagai
   record utuh, batas antrian 4.096, timestamp bounded, write ditolak, dan `lseek`/`pread` tetap `ESPIPE`; total
   test 183. Ini belum mencakup evdev `ioctl` capability query atau bus input penuh.
-  **E6 belum selesai**: analyzer/`image.json` bootable, bus device/console/fb0/input penuh,
   Mmap framebuffer pertama hijau pada run **49930444958** (commit `a9de5ca`): `MAP_PRIVATE` read-only dari
   `/dev/graphics/fb0` menyalin byte framebuffer bounded ke halaman guest; mapping bersama atau writable ditolak
   dengan `ENOSYS`/`EACCES`, device lain `ENXIO`, offset nonzero dan panjang melebihi framebuffer `EINVAL`. Total
@@ -137,8 +136,12 @@ akan menjadi kernel yang benar.
   satu instruksi per langkah dengan PC efek yang tepat, pause sebelum pending SVC tanpa output, stop dari Running
   atau Paused, transisi invalid fail-closed, dan rotasi thread pada slice 512 yang sama dengan `linux::run`; total
   test 206. Ini primitive in-process; integrasi perintah `aemu console` interaktif masih belum ada.
+  Perintah console `aemu console <elf>` hijau pada run **50072553179** (commit `706ae5b`): script stdin
+  whitespace-separated `pause`/`resume`/`step`/`stop` menjalankan satu instruksi per `step` lewat `ConsoleSession`,
+  melaporkan output guest dan exit code, dan command asing gagal tanpa memajukan PC; total test 208. Ini script
+  command bounded, bukan monitor interaktif penuh.
   **E6 belum selesai**: boot-plan/bootability analyzer, bus device/console/fb0/input penuh,
-  ioctl mutasi/evdev capability, snapshot persisten/CLI interaktif, dan framebuffer shared-live belum ada.
+  ioctl mutasi/evdev capability, snapshot persisten, dan framebuffer shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
