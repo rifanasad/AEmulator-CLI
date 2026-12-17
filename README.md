@@ -177,6 +177,11 @@ The bounded firmware analyzer profile is green in run
 the suite to 196 tests; that run proves additive `image.json` profile extraction from staged regular files,
 bounded property parsing, 64-bit-first ELF probes with ABI fallback, no symlink following, and `bootable: false`.
 Boot planning and bootability analysis remain absent.
+The bounded in-process core snapshot is green in run
+[49963769007](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49963769007) at commit `90c1129`, bringing
+the suite to 202 tests; that run proves coherent `Machine` + `LinuxState` pause/restore with slot/page/byte limits,
+overwrite semantics, boundary validation, and missing-restore failure without mutating live state. Host-backed
+descriptors are not captured; persistent snapshots and the console CLI remain absent.
 E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no mutating framebuffer
 ioctls, no shared-live framebuffer mapping, and no full device bus/input yet.
 E4 was verified in run

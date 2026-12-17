@@ -127,8 +127,14 @@ akan menjadi kernel yang benar.
   dan 1.024 properti, arch dari probe ELF 64-bit lebih dulu dengan fallback ABI, symlink tidak diikuti, warning
   capped, dan staging tetap read-only. Total test 196. Ini profil deskriptif; `bootable` tetap `false` dan analyzer
   init/boot-plan belum ada.
+  Snapshot inti in-memory hijau pada run **49963769007** (commit `90c1129`): `CoreSnapshot` menyimpan
+  `Machine` + `LinuxState` dari satu pause point dengan batas 8 slot, 8.192 halaman (32 MiB) dan 64 MiB
+  gabungan guest-visible bytes; round-trip register, mapping, UART, framebuffer, properties, input queue,
+  overwrite di slot penuh, boundary 64-byte name dan failure restore tanpa mengubah live state. Total test 202.
+  Host-backed descriptors sengaja tidak ikut. Ini pause/restore in-process; snapshot persisten dan CLI masih
+  belum ada.
   **E6 belum selesai**: boot-plan/bootability analyzer, bus device/console/fb0/input penuh,
-  ioctl mutasi/evdev capability, snapshot penuh, dan framebuffer shared-live belum ada.
+  ioctl mutasi/evdev capability, snapshot persisten/CLI, dan framebuffer shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
