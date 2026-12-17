@@ -51,6 +51,19 @@ const EM_X86_64: u16 = 62;
 const EM_AARCH64: u16 = 183;
 const ELF_HEADER_SIZE: usize = 20;
 
+/// Ordered descriptive boot steps mirroring the E7 supervisor chain (init -> servicemanager -> SurfaceFlinger ->
+/// zygote -> system_server). Each step lists the staged rootfs paths it needs; presence is checked against the
+/// bounded staged regular-file list only, never the host filesystem, and never decides that the image boots. A
+/// step is present only when every listed path exists (AND semantics), so the 64-bit `zygote` path reports missing
+/// on a 32-bit-only image; that is descriptive metadata, not a boot defect signal.
+const BOOT_PLAN_STEPS: [(&str, &[&str]); 5] = [
+    ("init", &["init"]),
+    ("servicemanager", &["system/bin/servicemanager"]),
+    ("surfaceflinger", &["system/bin/surfaceflinger"]),
+    ("zygote", &["system/bin/app_process64"]),
+    ("system_server", &["system/framework/services.jar"]),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestArch {
     Arm,
@@ -111,15 +124,93 @@ impl FirmwareProfile {
     }
 }
 
+/// One ordered step of the descriptive boot plan. `required` lists the staged rootfs paths the step needs and
+/// `present` records whether every one of them exists in the staged file list. This is descriptive metadata only;
+/// it never mutates staging and never decides that the image boots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootStep {
+    name: &'static str,
+    required: &'static [&'static str],
+    present: bool,
+}
+
+impl BootStep {
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub const fn required(&self) -> &'static [&'static str] {
+        self.required
+    }
+
+    pub const fn present(&self) -> bool {
+        self.present
+    }
+}
+
+/// Descriptive boot plan for the E7 supervisor chain. Computed from the staged file list only; it never sets
+/// `bootable` and never reads the host filesystem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootPlan {
+    steps: Vec<BootStep>,
+}
+
+impl BootPlan {
+    fn from_files(available: &HashSet<&str>) -> Self {
+        let steps = BOOT_PLAN_STEPS
+            .iter()
+            .copied()
+            .map(|(name, required)| BootStep {
+                name,
+                required,
+                present: required.iter().copied().all(|path| available.contains(path)),
+            })
+            .collect();
+        Self { steps }
+    }
+
+    pub fn steps(&self) -> &[BootStep] {
+        &self.steps
+    }
+
+    /// Names of the steps whose required files are absent from the staged image.
+    pub fn missing(&self) -> Vec<&str> {
+        self.steps.iter().filter(|step| !step.present).map(|step| step.name).collect()
+    }
+
+    /// True only when every boot step's required files are present. This is a completeness flag for the plan, not a
+    /// bootability claim; `image.json` keeps `bootable: false` regardless.
+    pub fn complete(&self) -> bool {
+        self.steps.iter().all(|step| step.present)
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "steps": self.steps.iter().map(|step| serde_json::json!({
+                "name": step.name,
+                "required": step.required,
+                "present": step.present,
+            })).collect::<Vec<_>>(),
+            "missing": self.missing(),
+            "complete": self.complete(),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Analysis {
     profile: FirmwareProfile,
+    boot_plan: BootPlan,
     warnings: Vec<String>,
 }
 
 impl Analysis {
     pub const fn profile(&self) -> &FirmwareProfile {
         &self.profile
+    }
+
+    pub const fn boot_plan(&self) -> &BootPlan {
+        &self.boot_plan
     }
 
     pub fn warnings(&self) -> &[String] {
@@ -176,10 +267,11 @@ pub fn analyze(root: &Path, file_paths: &[&str]) -> Analysis {
         arch,
         has_build_prop,
     };
+    let boot_plan = BootPlan::from_files(&available);
     if omitted_warnings > 0 {
         warnings.push(format!("{omitted_warnings} additional firmware analyzer warnings omitted"));
     }
-    Analysis { profile, warnings }
+    Analysis { profile, boot_plan, warnings }
 }
 
 fn push_warning(warnings: &mut Vec<String>, omitted: &mut usize, message: String) {
@@ -312,7 +404,7 @@ fn detect_arch(root: &Path, available: &HashSet<&str>, abi: &str, warnings: &mut
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze, parse_properties, GuestArch, MAX_PROFILE_PROPERTY_FILE_BYTES};
+    use super::{analyze, parse_properties, BootPlan, GuestArch, MAX_PROFILE_PROPERTY_FILE_BYTES};
     use std::fs;
     use std::path::PathBuf;
 
@@ -434,6 +526,42 @@ mod tests {
             .iter()
             .any(|warning| warning.contains("larger than 262144 bytes")));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn boot_plan_marks_every_step_present_when_all_required_files_exist() {
+        let available: std::collections::HashSet<&str> = [
+            "init",
+            "system/bin/servicemanager",
+            "system/bin/surfaceflinger",
+            "system/bin/app_process64",
+            "system/framework/services.jar",
+        ]
+        .into_iter()
+        .collect();
+        let plan = BootPlan::from_files(&available);
+        assert!(plan.complete(), "every boot step has its required files");
+        assert!(plan.missing().is_empty());
+        assert_eq!(5, plan.steps().len());
+        assert!(plan.steps().iter().all(|step| step.present()));
+        let json = plan.to_json();
+        assert_eq!(Some(true), json["complete"].as_bool());
+        assert_eq!(5, json["steps"].as_array().map_or(0, Vec::len));
+        assert_eq!(serde_json::json!([]), json["missing"]);
+    }
+
+    #[test]
+    fn boot_plan_reports_missing_steps_in_order_without_claiming_bootability() {
+        let available: std::collections::HashSet<&str> = ["init", "system/bin/servicemanager"].into_iter().collect();
+        let plan = BootPlan::from_files(&available);
+        assert!(!plan.complete());
+        assert_eq!(vec!["surfaceflinger", "zygote", "system_server"], plan.missing());
+        let json = plan.to_json();
+        assert_eq!(Some(false), json["complete"].as_bool());
+        assert_eq!(serde_json::json!(["surfaceflinger", "zygote", "system_server"]), json["missing"]);
+        assert_eq!(Some(true), json["steps"][0]["present"].as_bool());
+        assert_eq!(Some(true), json["steps"][1]["present"].as_bool());
+        assert_eq!(Some(false), json["steps"][2]["present"].as_bool());
     }
 
     #[test]
