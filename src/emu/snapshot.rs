@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn core_snapshot_round_trips_machine_and_linux_state() {
-        let (mut original, mut state) = machine_with_state(0xAB);
+        let (original, mut state) = machine_with_state(0xAB);
         state.brk = 0x4800;
         state.next_mmap = 0x2000_0000;
         let mut store = SnapshotStore::new();
@@ -214,12 +214,16 @@ mod tests {
     #[test]
     fn snapshot_page_boundary_and_overwrite_are_exact() {
         let mut memory = Memory::new();
-        memory.map(0x1000, u64::from(MAX_SNAPSHOT_PAGES) * 4096, READ | WRITE).unwrap();
+        memory
+            .map(0x1000, u64::try_from(MAX_SNAPSHOT_PAGES).unwrap() * 4096, READ | WRITE)
+            .unwrap();
         let machine = Machine::new(memory, 0x1000, 0);
         let state = LinuxState::new(0);
         assert!(CoreSnapshot::new(&machine, &state).is_ok());
         let mut memory = Memory::new();
-        memory.map(0x1000, u64::from(MAX_SNAPSHOT_PAGES + 1) * 4096, READ | WRITE).unwrap();
+        memory
+            .map(0x1000, u64::try_from(MAX_SNAPSHOT_PAGES + 1).unwrap() * 4096, READ | WRITE)
+            .unwrap();
         let machine = Machine::new(memory, 0x1000, 0);
         assert!(CoreSnapshot::new(&machine, &state).is_err());
     }
@@ -246,7 +250,9 @@ mod tests {
     fn oversized_core_snapshots_are_rejected() {
         let mut memory = Memory::new();
         let too_many_pages = MAX_SNAPSHOT_PAGES + 1;
-        memory.map(0x1000, u64::from(too_many_pages) * 4096, READ | WRITE).unwrap();
+        memory
+            .map(0x1000, u64::try_from(too_many_pages).unwrap() * 4096, READ | WRITE)
+            .unwrap();
         let machine = Machine::new(memory, 0x1000, 0);
         let state = LinuxState::new(0);
         assert!(CoreSnapshot::new(&machine, &state).is_err());
