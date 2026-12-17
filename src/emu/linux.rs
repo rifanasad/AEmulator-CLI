@@ -6,6 +6,7 @@
 
 use crate::emu::cpu::aarch64::Registers;
 use crate::emu::device::{DeviceAccess, DeviceEntry, DeviceKind, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO};
+use crate::emu::device::{InputDevice, EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME};
 use crate::emu::fd::FdAllocator;
 use crate::emu::machine::{Machine, Stop};
 use crate::emu::memory::{READ, WRITE};
@@ -773,7 +774,14 @@ const MAP_SHARED: u64 = 1;
 const MAP_PRIVATE: u64 = 2;
 const MAP_FIXED: u64 = 0x10;
 
-/// Handles only the bounded virtual-device ioctl surface. Regular files and non-framebuffer devices return `ENOTTY`
+const IOC_SIZE_MASK: u64 = 0x3fff_0000;
+const IOC_READ: u64 = 2;
+const EVDEV_IOCTL_TYPE: u64 = 0x45;
+const EVDEV_BIT_TYPE_MASK: u64 = 0x1f;
+const EVDEV_BIT_BASE_NR: u64 = 0x20;
+
+/// Handles only the bounded virtual-device ioctl surface. Framebuffer descriptors expose screeninfo queries, input
+/// descriptors expose evdev identity/name/capability queries, and devices without an ioctl surface report `ENOTTY`
 /// rather than leaking host ioctl behavior; an unknown descriptor reports `EBADF`.
 fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, request: u64, argument: u64) -> i64 {
     let Some(entry) = host.device_entry(fd) else {
@@ -782,9 +790,14 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, request: u64, ar
             _ => -ENOTTY,
         };
     };
-    if entry.kind() != DeviceKind::Framebuffer {
-        return -ENOTTY;
+    match entry.kind() {
+        DeviceKind::Framebuffer => framebuffer_ioctl(machine, request, argument),
+        DeviceKind::Input => input_ioctl(machine, request, argument),
+        DeviceKind::Console | DeviceKind::Properties => -ENOTTY,
     }
+}
+
+fn framebuffer_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
     let bytes = match request {
         FBIOGET_VSCREENINFO => machine.devices.framebuffer.var_screeninfo_bytes().to_vec(),
         FBIOGET_FSCREENINFO => machine.devices.framebuffer.fix_screeninfo_bytes().to_vec(),
@@ -792,6 +805,60 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, request: u64, ar
     };
     match machine.mem.write(argument, &bytes) {
         Ok(()) => 0,
+        Err(_) => -EFAULT,
+    }
+}
+
+fn input_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
+    if request == EVIOCGVERSION {
+        return write_fixed_evdev(machine, argument, &EV_VERSION.to_le_bytes());
+    }
+    if request == EVIOCGID {
+        return write_fixed_evdev(machine, argument, &InputDevice::id_bytes());
+    }
+    let size = ((request >> 16) & 0x3fff) as usize;
+    if (request & !IOC_SIZE_MASK) == EVIOCGNAME {
+        let name = INPUT_DEVICE_NAME.as_bytes();
+        let len = size.min(name.len() + 1);
+        let mut bytes = vec![0u8; len];
+        let copied = len.min(name.len());
+        bytes[..copied].copy_from_slice(&name[..copied]);
+        return write_variable_evdev(machine, argument, &bytes);
+    }
+    if (request & !IOC_SIZE_MASK) == EVIOCGPROP {
+        let bits = InputDevice::property_bits();
+        let len = size.min(bits.len());
+        return write_variable_evdev(machine, argument, &bits[..len]);
+    }
+    let direction = (request >> 30) & 3;
+    let request_type = (request >> 8) & 0xff;
+    let request_number = request & 0xff;
+    if direction == IOC_READ && request_type == EVDEV_IOCTL_TYPE && (request_number & !EVDEV_BIT_TYPE_MASK) == EVDEV_BIT_BASE_NR {
+        let event_type = (request_number & EVDEV_BIT_TYPE_MASK) as u16;
+        let Some(bits) = InputDevice::capability_bits(event_type) else {
+            return -EINVAL;
+        };
+        let len = size.min(bits.len());
+        return write_variable_evdev(machine, argument, &bits[..len]);
+    }
+    -EINVAL
+}
+
+/// Fixed-size evdev queries answer with status zero after writing their full structure.
+fn write_fixed_evdev(machine: &mut Machine, argument: u64, bytes: &[u8]) -> i64 {
+    match machine.mem.write(argument, bytes) {
+        Ok(()) => 0,
+        Err(_) => -EFAULT,
+    }
+}
+
+/// Variable-length evdev queries report the number of bytes copied and touch no memory for a zero-byte request.
+fn write_variable_evdev(machine: &mut Machine, argument: u64, bytes: &[u8]) -> i64 {
+    if bytes.is_empty() {
+        return 0;
+    }
+    match machine.mem.write(argument, bytes) {
+        Ok(()) => bytes.len() as i64,
         Err(_) => -EFAULT,
     }
 }

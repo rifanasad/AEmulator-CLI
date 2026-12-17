@@ -13,9 +13,31 @@ pub const INPUT_EVENT_SIZE: usize = 24;
 pub const MAX_INPUT_EVENTS: usize = 4096;
 pub const EV_SYN: u16 = 0;
 pub const EV_KEY: u16 = 1;
+pub const EV_REL: u16 = 2;
 pub const EV_ABS: u16 = 3;
+pub const EV_MSC: u16 = 4;
+pub const EV_SW: u16 = 5;
+pub const EV_LED: u16 = 0x11;
+pub const EV_SND: u16 = 0x12;
+pub const EV_FF: u16 = 0x15;
+/// Linux evdev driver ABI version returned by `EVIOCGVERSION`.
+pub const EV_VERSION: u32 = 0x0001_0001;
+/// AArch64 `struct input_id` size: bus, vendor, product, and version as four little-endian `u16`s.
+pub const INPUT_ID_SIZE: usize = 8;
+/// Fixed virtual evdev name reported by `EVIOCGNAME`.
+pub const INPUT_DEVICE_NAME: &str = "aemu-input0";
 pub const FBIOGET_VSCREENINFO: u64 = 0x4600;
 pub const FBIOGET_FSCREENINFO: u64 = 0x4602;
+/// Constant-size AArch64 evdev requests and variable-length request bases with a zero length field.
+pub const EVIOCGVERSION: u64 = 0x8004_4501;
+pub const EVIOCGID: u64 = 0x8008_4502;
+pub const EVIOCGNAME: u64 = 0x8000_4506;
+pub const EVIOCGPROP: u64 = 0x8000_4509;
+pub const EVIOCGBIT: u64 = 0x8000_4520;
+const BUS_VIRTUAL: u16 = 0x06;
+const INPUT_VENDOR: u16 = 0x0001;
+const INPUT_PRODUCT: u16 = 0x0001;
+const INPUT_VERSION: u16 = 0x0100;
 const FB_TYPE_PACKED_PIXELS: u32 = 0;
 const FB_VISUAL_TRUECOLOR: u32 = 2;
 
@@ -374,6 +396,34 @@ impl InputEvent {
     }
 }
 
+const INPUT_PROP_DIRECT: u16 = 0x01;
+const KEY_ENTER: u16 = 28;
+const KEY_HOME: u16 = 102;
+const KEY_VOLUMEDOWN: u16 = 114;
+const KEY_VOLUMEUP: u16 = 115;
+const KEY_POWER: u16 = 116;
+const KEY_BACK: u16 = 158;
+const BTN_TOUCH: u16 = 330;
+
+/// Packs Linux event codes into the little-endian `unsigned long` bitmap shape used by evdev ioctls.
+const fn capability_bitmap<const N: usize>(codes: &[u16]) -> [u8; N] {
+    let mut bits = [0u8; N];
+    let mut index = 0;
+    while index < codes.len() {
+        let code = codes[index] as usize;
+        bits[code / 8] |= 1u8 << (code % 8);
+        index += 1;
+    }
+    bits
+}
+
+const EVENT_TYPE_BITS: [u8; 8] = capability_bitmap::<8>(&[EV_SYN, EV_KEY, EV_ABS]);
+const KEY_BITS: [u8; 96] = capability_bitmap::<96>(&[KEY_ENTER, KEY_HOME, KEY_VOLUMEDOWN, KEY_VOLUMEUP, KEY_POWER, KEY_BACK, BTN_TOUCH]);
+const ABS_BITS: [u8; 8] = capability_bitmap::<8>(&[0, 1]);
+const PROPERTY_BITS: [u8; 8] = capability_bitmap::<8>(&[INPUT_PROP_DIRECT]);
+const EMPTY_BITS_8: [u8; 8] = [0; 8];
+const EMPTY_BITS_16: [u8; 16] = [0; 16];
+
 /// Bounded queue of host-seeded evdev events. A guest read drains only whole records, so a short buffer cannot tear
 /// an event.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -384,6 +434,33 @@ pub struct InputDevice {
 impl InputDevice {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// AArch64 Linux `struct input_id`: bus, vendor, product, and version as four little-endian words.
+    pub fn id_bytes() -> [u8; INPUT_ID_SIZE] {
+        let mut bytes = [0u8; INPUT_ID_SIZE];
+        bytes[..2].copy_from_slice(&BUS_VIRTUAL.to_le_bytes());
+        bytes[2..4].copy_from_slice(&INPUT_VENDOR.to_le_bytes());
+        bytes[4..6].copy_from_slice(&INPUT_PRODUCT.to_le_bytes());
+        bytes[6..8].copy_from_slice(&INPUT_VERSION.to_le_bytes());
+        bytes
+    }
+
+    /// `EVIOCGBIT` bitmap for one Linux event type; type `EV_SYN` (zero) reports the supported event types.
+    pub fn capability_bits(event_type: u16) -> Option<&'static [u8]> {
+        match event_type {
+            EV_SYN => Some(&EVENT_TYPE_BITS[..]),
+            EV_KEY => Some(&KEY_BITS[..]),
+            EV_REL | EV_MSC | EV_SW | EV_LED | EV_SND => Some(&EMPTY_BITS_8[..]),
+            EV_ABS => Some(&ABS_BITS[..]),
+            EV_FF => Some(&EMPTY_BITS_16[..]),
+            _ => None,
+        }
+    }
+
+    /// `EVIOCGPROP` bitmap advertising a direct touch surface.
+    pub fn property_bits() -> &'static [u8] {
+        &PROPERTY_BITS[..]
     }
 
     pub fn push_event(&mut self, event: InputEvent) -> Result<()> {

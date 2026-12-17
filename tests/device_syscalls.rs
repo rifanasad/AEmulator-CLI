@@ -4,9 +4,10 @@
 //! exactly one byte.
 
 use aemu_cli::emu::device::{
-    DeviceKind, InputEvent, CONSOLE_PATH, EV_ABS, EV_KEY, EV_SYN, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, FB_FIX_SCREENINFO_SIZE,
-    FB_VAR_SCREENINFO_SIZE, FRAMEBUFFER_PATH, INPUT_PATH, PROPERTIES_PATH,
+    DeviceKind, InputEvent, CONSOLE_PATH, EV_ABS, EV_FF, EV_KEY, EV_LED, EV_MSC, EV_REL, EV_SND, EV_SW, EV_SYN, FBIOGET_FSCREENINFO,
+    FBIOGET_VSCREENINFO, FB_FIX_SCREENINFO_SIZE, FB_VAR_SCREENINFO_SIZE, FRAMEBUFFER_PATH, INPUT_PATH, PROPERTIES_PATH,
 };
+use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
 use aemu_cli::emu::linux::{
     handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_OPENAT, NR_PREAD64, NR_READ,
     NR_READV, NR_WRITE, NR_WRITEV,
@@ -47,6 +48,11 @@ const STAT_PAGE: u64 = 0x3000;
 const INFO_PAGE: u64 = 0x6000;
 const IOV_PAGE: u64 = 0x4000;
 const PATH_PAGE: u64 = 0x5000;
+
+/// Replaces the `_IOC` size field of an evdev request so tests can state the exact payload length.
+fn evdev_ioctl(base: u64, length: usize) -> u64 {
+    (base & !0x3fff_0000) | ((length as u64) << 16)
+}
 
 struct Fixture {
     machine: Machine,
@@ -114,6 +120,10 @@ impl Fixture {
 
     fn guest_close(&mut self, fd: u64) -> u64 {
         self.syscall(NR_CLOSE, [fd, 0, 0, 0, 0, 0])
+    }
+
+    fn guest_ioctl(&mut self, fd: u64, request: u64, argument: u64) -> u64 {
+        self.syscall(NR_IOCTL, [fd, request, argument, 0, 0, 0])
     }
 
     fn build_iov(&mut self, entries: &[(u64, u64)]) -> u64 {
@@ -310,6 +320,275 @@ fn input_node_lseek_and_pread_are_espipe() {
     assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 0, 0));
     assert_eq!((-ESPIPE) as u64, fixture.guest_pread(fd, 24, 0));
     assert_eq!(Some(0), fixture.device_offset(fd));
+}
+
+#[test]
+fn evdev_request_encodings_match_aarch64_linux_abi() {
+    assert_eq!(0x0001_0001, EV_VERSION, "evdev protocol version 1.0.1");
+    assert_eq!(0x8004_4501, EVIOCGVERSION, "_IOR('E', 0x01, int)");
+    assert_eq!(0x8008_4502, EVIOCGID, "_IOR('E', 0x02, struct input_id)");
+    assert_eq!(0x8000_4506, EVIOCGNAME, "variable-length EVIOCGNAME base");
+    assert_eq!(0x8000_4509, EVIOCGPROP, "variable-length EVIOCGPROP base");
+    assert_eq!(0x8000_4520, EVIOCGBIT, "EVIOCGBIT(0, len) base");
+    assert_eq!(EVIOCGVERSION, evdev_ioctl(EVIOCGVERSION, 4), "fixed size round-trips");
+    assert_eq!(EVIOCGID, evdev_ioctl(EVIOCGID, 8));
+    assert_eq!(0x8008_4506, evdev_ioctl(EVIOCGNAME, 8), "name length occupies bits 16..29");
+    assert_eq!(0x8000_4521, EVIOCGBIT | u64::from(EV_KEY), "EV_KEY selects command 0x21");
+}
+
+#[test]
+fn input_ioctl_reports_exact_evdev_identity_and_strings() {
+    let mut fixture = Fixture::new();
+    let input = fixture.guest_open(INPUT_PATH, AT_FDCWD, O_RDONLY);
+
+    fixture.machine.mem.initialize(INFO_PAGE, &[0xAA; 160]).unwrap();
+    assert_eq!(
+        0,
+        fixture.guest_ioctl(input, EVIOCGVERSION, INFO_PAGE),
+        "EVIOCGVERSION returns zero"
+    );
+    let mut version = [0u8; 4];
+    fixture.machine.mem.read(INFO_PAGE, &mut version).unwrap();
+    assert_eq!([0x01, 0x00, 0x01, 0x00], version, "EV_VERSION 0x00010001 little-endian");
+    assert_eq!(0xAA, fixture.machine.mem.read_u8(INFO_PAGE + 4).unwrap(), "only the int is written");
+
+    fixture.machine.mem.initialize(INFO_PAGE, &[0xAA; 16]).unwrap();
+    assert_eq!(0, fixture.guest_ioctl(input, EVIOCGID, INFO_PAGE), "EVIOCGID returns zero");
+    let mut id = [0u8; INPUT_ID_SIZE];
+    fixture.machine.mem.read(INFO_PAGE, &mut id).unwrap();
+    let expected_id = [0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x01];
+    assert_eq!(expected_id, id, "BUS_VIRTUAL, vendor 1, product 1, version 0x0100");
+    assert_eq!(0xAA, fixture.machine.mem.read_u8(INFO_PAGE + INPUT_ID_SIZE as u64).unwrap());
+
+    fixture.machine.mem.initialize(INFO_PAGE, &[0xAA; 32]).unwrap();
+    let request = evdev_ioctl(EVIOCGNAME, 16);
+    assert_eq!(12, fixture.guest_ioctl(input, request, INFO_PAGE), "name length includes the NUL");
+    let mut name = [0u8; 32];
+    fixture.machine.mem.read(INFO_PAGE, &mut name).unwrap();
+    assert_eq!(&b"aemu-input0\0"[..], &name[..12]);
+    assert_eq!(INPUT_DEVICE_NAME.as_bytes(), &name[..11], "the ABI name matches the constant");
+    assert!(name[12..].iter().all(|byte| *byte == 0xAA), "bytes after the NUL stay untouched");
+
+    fixture.machine.mem.initialize(INFO_PAGE, &[0xAA; 16]).unwrap();
+    let request = evdev_ioctl(EVIOCGNAME, 8);
+    assert_eq!(8, fixture.guest_ioctl(input, request, INFO_PAGE), "a short name buffer truncates");
+    let mut prefix = [0u8; 16];
+    fixture.machine.mem.read(INFO_PAGE, &mut prefix).unwrap();
+    assert_eq!(&b"aemu-inp"[..], &prefix[..8], "the truncated name has no NUL");
+    assert!(prefix[8..].iter().all(|byte| *byte == 0xAA));
+    assert_eq!(
+        0,
+        fixture.guest_ioctl(input, evdev_ioctl(EVIOCGNAME, 0), 0xdead_0000),
+        "zero length ignores the pointer"
+    );
+
+    fixture.machine.mem.initialize(INFO_PAGE, &[0xAA; 16]).unwrap();
+    let request = evdev_ioctl(EVIOCGPROP, 16);
+    assert_eq!(8, fixture.guest_ioctl(input, request, INFO_PAGE), "EVIOCGPROP caps at one word");
+    let mut properties = [0u8; 16];
+    fixture.machine.mem.read(INFO_PAGE, &mut properties).unwrap();
+    assert_eq!(0x02, properties[0], "INPUT_PROP_DIRECT is bit 1");
+    assert!(properties[1..8].iter().all(|byte| *byte == 0));
+    assert!(
+        properties[8..].iter().all(|byte| *byte == 0xAA),
+        "oversized writes stop at the bitmap"
+    );
+    assert_eq!(
+        0,
+        fixture.guest_ioctl(input, evdev_ioctl(EVIOCGPROP, 0), 0xdead_0000),
+        "zero length ignores the pointer"
+    );
+}
+
+#[test]
+fn input_ioctl_reports_exact_evdev_capability_bitmaps() {
+    let mut fixture = Fixture::new();
+    let input = fixture.guest_open(INPUT_PATH, AT_FDCWD, O_RDONLY);
+
+    fixture.machine.mem.initialize(INFO_PAGE, &[0xAA; 16]).unwrap();
+    let request = evdev_ioctl(EVIOCGBIT, 16);
+    assert_eq!(8, fixture.guest_ioctl(input, request, INFO_PAGE), "EVIOCGBIT(0) returns one word");
+    let mut event_types = [0u8; 16];
+    fixture.machine.mem.read(INFO_PAGE, &mut event_types).unwrap();
+    let expected_events: [u8; 8] = [0x0B, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(expected_events.as_slice(), &event_types[..8], "EV_SYN, EV_KEY, EV_ABS");
+    assert!(event_types[8..].iter().all(|byte| *byte == 0xAA));
+
+    fixture.machine.mem.initialize(INFO_PAGE, &[0xAA; 104]).unwrap();
+    let request = evdev_ioctl(EVIOCGBIT | u64::from(EV_KEY), 96);
+    assert_eq!(96, fixture.guest_ioctl(input, request, INFO_PAGE), "key bitmap is 768 bits");
+    let mut keys = [0u8; 104];
+    fixture.machine.mem.read(INFO_PAGE, &mut keys).unwrap();
+    let mut expected_keys = [0u8; 96];
+    expected_keys[3] = 0x10; // KEY_ENTER = 28
+    expected_keys[12] = 0x40; // KEY_HOME = 102
+    expected_keys[14] = 0x1C; // KEY_VOLUMEDOWN=114, KEY_VOLUMEUP=115, KEY_POWER=116
+    expected_keys[19] = 0x40; // KEY_BACK = 158
+    expected_keys[41] = 0x04; // BTN_TOUCH = 330
+    assert_eq!(expected_keys.as_slice(), &keys[..96]);
+    assert!(keys[96..].iter().all(|byte| *byte == 0xAA), "the request stops at 96 bytes");
+
+    fixture.machine.mem.initialize(INFO_PAGE, &[0xAA; 8]).unwrap();
+    let request = evdev_ioctl(EVIOCGBIT | u64::from(EV_KEY), 8);
+    assert_eq!(8, fixture.guest_ioctl(input, request, INFO_PAGE), "a short key query truncates");
+    let mut short_keys = [0u8; 8];
+    fixture.machine.mem.read(INFO_PAGE, &mut short_keys).unwrap();
+    let expected_prefix: [u8; 8] = [0, 0, 0, 0x10, 0, 0, 0, 0];
+    assert_eq!(expected_prefix.as_slice(), &short_keys[..]);
+
+    fixture.machine.mem.initialize(INFO_PAGE, &[0xAA; 8]).unwrap();
+    let request = evdev_ioctl(EVIOCGBIT | u64::from(EV_ABS), 8);
+    assert_eq!(
+        8,
+        fixture.guest_ioctl(input, request, INFO_PAGE),
+        "EVIOCGBIT(EV_ABS) returns one word"
+    );
+    let mut axes = [0u8; 8];
+    fixture.machine.mem.read(INFO_PAGE, &mut axes).unwrap();
+    let expected_axes: [u8; 8] = [0x03, 0, 0, 0, 0, 0, 0, 0];
+    assert_eq!(expected_axes.as_slice(), &axes[..], "ABS_X and ABS_Y are the only axes");
+
+    let empty_cases: [(u16, u64); 6] = [(EV_REL, 8), (EV_MSC, 8), (EV_SW, 8), (EV_LED, 8), (EV_SND, 8), (EV_FF, 16)];
+    for (event_type, expected_len) in empty_cases {
+        fixture.machine.mem.initialize(INFO_PAGE, &[0xAA; 24]).unwrap();
+        let request = evdev_ioctl(EVIOCGBIT | u64::from(event_type), 24);
+        let returned = fixture.guest_ioctl(input, request, INFO_PAGE);
+        assert_eq!(expected_len, returned, "empty capability keeps its kernel width");
+        let mut bits = [0u8; 24];
+        fixture.machine.mem.read(INFO_PAGE, &mut bits).unwrap();
+        assert!(bits[..expected_len as usize].iter().all(|byte| *byte == 0));
+        assert!(bits[expected_len as usize..].iter().all(|byte| *byte == 0xAA));
+    }
+}
+
+#[test]
+fn input_ioctl_rejects_bad_targets_and_foreign_requests() {
+    let mut fixture = Fixture::new();
+    let input = fixture.guest_open(INPUT_PATH, AT_FDCWD, O_RDONLY);
+    let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDONLY);
+    let properties = fixture.guest_open(PROPERTIES_PATH, AT_FDCWD, O_RDONLY);
+    let framebuffer = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDONLY);
+
+    assert_eq!(
+        (-EFAULT) as u64,
+        fixture.guest_ioctl(input, EVIOCGVERSION, 0xdead_0000),
+        "version faults"
+    );
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(input, EVIOCGID, 0xdead_0000), "id faults");
+    let name_request = evdev_ioctl(EVIOCGNAME, 16);
+    assert_eq!(
+        (-EFAULT) as u64,
+        fixture.guest_ioctl(input, name_request, 0xdead_0000),
+        "name faults"
+    );
+    let prop_request = evdev_ioctl(EVIOCGPROP, 8);
+    assert_eq!(
+        (-EFAULT) as u64,
+        fixture.guest_ioctl(input, prop_request, 0xdead_0000),
+        "props fault"
+    );
+    let key_request = evdev_ioctl(EVIOCGBIT | u64::from(EV_KEY), 96);
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(input, key_request, 0xdead_0000), "bits fault");
+
+    let zero_name = evdev_ioctl(EVIOCGNAME, 0);
+    assert_eq!(0, fixture.guest_ioctl(input, zero_name, 0xdead_0000), "zero name ignores pointer");
+    let zero_prop = evdev_ioctl(EVIOCGPROP, 0);
+    assert_eq!(0, fixture.guest_ioctl(input, zero_prop, 0xdead_0000), "zero prop ignores pointer");
+    let zero_key = evdev_ioctl(EVIOCGBIT | u64::from(EV_KEY), 0);
+    assert_eq!(0, fixture.guest_ioctl(input, zero_key, 0xdead_0000), "zero bits ignore pointer");
+
+    let bad_version_size = evdev_ioctl(EVIOCGVERSION, 8);
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(input, bad_version_size, INFO_PAGE),
+        "version size 8"
+    );
+    let bad_id_size = evdev_ioctl(EVIOCGID, 4);
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(input, bad_id_size, INFO_PAGE), "id size 4");
+    let write_name = evdev_ioctl(0x4000_4506, 16);
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(input, write_name, INFO_PAGE),
+        "write-direction name"
+    );
+    let write_prop = evdev_ioctl(0x4000_4509, 8);
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(input, write_prop, INFO_PAGE),
+        "write-direction prop"
+    );
+    let write_bits = evdev_ioctl(0x4000_4521, 8);
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(input, write_bits, INFO_PAGE),
+        "write-direction bits"
+    );
+    let unknown_type = evdev_ioctl(EVIOCGBIT | 28, 8);
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(input, unknown_type, INFO_PAGE),
+        "unknown event type 28"
+    );
+    let unsupported_type = evdev_ioctl(EVIOCGBIT | 0x14, 8);
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(input, unsupported_type, INFO_PAGE),
+        "EV_REP is unsupported"
+    );
+
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(input, FBIOGET_VSCREENINFO, INFO_PAGE),
+        "foreign type"
+    );
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(input, 0x4601, INFO_PAGE),
+        "unknown fixed request"
+    );
+    let evdev_on_framebuffer = fixture.guest_ioctl(framebuffer, EVIOCGVERSION, INFO_PAGE);
+    assert_eq!((-ENOTTY) as u64, evdev_on_framebuffer, "evdev ioctls stay off fb0");
+    let evdev_on_console = fixture.guest_ioctl(console, EVIOCGVERSION, INFO_PAGE);
+    assert_eq!((-ENOTTY) as u64, evdev_on_console, "console has no ioctl surface");
+    let evdev_on_properties = fixture.guest_ioctl(properties, EVIOCGVERSION, INFO_PAGE);
+    assert_eq!((-ENOTTY) as u64, evdev_on_properties, "properties have no ioctl surface");
+    assert_eq!((-EBADF) as u64, fixture.guest_ioctl(999, EVIOCGVERSION, INFO_PAGE), "unknown fd");
+
+    assert_eq!(0, fixture.guest_close(input));
+    let closed_input = fixture.guest_ioctl(input, EVIOCGVERSION, INFO_PAGE);
+    assert_eq!((-EBADF) as u64, closed_input, "a closed input descriptor reports EBADF");
+}
+
+#[test]
+fn input_ioctl_queries_leave_event_queue_and_framebuffer_untouched() {
+    let mut fixture = Fixture::new();
+    let queued = InputEvent::new(7, 8, EV_KEY, 116, 1).unwrap();
+    fixture.machine.devices.input.push_event(queued).unwrap();
+    fixture.machine.devices.framebuffer.write(0, &[0xAB, 0xCD]).unwrap();
+    let input = fixture.guest_open(INPUT_PATH, AT_FDCWD, O_RDONLY);
+    let framebuffer = fixture.guest_open(FRAMEBUFFER_PATH, AT_FDCWD, O_RDONLY);
+
+    assert_eq!(0, fixture.guest_ioctl(input, EVIOCGVERSION, INFO_PAGE));
+    assert_eq!(0, fixture.guest_ioctl(input, EVIOCGID, INFO_PAGE));
+    let name_request = evdev_ioctl(EVIOCGNAME, 16);
+    assert_eq!(12, fixture.guest_ioctl(input, name_request, INFO_PAGE));
+    let prop_request = evdev_ioctl(EVIOCGPROP, 8);
+    assert_eq!(8, fixture.guest_ioctl(input, prop_request, INFO_PAGE));
+    let type_request = evdev_ioctl(EVIOCGBIT, 8);
+    assert_eq!(8, fixture.guest_ioctl(input, type_request, INFO_PAGE));
+    let key_request = evdev_ioctl(EVIOCGBIT | u64::from(EV_KEY), 96);
+    assert_eq!(96, fixture.guest_ioctl(input, key_request, INFO_PAGE));
+
+    assert_eq!(Some(0), fixture.device_offset(input), "input cursor is unchanged");
+    assert_eq!(Some(0), fixture.device_offset(framebuffer), "fb0 cursor is unchanged");
+    let surface: &[u8] = &[0xAB, 0xCD];
+    assert_eq!(surface, fixture.machine.devices.framebuffer.bytes(), "fb0 bytes are unchanged");
+
+    let (returned, buffer) = fixture.guest_read(input, 24);
+    assert_eq!(24, returned, "the queued event survives every query");
+    assert_eq!(queued.to_bytes(), buffer.as_slice());
+    assert!(fixture.machine.devices.console.output().is_empty());
+    assert!(fixture.host.writes.is_empty());
 }
 
 #[test]
