@@ -5,6 +5,7 @@
 //! [`MemoryHost`] while the real binary uses [`StdHost`].
 
 use crate::emu::cpu::aarch64::Registers;
+use crate::emu::codec::{Reader, Writer};
 use crate::emu::device::{
     DeviceAccess, DeviceEntry, DeviceKind, FBIOGET_FSCREENINFO, FBIOGET_VSCREENINFO, FBIOPAN_DISPLAY, FBIOPUT_VSCREENINFO,
     FB_VAR_SCREENINFO_SIZE,
@@ -15,7 +16,7 @@ use crate::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_PROT_MASK};
 use crate::emu::fd::FdAllocator;
 use crate::emu::machine::{Machine, Stop};
 use crate::emu::memory::{READ, WRITE};
-use crate::error::{bail, Result};
+use crate::error::{bail, Error, Result};
 use std::collections::{BTreeMap, HashMap};
 
 pub const NR_IOCTL: u64 = 29;
@@ -153,6 +154,116 @@ impl LinuxState {
             self.current = 1;
             self.next_tid = 2;
         }
+    }
+
+    /// Snapshot codec for syscall-side state: the program break, mmap bump pointer, RNG/time counters, and every
+    /// cooperative thread with its registers, futex wait, and clear-child-tid pointer.
+    pub(crate) fn encode(&self, out: &mut Writer) -> Result<()> {
+        if self.threads.len() > crate::emu::snapshot::MAX_SNAPSHOT_THREADS {
+            return bail(format!(
+                "snapshot has {} threads, exceeding the {}-thread limit",
+                self.threads.len(),
+                crate::emu::snapshot::MAX_SNAPSHOT_THREADS
+            ));
+        }
+        out.u64(self.brk);
+        out.u64(self.next_mmap);
+        out.u64(self.current);
+        out.u64(self.next_tid);
+        out.u64(self.vtime_ns);
+        out.u64(self.rng);
+        out.u32(self.threads.len() as u32);
+        for (tid, thread) in &self.threads {
+            out.u64(*tid);
+            thread.regs.encode(out);
+            match thread.status {
+                ThreadStatus::Runnable => out.u8(0),
+                ThreadStatus::WaitingFutex { address, bitset } => {
+                    out.u8(1);
+                    out.u64(address);
+                    out.u32(bitset);
+                }
+            }
+            out.u64(thread.clear_child_tid);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self> {
+        let brk = input.u64()?;
+        let next_mmap = input.u64()?;
+        let current = input.u64()?;
+        let next_tid = input.u64()?;
+        let vtime_ns = input.u64()?;
+        let rng = input.u64()?;
+        let count = usize::try_from(input.u32()?)
+            .map_err(|_| Error::new("snapshot thread count exceeds the address space"))?;
+        if count > crate::emu::snapshot::MAX_SNAPSHOT_THREADS {
+            return bail(format!(
+                "snapshot thread count {count} exceeds the {}-thread limit",
+                crate::emu::snapshot::MAX_SNAPSHOT_THREADS
+            ));
+        }
+        let mut threads = BTreeMap::new();
+        for _ in 0..count {
+            let tid = input.u64()?;
+            if tid == 0 {
+                return bail("snapshot thread id zero is not a Linux task");
+            }
+            if threads.contains_key(&tid) {
+                return bail(format!("snapshot repeats thread id {tid}"));
+            }
+            let regs = Registers::decode(input)?;
+            let status = match input.u8()? {
+                0 => ThreadStatus::Runnable,
+                1 => ThreadStatus::WaitingFutex {
+                    address: input.u64()?,
+                    bitset: input.u32()?,
+                },
+                value => return bail(format!("snapshot thread status {value} is unknown")),
+            };
+            let clear_child_tid = input.u64()?;
+            threads.insert(
+                tid,
+                Thread {
+                    regs,
+                    status,
+                    clear_child_tid,
+                },
+            );
+        }
+        let state = Self {
+            brk,
+            next_mmap,
+            threads,
+            current,
+            next_tid,
+            vtime_ns,
+            rng,
+        };
+        state.validate_decoded_threads()?;
+        Ok(state)
+    }
+
+    /// Fails closed when a decoded thread table is incoherent: an empty table has no current thread, a nonempty
+    /// table must name a live current thread, and the next task id must not collide with an existing one.
+    fn validate_decoded_threads(&self) -> Result<()> {
+        if self.threads.is_empty() {
+            if self.current != 0 {
+                return bail(format!("snapshot names current thread {} with no threads", self.current));
+            }
+            return Ok(());
+        }
+        if !self.threads.contains_key(&self.current) {
+            return bail(format!("snapshot current thread {} is not in the thread table", self.current));
+        }
+        if self.next_tid == 0 {
+            return bail("snapshot next task id zero is not a Linux task");
+        }
+        if self.threads.contains_key(&self.next_tid) {
+            return bail(format!("snapshot next task id {} collides with a live thread", self.next_tid));
+        }
+        Ok(())
     }
 
     fn next_runnable(&self, after: u64) -> Option<u64> {

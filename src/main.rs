@@ -6,6 +6,8 @@ use aemu_cli::emu::console::{ConsoleEvent, ConsoleSession};
 use aemu_cli::emu::elf::Elf;
 use aemu_cli::emu::linux::{self, LinuxState, StdHost};
 use aemu_cli::emu::machine::Machine;
+use aemu_cli::emu::snapshot::{CoreSnapshot, MAX_SNAPSHOT_FILE_BYTES};
+use aemu_cli::error::bail;
 use aemu_cli::firmware::{import_firmware_with_options, ImportOptions, ImportedFirmware};
 use aemu_cli::{Error, Result};
 use std::io::BufRead;
@@ -63,6 +65,7 @@ fn dispatch(arguments: Vec<String>) -> Result<i32> {
             }
             Ok(0)
         }
+        "snapshot" => snapshot_command(&arguments[1..]),
         "exec" => {
             let (max_steps, path_index) = if arguments.get(1).map(String::as_str) == Some("--max-steps") {
                 if arguments.len() < 4 {
@@ -94,6 +97,72 @@ fn dispatch(arguments: Vec<String>) -> Result<i32> {
             Ok(0)
         }
         _ => Err(Error::new(format!("unknown command '{command}'\n{}", usage()))),
+    }
+}
+
+fn snapshot_command(arguments: &[String]) -> Result<i32> {
+    let Some(action) = arguments.first().map(String::as_str) else {
+        return Err(Error::new(snapshot_usage()));
+    };
+    match action {
+        "save" => {
+            if arguments.len() != 3 {
+                return Err(Error::new(snapshot_usage()));
+            }
+            let elf_bytes = std::fs::read(&arguments[1])?;
+            let argv = vec![arguments[1].clone()];
+            let (machine, initial_brk) = Machine::from_elf_with_args(&elf_bytes, &argv)?;
+            let state = LinuxState::new(initial_brk);
+            let snapshot = CoreSnapshot::new(&machine, &state)?;
+            let file_bytes = snapshot.to_bytes()?;
+            std::fs::write(&arguments[2], &file_bytes)?;
+            eprintln!("aemu: saved a {} byte snapshot to {}", file_bytes.len(), arguments[2]);
+            Ok(0)
+        }
+        "load" => {
+            if arguments.len() != 2 {
+                return Err(Error::new(snapshot_usage()));
+            }
+            let path = Path::new(&arguments[1]);
+            let metadata = std::fs::metadata(path)?;
+            if metadata.len() > MAX_SNAPSHOT_FILE_BYTES as u64 {
+                return bail("snapshot file exceeds the 65 MiB size limit");
+            }
+            let snapshot = CoreSnapshot::from_bytes(&std::fs::read(path)?)?;
+            let mut machine = snapshot.machine().clone();
+            let mut state = snapshot.state().clone();
+            eprintln!(
+                "aemu: restored {} guest pages and {} UART output bytes",
+                machine.mem.allocated_pages(),
+                machine.devices.console.output().len()
+            );
+            let mut host = StdHost::new();
+            let exit = linux::run(&mut machine, &mut host, &mut state, DEFAULT_MAX_STEPS)?;
+            eprintln!("aemu: guest exited with code {} after {} instructions", exit.code, exit.steps);
+            Ok(exit.code)
+        }
+        "info" => {
+            if arguments.len() != 2 {
+                return Err(Error::new(snapshot_usage()));
+            }
+            let path = Path::new(&arguments[1]);
+            let metadata = std::fs::metadata(path)?;
+            if metadata.len() > MAX_SNAPSHOT_FILE_BYTES as u64 {
+                return bail("snapshot file exceeds the 65 MiB size limit");
+            }
+            let file_bytes = std::fs::read(path)?;
+            let snapshot = CoreSnapshot::from_bytes(&file_bytes)?;
+            let machine = snapshot.machine();
+            println!("snapshot file: {} bytes", file_bytes.len());
+            println!("guest pages: {}", machine.mem.allocated_pages());
+            println!("framebuffer: {}x{}", machine.devices.framebuffer.width(), machine.devices.framebuffer.height());
+            println!("console output: {} bytes", machine.devices.console.output().len());
+            println!("properties: {}", machine.devices.properties.len());
+            println!("input events: {}", machine.devices.input.len());
+            println!("ashmem size: {}", machine.devices.ashmem.size());
+            Ok(0)
+        }
+        _ => Err(Error::new(snapshot_usage())),
     }
 }
 
@@ -356,6 +425,10 @@ fn console_usage() -> &'static str {
     "usage: aemu console <elf-path> [stdin commands: pause resume step stop]"
 }
 
+fn snapshot_usage() -> &'static str {
+    "usage: aemu snapshot save <elf-path> <file>\n       aemu snapshot load <file>\n       aemu snapshot info <file>"
+}
+
 fn rom_usage() -> &'static str {
     "usage: aemu rom list\n       aemu rom search <terms...>\n       aemu rom import <path> [--images-dir DIR] [--expand]\n       aemu rom download <url> [--sha256 HEX] [--name FILE] [--cache-dir DIR] [--import] [--expand] [--images-dir DIR]"
 }
@@ -367,6 +440,9 @@ fn usage() -> &'static str {
         "  aemu elf <path>\n",
         "  aemu exec [--max-steps N] <path> [guest arguments...]\n",
         "  aemu console <elf-path> [stdin commands: pause resume step stop]\n",
+        "  aemu snapshot save <elf-path> <file>\n",
+        "  aemu snapshot load <file>\n",
+        "  aemu snapshot info <file>\n",
         "  aemu rom list\n",
         "  aemu rom search <terms...>\n",
         "  aemu rom import <path> [--images-dir DIR] [--expand]\n",
@@ -425,6 +501,22 @@ mod tests {
         assert!(run_console_script(&mut session, "unknown").is_err());
         assert_eq!(0x1000, session.machine().regs.pc);
         assert!(session.host().stdout().is_empty());
+    }
+
+    #[test]
+    fn snapshot_info_and_load_commands_use_the_bounded_file_format() {
+        let directory = std::env::temp_dir().join(format!("aemu-snapshot-cli-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("console.aemusnap");
+        let snapshot = CoreSnapshot::new(&console_test_machine(), &LinuxState::new(0x5000)).unwrap();
+        std::fs::write(&path, snapshot.to_bytes().unwrap()).unwrap();
+
+        assert_eq!(0, snapshot_command(&strings(&["info", path.to_str().unwrap()])).unwrap());
+        assert_eq!(42, snapshot_command(&strings(&["load", path.to_str().unwrap()])).unwrap());
+        assert!(snapshot_command(&strings(&["info"])).is_err());
+        assert!(snapshot_command(&strings(&["bogus"])).is_err());
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

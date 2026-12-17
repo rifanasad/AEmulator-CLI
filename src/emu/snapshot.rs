@@ -1,11 +1,16 @@
 //! Bounded in-process snapshots for the pure execution core.
 //!
 //! A snapshot captures CPU, guest memory, and virtual-device state. Host-backed descriptors are intentionally not
-//! captured: they belong to the shell/host edge and cannot be cloned safely by the core. Persistence is a later
-//! milestone; this module only proves deterministic pause/restore inside one process.
+//! captured: they belong to the shell/host edge and cannot be cloned safely by the core. This module also defines
+//! the fail-closed little-endian file format used to persist one `CoreSnapshot` across processes; file I/O itself
+//! lives in the CLI shell, not here.
 
+use crate::emu::codec::{Reader, Writer};
+use crate::emu::cpu::aarch64::Registers;
+use crate::emu::device::{FrameBuffer, InputEvent, PixelFormat, INPUT_EVENT_SIZE, MAX_DEVICE_STREAM_BYTES};
 use crate::emu::linux::LinuxState;
 use crate::emu::machine::Machine;
+use crate::emu::memory::Memory;
 use crate::error::{bail, Error, Result};
 use std::collections::BTreeMap;
 
@@ -15,6 +20,13 @@ pub const MAX_SNAPSHOT_SLOTS: usize = 8;
 pub const MAX_SNAPSHOT_PAGES: usize = 8192;
 /// The combined guest-visible memory/device bytes are bounded separately from the page count.
 pub const MAX_SNAPSHOT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+/// A persistent snapshot may carry at most this many cooperative threads.
+pub const MAX_SNAPSHOT_THREADS: usize = 1024;
+/// Snapshot file magic and format version; any other prefix is rejected before parsing state.
+pub const SNAPSHOT_FILE_MAGIC: [u8; 8] = *b"AUEMSNP1";
+pub const SNAPSHOT_FILE_VERSION: u32 = 1;
+/// A snapshot file carries the same bounded core bytes plus a small fixed header and length prefixes.
+pub const MAX_SNAPSHOT_FILE_BYTES: usize = MAX_SNAPSHOT_TOTAL_BYTES + 1024 * 1024;
 pub const MAX_SNAPSHOT_NAME_BYTES: usize = 64;
 
 #[derive(Debug, Clone)]
@@ -61,6 +73,171 @@ impl CoreSnapshot {
     pub const fn state(&self) -> &LinuxState {
         &self.state
     }
+
+    /// Restores this in-process snapshot into a live machine/state pair by cloning the captured pair. The clone is
+    /// prepared before assignment, so a panic-free restore either fully succeeds or leaves the caller's values as
+    /// they were.
+    pub fn restore(&self, machine: &mut Machine, state: &mut LinuxState) -> Result<()> {
+        *machine = self.machine.clone();
+        *state = self.state.clone();
+        Ok(())
+    }
+
+    /// Encodes this snapshot into the bounded `AUEMSNP1` file format. Encoding is deterministic and fails closed
+    /// when any captured surface exceeds its bound.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut writer = Writer::new();
+        writer.bytes(&SNAPSHOT_FILE_MAGIC);
+        writer.u32(SNAPSHOT_FILE_VERSION);
+        self.machine.regs.encode(&mut writer);
+        self.machine.mem.encode(&mut writer)?;
+        encode_devices(&self.machine.devices, &mut writer)?;
+        self.state.encode(&mut writer)?;
+        if writer.bytes().len() > MAX_SNAPSHOT_FILE_BYTES {
+            return bail(format!(
+                "snapshot file is {} bytes, exceeding the {MAX_SNAPSHOT_FILE_BYTES}-byte limit",
+                writer.bytes().len()
+            ));
+        }
+        Ok(writer.bytes().to_vec())
+    }
+
+    /// Decodes one snapshot from the bounded file format. Truncated, trailing, foreign-magic, wrong-version, or
+    /// oversized input is rejected instead of guessed.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_SNAPSHOT_FILE_BYTES {
+            return bail(format!(
+                "snapshot file is {} bytes, exceeding the {MAX_SNAPSHOT_FILE_BYTES}-byte limit",
+                bytes.len()
+            ));
+        }
+        let mut reader = Reader::new(bytes);
+        let magic = reader.bytes()?;
+        if magic.as_slice() != SNAPSHOT_FILE_MAGIC {
+            return bail("snapshot file magic is not AUEMSNP1");
+        }
+        let version = reader.u32()?;
+        if version != SNAPSHOT_FILE_VERSION {
+            return bail(format!("snapshot file version {version} is not supported"));
+        }
+        let regs = Registers::decode(&mut reader)?;
+        let mem = Memory::decode(&mut reader)?;
+        let devices = decode_devices(&mut reader)?;
+        let state = LinuxState::decode(&mut reader)?;
+        reader.finish()?;
+        let machine = Machine { regs, mem, devices };
+        Self::new(&machine, &state)
+    }
+}
+
+/// Encodes the virtual device state that a snapshot captures: console streams, framebuffer layout and pixels, the
+/// property snapshot text, host-seeded input events, and the ashmem metadata region.
+fn encode_devices(devices: &crate::emu::device::Devices, out: &mut Writer) -> Result<()> {
+    out.bytes(devices.console.output());
+    out.bytes(devices.console.pending_input());
+
+    out.u32(devices.framebuffer.width());
+    out.u32(devices.framebuffer.height());
+    out.u8(match devices.framebuffer.format() {
+        PixelFormat::Rgb565 => 0,
+        PixelFormat::Rgbx8888 => 1,
+    });
+    out.bytes(devices.framebuffer.bytes());
+
+    out.bytes(&devices.properties.snapshot());
+
+    let mut input = devices.input.clone();
+    let mut events = vec![0u8; input.len() * INPUT_EVENT_SIZE];
+    if !events.is_empty() {
+        input.read(&mut events);
+    }
+    out.bytes(&events);
+
+    match devices.ashmem.name() {
+        Some(name) => {
+            out.boolean(true);
+            out.bytes(name);
+        }
+        None => out.boolean(false),
+    }
+    out.u64(devices.ashmem.size());
+    out.u64(devices.ashmem.prot_mask());
+    Ok(())
+}
+
+/// Rebuilds the bounded virtual devices from the snapshot file, reusing every public constructor and setter so
+/// malformed state fails the same way a guest request would.
+fn decode_devices(input: &mut Reader<'_>) -> Result<crate::emu::device::Devices> {
+    let mut devices = crate::emu::device::Devices::new();
+
+    let console_output = input.bytes()?;
+    if console_output.len() > MAX_DEVICE_STREAM_BYTES {
+        return bail("snapshot console output exceeds the device stream limit");
+    }
+    devices.console.write(&console_output)?;
+    let console_input = input.bytes()?;
+    if console_input.len() > MAX_DEVICE_STREAM_BYTES {
+        return bail("snapshot console input exceeds the device stream limit");
+    }
+    devices.console.push_input(&console_input)?;
+
+    let width = input.u32()?;
+    let height = input.u32()?;
+    let format = match input.u8()? {
+        0 => PixelFormat::Rgb565,
+        1 => PixelFormat::Rgbx8888,
+        value => return bail(format!("snapshot pixel format {value} is unknown")),
+    };
+    let mut framebuffer = FrameBuffer::new(width, height, format)?;
+    let pixels = input.bytes()?;
+    if pixels.len() != framebuffer.bytes().len() {
+        return bail(format!(
+            "snapshot framebuffer has {} bytes instead of {}",
+            pixels.len(),
+            framebuffer.bytes().len()
+        ));
+    }
+    framebuffer.write(0, &pixels)?;
+    devices.framebuffer = framebuffer;
+
+    let properties = input.bytes()?;
+    let property_text = String::from_utf8(properties)
+        .map_err(|_| crate::Error::new("snapshot property snapshot is not valid UTF-8"))?;
+    for line in property_text.lines() {
+        let Some((name, value)) = line.split_once('=') else {
+            return bail(format!("snapshot property line '{line}' has no '=' separator"));
+        };
+        devices.properties.set(name, value)?;
+    }
+
+    let events = input.bytes()?;
+    if events.len() % INPUT_EVENT_SIZE != 0 {
+        return bail(format!(
+            "snapshot input stream has {} bytes, which is not a whole number of events",
+            events.len()
+        ));
+    }
+    for record in events.chunks_exact(INPUT_EVENT_SIZE) {
+        let mut fields = Reader::new(record);
+        let seconds = fields.i64()?;
+        let microseconds = fields.i64()?;
+        let event_type = fields.u16()?;
+        let code = fields.u16()?;
+        let value = fields.i32()?;
+        fields.finish()?;
+        devices
+            .input
+            .push_event(InputEvent::new(seconds, microseconds, event_type, code, value)?)?;
+    }
+
+    if input.boolean()? {
+        let name = input.bytes()?;
+        devices.ashmem.set_name(&name)?;
+    }
+    let ashmem_size = input.u64()?;
+    devices.ashmem.set_size(ashmem_size)?;
+    devices.ashmem.set_prot_mask(input.u64()?);
+    Ok(devices)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -245,6 +422,84 @@ mod tests {
         assert_eq!(2, machine.regs.x(0));
         assert_eq!(2, machine.mem.read_u8(0x1000).unwrap());
         assert_eq!(0x3000, state.brk);
+    }
+
+    #[test]
+    fn snapshot_file_round_trips_every_captured_surface() {
+        let (mut machine, mut state) = machine_with_state(0xAB);
+        machine.devices.console.write(b"boot\n").unwrap();
+        machine.devices.console.push_input(b"stdin\n").unwrap();
+        machine.devices.properties.set("ro.snapshot", "file").unwrap();
+        machine.devices.framebuffer.write(0, &[0xAB, 0xCD]).unwrap();
+        machine.devices.input.clear();
+        machine
+            .devices
+            .input
+            .push_event(InputEvent::new(5, 6, EV_KEY, 116, 1).unwrap())
+            .unwrap();
+        machine.devices.ashmem.set_name(b"persisted").unwrap();
+        machine.devices.ashmem.set_size(8192).unwrap();
+        machine.devices.ashmem.set_prot_mask(3);
+        machine.regs.pc = 0x1080;
+        machine.regs.nzcv.negative = true;
+        machine.regs.nzcv.carry = true;
+        machine.regs.exclusive = Some(0x1040);
+        state.ensure_threads(&machine);
+        state.brk = 0x4800;
+        state.next_mmap = 0x2000_0000;
+
+        let file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
+        let restored = CoreSnapshot::from_bytes(&file).unwrap();
+        let (mut machine, mut state) = (Machine::new(Memory::new(), 0, 0), LinuxState::new(0));
+        restored.restore(&mut machine, &mut state).unwrap();
+
+        assert_eq!(0xAB, machine.regs.x(0));
+        assert_eq!(0x1080, machine.regs.pc);
+        assert_eq!(Some(0x1040), machine.regs.exclusive);
+        assert_eq!(0xAB, machine.mem.read_u8(0x1000).unwrap());
+        assert_eq!(b"snapshot\nboot\n", machine.devices.console.output());
+        assert_eq!(b"stdin\n", machine.devices.console.pending_input());
+        assert_eq!(Some("file"), machine.devices.properties.get("ro.snapshot"));
+        assert_eq!(&[0xAB, 0xCD], machine.devices.framebuffer.bytes());
+        assert_eq!(1, machine.devices.input.len());
+        let mut record = [0u8; INPUT_EVENT_SIZE];
+        machine.devices.input.read(&mut record);
+        let expected = InputEvent::new(5, 6, EV_KEY, 116, 1).unwrap().to_bytes();
+        assert_eq!(&expected[..], &record[..]);
+        assert_eq!(Some(&b"persisted"[..]), machine.devices.ashmem.name());
+        assert_eq!(8192, machine.devices.ashmem.size());
+        assert_eq!(3, machine.devices.ashmem.prot_mask());
+        assert_eq!(0x4800, state.brk);
+        assert_eq!(0x2000_0000, state.next_mmap);
+    }
+
+    #[test]
+    fn snapshot_file_preserves_the_default_ashmem_name() {
+        let (machine, state) = machine_with_state(1);
+        let file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
+        let restored = CoreSnapshot::from_bytes(&file).unwrap();
+        assert_eq!(None, restored.machine().devices.ashmem.name());
+        assert_eq!(&b"dev/ashmem\0"[..], restored.machine().devices.ashmem.name_bytes().as_slice());
+        assert_eq!(0, restored.machine().devices.ashmem.size());
+    }
+
+    #[test]
+    fn snapshot_file_rejects_truncated_trailing_and_foreign_headers() {
+        let (machine, state) = machine_with_state(1);
+        let mut file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
+
+        let truncated = file[..file.len() - 1].to_vec();
+        assert!(CoreSnapshot::from_bytes(&truncated).is_err(), "a truncated snapshot must not decode");
+        let corrupt_length = file.len();
+        file.push(0);
+        assert!(CoreSnapshot::from_bytes(&file).is_err(), "trailing bytes must not decode");
+        assert_eq!(corrupt_length + 1, file.len());
+
+        file[4] ^= 0xFF;
+        assert!(CoreSnapshot::from_bytes(&file).is_err(), "a foreign magic must not decode");
+        file[4] ^= 0xFF;
+        file[8..12].copy_from_slice(&2u32.to_le_bytes());
+        assert!(CoreSnapshot::from_bytes(&file).is_err(), "an unknown version must not decode");
     }
 
     #[test]

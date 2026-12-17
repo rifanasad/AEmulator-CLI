@@ -1,5 +1,6 @@
 //! Sparse little-endian guest memory with page-granular permissions.
 
+use crate::emu::codec::{Reader, Writer};
 use crate::error::{bail, Error, Result};
 use std::collections::BTreeMap;
 
@@ -206,6 +207,61 @@ impl Memory {
 
     pub fn allocated_pages(&self) -> usize {
         self.pages.len()
+    }
+
+    /// Encodes the allocated page map in address order with the snapshot page bound enforced.
+    pub(crate) fn encode(&self, out: &mut Writer) -> Result<()> {
+        if self.pages.len() > crate::emu::snapshot::MAX_SNAPSHOT_PAGES {
+            return bail(format!(
+                "snapshot has {} mapped pages, exceeding the {}-page limit",
+                self.pages.len(),
+                crate::emu::snapshot::MAX_SNAPSHOT_PAGES
+            ));
+        }
+        out.u32(self.pages.len() as u32);
+        for (address, page) in &self.pages {
+            out.u64(*address);
+            out.u8(page.permissions);
+            out.bytes(&page.data);
+        }
+        Ok(())
+    }
+
+    /// Decodes a page map. Page addresses must be page aligned, permissions must be known, and every page must
+    /// carry exactly one mapped page of bytes.
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self> {
+        let count = usize::try_from(input.u32()?)
+            .map_err(|_| Error::new("snapshot page count exceeds the address space"))?;
+        if count > crate::emu::snapshot::MAX_SNAPSHOT_PAGES {
+            return bail(format!(
+                "snapshot page count {count} exceeds the {}-page limit",
+                crate::emu::snapshot::MAX_SNAPSHOT_PAGES
+            ));
+        }
+        let mut memory = Self::new();
+        for _ in 0..count {
+            let address = input.u64()?;
+            if address % PAGE_SIZE != 0 {
+                return bail(format!("snapshot page address {address:#x} is not page aligned"));
+            }
+            if address.checked_add(PAGE_SIZE).is_none() {
+                return bail("snapshot page address wraps around");
+            }
+            let permissions = input.u8()?;
+            if permissions & !ALL_PERMISSIONS != 0 {
+                return bail(format!("snapshot page has unknown permission bits {permissions:#x}"));
+            }
+            let data = input.bytes()?;
+            if data.len() != PAGE_SIZE as usize {
+                return bail(format!(
+                    "snapshot page at {address:#x} has {} bytes instead of {PAGE_SIZE}",
+                    data.len()
+                ));
+            }
+            memory.map(address, PAGE_SIZE, permissions)?;
+            memory.initialize(address, &data)?;
+        }
+        Ok(memory)
     }
 }
 

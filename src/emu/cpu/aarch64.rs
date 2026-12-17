@@ -2,6 +2,9 @@
 
 pub mod extra;
 
+use crate::emu::codec::{Reader, Writer};
+use crate::error::Result;
+
 /// N, Z, C and V occupy bits 31..28 of PSTATE; only those four bits are stored here.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Nzcv {
@@ -54,6 +57,56 @@ impl Registers {
         if index < 32 {
             self.v[index as usize] = value;
         }
+    }
+
+    /// Snapshot codec for the architectural register state: 31 integer words, 32 NEON pairs, sp/pc/tpidr, PSTATE
+    /// bits, and the optional exclusive address. Register 31 is XZR and is not encoded.
+    pub(crate) fn encode(&self, out: &mut Writer) {
+        for index in 0..31 {
+            out.u64(self.x[index]);
+        }
+        for vector in &self.v {
+            out.u64(vector[0]);
+            out.u64(vector[1]);
+        }
+        out.u64(self.sp);
+        out.u64(self.pc);
+        out.u64(self.tpidr);
+        out.boolean(self.nzcv.negative);
+        out.boolean(self.nzcv.zero);
+        out.boolean(self.nzcv.carry);
+        out.boolean(self.nzcv.overflow);
+        out.boolean(self.exclusive.is_some());
+        if let Some(address) = self.exclusive {
+            out.u64(address);
+        }
+    }
+
+    pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self> {
+        let mut registers = Self::new();
+        for index in 0..31 {
+            registers.x[index] = input.u64()?;
+        }
+        for index in 0..32 {
+            let low = input.u64()?;
+            let high = input.u64()?;
+            registers.v[index] = [low, high];
+        }
+        registers.sp = input.u64()?;
+        registers.pc = input.u64()?;
+        registers.tpidr = input.u64()?;
+        registers.nzcv = Nzcv {
+            negative: input.boolean()?,
+            zero: input.boolean()?,
+            carry: input.boolean()?,
+            overflow: input.boolean()?,
+        };
+        if input.boolean()? {
+            registers.exclusive = Some(input.u64()?);
+        } else {
+            registers.exclusive = None;
+        }
+        Ok(registers)
     }
 }
 
