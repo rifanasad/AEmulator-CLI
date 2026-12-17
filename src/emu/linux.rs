@@ -468,8 +468,8 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
     let arg = |index: u8| machine.regs.x(index);
     match number {
         NR_EXIT | NR_EXIT_GROUP => {
-            sync_framebuffer_shares(machine, state)?;
             let code = arg(0) as i32;
+            sync_framebuffer_shares(machine, state)?;
             if number == NR_EXIT_GROUP || state.threads.len() <= 1 {
                 return Ok(Some(code));
             }
@@ -801,12 +801,14 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
         NR_MUNMAP => {
             // The bounded E6 surface releases a live share only for an exact base+length unmap; a partial unmap or
             // MAP_FIXED overlap can leave a share whose window is gone, so it is treated as a documented limit.
-            let length = usize::try_from(arg(1)).unwrap_or(0);
-            if length != 0 && state.has_framebuffer_share(arg(0), length) {
+            let address = arg(0);
+            let length_argument = arg(1);
+            let length = usize::try_from(length_argument).unwrap_or(0);
+            if length != 0 && state.has_framebuffer_share(address, length) {
                 sync_framebuffer_shares(machine, state)?;
-                state.release_framebuffer_share(arg(0), length);
+                state.release_framebuffer_share(address, length);
             }
-            machine.mem.unmap(arg(0), arg(1))?;
+            machine.mem.unmap(address, length_argument)?;
             machine.regs.set_x(0, 0);
         }
         _ => machine.regs.set_x(0, (-ENOSYS) as u64),
@@ -1332,7 +1334,7 @@ fn device_mmap(machine: &mut Machine, state: &mut LinuxState, kind: DeviceKind, 
     if shared {
         if state.register_framebuffer_share(base, length as usize, writable).is_err() {
             let _ = machine.mem.unmap(base, rounded);
-            return -ENOMEM;
+            return (-ENOMEM) as u64;
         }
     }
     if advance {
