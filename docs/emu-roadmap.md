@@ -140,8 +140,14 @@ akan menjadi kernel yang benar.
   whitespace-separated `pause`/`resume`/`step`/`stop` menjalankan satu instruksi per `step` lewat `ConsoleSession`,
   melaporkan output guest dan exit code, dan command asing gagal tanpa memajukan PC; total test 208. Ini script
   command bounded, bukan monitor interaktif penuh.
+  Evdev capability ioctl hijau pada run **50083274794** (commit `a2acb17`): `/dev/input/event0` menjawab
+  `EVIOCGVERSION` dan `EVIOCGID` dengan status 0, serta `EVIOCGNAME`, `EVIOCGPROP`, dan `EVIOCGBIT` variable-length
+  dengan jumlah byte disalin. Encoding request, `input_id` 8 byte, nama `aemu-input0`, bitmap tipe event `0x0B`,
+  key 96 byte, abs 8 byte, properti `INPUT_PROP_DIRECT`, zero-length tanpa menyentuh memori, pointer invalid
+  `EFAULT`, request asing/tipe tidak didukung `EINVAL`, device lain `ENOTTY`, dan antrian event tidak berubah;
+  total test 213. Ini query capability bounded, bukan seluruh permukaan evdev.
   **E6 belum selesai**: boot-plan/bootability analyzer, bus device/console/fb0/input penuh,
-  ioctl mutasi/evdev capability, snapshot persisten, dan framebuffer shared-live belum ada.
+  ioctl mutasi, snapshot persisten, dan framebuffer shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

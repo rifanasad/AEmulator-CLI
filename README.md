@@ -37,7 +37,8 @@ The released `main` branch remains the separate machine-control CLI. This branch
   `set_perm_recursive`, `set_metadata`, and `set_metadata_recursive`) are present; modes apply only to staged regular
   files, map partition layout prefixes, and never follow host symlinks. The property store is guest-visible as a
   bounded read-only `/dev/__properties__` snapshot, and `/dev/input/event0` exposes whole 24-byte host-seeded evdev
-  records. Boot/ramdisk analysis, evdev ioctls, and the full device bus/input path remain unfinished.
+  records plus bounded identity, name, property, and capability bitmap ioctl queries. Boot/ramdisk analysis and
+  the full device bus/input path remain unfinished.
   Imported `image.json` is staging metadata and sets `bootable: false`.
 
 See [docs/emu-roadmap.md](docs/emu-roadmap.md) for the E0–E7 acceptance ladder and
@@ -194,10 +195,15 @@ Running/Paused, invalid-transition fail-closed behavior, and thread rotation at 
 as `linux::run`. The interactive `aemu console` script command is green in run
 [50072553179](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50072553179) at commit `706ae5b`, bringing
 the suite to 208 tests; it reads `pause`/`resume`/`step`/`stop` commands from stdin, reports the guest exit code,
-and rejects unknown commands without advancing the guest. Persistent snapshots remain absent.
-E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no evdev capability ioctls,
-no mutating framebuffer ioctls, no shared-live framebuffer mapping, no persistent snapshot CLI, and no full device
-bus/input yet.
+and rejects unknown commands without advancing the guest. Evdev capability ioctls are green in run
+[50083274794](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50083274794) at commit `a2acb17`, bringing
+the suite to 213 tests; that run proves exact AArch64 `EVIOCGVERSION`, `EVIOCGID`, `EVIOCGNAME`, `EVIOCGPROP`,
+and `EVIOCGBIT` encodings and results for `/dev/input/event0`, fixed queries returning status zero, variable
+queries returning the copied byte count, zero-length queries leaving memory untouched, `EFAULT` on bad pointers,
+`EINVAL` on foreign or malformed requests, `ENOTTY` on other devices, and no mutation of the event queue or
+framebuffer. Persistent snapshots remain absent.
+E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no mutating framebuffer
+ioctls, no shared-live framebuffer mapping, no persistent snapshot CLI, and no full device bus/input yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
