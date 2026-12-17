@@ -213,7 +213,14 @@ Strict mutating framebuffer ioctls are green in run
 the suite to 216 tests; `FBIOPUT_VSCREENINFO` accepts only the exact current geometry and copies the identical var
 back, every other var is `EINVAL`, `FBIOPAN_DISPLAY` always fails with `EINVAL` because the virtual surface has no
 pan operation, bad pointers fault before validation, other devices report `ENOTTY`, unknown descriptors report
-`EBADF`, and no request mutates the framebuffer. Persistent snapshots remain absent.
+`EBADF`, and no request mutates the framebuffer.
+A descriptive boot plan is green in run
+[50116272789](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50116272789) at commit `5bcd1f4`, bringing the
+suite to 219 tests; `image.json` gains an additive top-level `boot_plan` listing the E7 supervisor service chain
+(servicemanager, surfaceflinger, zygote, system_server) with each step's required staged paths, a `present` flag, an
+ordered `missing` list, and a `complete` flag. The plan starts at servicemanager because the E7 supervisor replaces
+the guest init, is computed only from the bounded staged file list, never follows symlinks, and never flips
+`bootable`, which stays `false`. Persistent snapshots remain absent.
 E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no shared-live framebuffer
 mapping, no persistent snapshot CLI, and no full device bus/input yet.
 E4 was verified in run

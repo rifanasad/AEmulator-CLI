@@ -161,7 +161,13 @@ akan menjadi kernel yang benar.
   op pan (kernel `fb_pan_display` menolak driver tanpa pan op). Pointer invalid `EFAULT` sebelum validasi, device
   lain `ENOTTY`, fd asing `EBADF`, request ber-encode size/direction gagal closed, dan tidak ada request yang
   mengubah framebuffer; total test 216, binary 3.003.016 byte. Ini permukaan mutating bounded, bukan double-buffer.
-  **E6 belum selesai**: boot-plan/bootability analyzer, bus device/console/fb0/input penuh,
+  Boot plan deskriptif hijau pada run **50116272789** (commit `5bcd1f4`): `image.json` mendapat field top-level
+  additive `boot_plan` yang memuat rantai layanan supervisor E7 (servicemanager, surfaceflinger, zygote,
+  system_server) dengan path staged yang dibutuhkan tiap langkah, flag `present`, daftar `missing` berurutan, dan
+  flag `complete`. Plan dimulai dari servicemanager karena supervisor E7 menggantikan init guest, dihitung hanya dari
+  daftar file staged yang bounded, tidak pernah mengikuti symlink, dan tidak pernah mem-flip `bootable` yang tetap
+  `false`; total test 219, binary 3.006.152 byte. Ini metadata deskriptif, bukan analisis bootability.
+  **E6 belum selesai**: analisis bootability (boot plan deskriptif sudah ada), bus device/console/fb0/input penuh,
   snapshot persisten, dan framebuffer shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
