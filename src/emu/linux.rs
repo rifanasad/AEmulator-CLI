@@ -2828,7 +2828,7 @@ mod tests {
         let mut out = Writer::new();
         state.encode(&mut out).unwrap();
         let mut reader = Reader::new(out.as_bytes());
-        let restored = LinuxState::decode(&mut reader).unwrap();
+        let mut restored = LinuxState::decode(&mut reader).unwrap();
         reader.finish().unwrap();
         machine.regs.set_x(0, PR_GET_NO_NEW_PRIVS as u64);
         handle_syscall(&mut machine, &mut host, &mut restored).unwrap();
