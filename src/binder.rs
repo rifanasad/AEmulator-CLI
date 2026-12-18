@@ -353,4 +353,3 @@ mod tests {
         assert!(broker.link_to_death(20, handle).is_ok());
     }
 }
-
