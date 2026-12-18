@@ -54,6 +54,7 @@ pub const NR_MUNMAP: u64 = 215;
 pub const NR_CLONE: u64 = 220;
 pub const NR_MMAP: u64 = 222;
 pub const NR_MPROTECT: u64 = 226;
+pub const NR_UNAME: u64 = 160;
 pub const NR_MADVISE: u64 = 233;
 pub const NR_PRLIMIT64: u64 = 261;
 pub const NR_GETRANDOM: u64 = 278;
@@ -81,6 +82,18 @@ const MINSIGSTKSZ: u64 = 5120;
 const SS_ONSTACK: u64 = 2;
 const SS_DISABLE: u64 = 1;
 const AT_FDCWD: i64 = -100;
+/// The `uname` ABI: six NUL-padded fields of 64 bytes plus a terminator, as in `include/uapi/linux/utsname.h`.
+const UTSNAME_FIELD_BYTES: usize = 65;
+const UTSNAME_FIELD_COUNT: usize = 6;
+const UTSNAME_TOTAL_BYTES: usize = UTSNAME_FIELD_BYTES * UTSNAME_FIELD_COUNT;
+/// The deterministic answers this surface reports. `sysname` and `machine` describe the emulated guest exactly; the
+/// release and version fields name this interpreter rather than pretending to be a Linux kernel build.
+const UTSNAME_SYSTEM: &str = "Linux";
+const UTSNAME_NODE: &str = "localhost";
+const UTSNAME_RELEASE: &str = "0.2.0-aemu";
+const UTSNAME_VERSION: &str = "AEmulator-CLI bounded AArch64 interpreter";
+const UTSNAME_MACHINE: &str = "aarch64";
+const UTSNAME_DOMAIN: &str = "(none)";
 const MAX_IO: u64 = 16 * 1024 * 1024;
 const MMAP_BASE: u64 = 0x1000_0000;
 pub(crate) const TIME_SLICE: u64 = 512;
@@ -1030,6 +1043,10 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             let result = sigaltstack(machine, state, arg(0), arg(1));
             machine.regs.set_x(0, result as u64);
         }
+        NR_UNAME => {
+            let result = uname(machine, arg(0))?;
+            machine.regs.set_x(0, result as u64);
+        }
         _ => machine.regs.set_x(0, (-ENOSYS) as u64),
     }
     Ok(None)
@@ -1472,6 +1489,46 @@ fn sigaltstack(machine: &mut Machine, state: &mut LinuxState, new: u64, old: u64
         thread.alt_stack = alt_stack;
     }
     0
+}
+
+/// Fills one `uname` field with a NUL-padded value, refusing a value that would not fit so the constant set can never
+/// silently truncate into a guest-visible lie.
+fn write_utsname_field(field: &mut [u8], value: &str) -> Result<()> {
+    let bytes = value.as_bytes();
+    if bytes.len() > field.len() - 1 {
+        return bail(format!(
+            "utsname field is {} bytes, exceeding the {}-byte field",
+            bytes.len(),
+            field.len() - 1
+        ));
+    }
+    field[..bytes.len()].copy_from_slice(bytes);
+    field[bytes.len()] = 0;
+    Ok(())
+}
+
+/// The bounded `uname` surface. All six fields are produced deterministically, so a guest sees the same answer twice
+/// and never a host machine name from the device running the interpreter. An unwritable buffer is `EFAULT`, and a
+/// constant that would not fit its field is an error sentence rather than a silent truncation.
+fn uname(machine: &mut Machine, argument: u64) -> Result<i64> {
+    let fields = [
+        UTSNAME_SYSTEM,
+        UTSNAME_NODE,
+        UTSNAME_RELEASE,
+        UTSNAME_VERSION,
+        UTSNAME_MACHINE,
+        UTSNAME_DOMAIN,
+    ];
+    let mut buffer = [0u8; UTSNAME_TOTAL_BYTES];
+    for (index, value) in fields.iter().enumerate() {
+        let start = index * UTSNAME_FIELD_BYTES;
+        let end = start + UTSNAME_FIELD_BYTES;
+        write_utsname_field(&mut buffer[start..end], value)?;
+    }
+    if machine.mem.write(argument, &buffer).is_err() {
+        return Ok(-EFAULT);
+    }
+    Ok(0)
 }
 
 /// The bounded AArch64 `prctl` surface. bionic needs three options in this build, and each is backed by state that a
@@ -3124,5 +3181,58 @@ mod tests {
         handle_syscall(&mut machine, &mut host, &mut restored).unwrap();
         assert_eq!(0x6000, machine.mem.read_u64(0x6000).unwrap());
         assert_eq!(MINSIGSTKSZ, machine.mem.read_u64(0x6000 + 16).unwrap());
+    }
+
+    #[test]
+    fn uname_writes_every_deterministic_field_and_faults_an_unmapped_buffer() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        let field = |machine: &Machine, index: usize| -> Vec<u8> {
+            let start = index * UTSNAME_FIELD_BYTES;
+            let mut bytes = vec![0u8; UTSNAME_FIELD_BYTES];
+            machine.mem.read(0x3000 + start as u64, &mut bytes).unwrap();
+            bytes
+        };
+
+        machine.regs.set_x(8, NR_UNAME);
+        machine.regs.set_x(0, 0x3000);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+
+        // Each field is NUL-padded inside its 65-byte slot, and the six slots fill the 390-byte struct exactly.
+        let system = field(&machine, 0);
+        assert_eq!(b"Linux", &system[..5]);
+        assert_eq!(0, system[UTSNAME_SYSTEM.len() + 1]);
+        assert_eq!(b"localhost", &field(&machine, 1)[..9]);
+        assert_eq!(b"0.2.0-aemu", &field(&machine, 2)[..10]);
+        assert_eq!(
+            b"AEmulator-CLI bounded AArch64 interpreter",
+            &field(&machine, 3)[..UTSNAME_VERSION.len()]
+        );
+        let machine_field = field(&machine, 4);
+        assert_eq!(b"aarch64", &machine_field[..7]);
+        assert_eq!(b"(none)", &field(&machine, 5)[..6]);
+
+        // The answer is deterministic: a second call writes the same bytes over a cleared buffer.
+        machine.mem.initialize(0x3000, &[0xAA; UTSNAME_TOTAL_BYTES]).unwrap();
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        assert_eq!(b"Linux", &field(&machine, 0)[..5]);
+
+        // A buffer the guest cannot write is EFAULT, not a zero-filled guess.
+        machine.regs.set_x(0, 0xdead_0000);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-EFAULT) as u64, machine.regs.x(0));
+    }
+
+    #[test]
+    fn uname_rejects_a_field_that_would_not_fit_its_slot() {
+        // The published constants fit with room to spare; this pins the fail-closed guard for the next editor.
+        let mut field = [0xFFu8; UTSNAME_FIELD_BYTES];
+        assert!(write_utsname_field(&mut field, "a".repeat(UTSNAME_FIELD_BYTES).as_str()).is_err());
+        assert!(write_utsname_field(&mut field, &"b".repeat(64)).is_ok());
+        assert_eq!(0, field[64]);
     }
 }
