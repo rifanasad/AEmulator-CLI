@@ -101,7 +101,10 @@ impl BinderBroker {
             return bail(format!("binder broker has reached its {MAX_BINDER_SERVICES}-service limit"));
         }
         let handle = self.next_handle;
-        self.next_handle = self.next_handle.checked_add(1).ok_or_else(|| crate::Error::new("binder handle space is exhausted"))?;
+        self.next_handle = self
+            .next_handle
+            .checked_add(1)
+            .ok_or_else(|| crate::Error::new("binder handle space is exhausted"))?;
         self.names.insert(name.to_string(), handle);
         self.services.insert(
             handle,
@@ -239,11 +242,7 @@ impl BinderBroker {
             .collect();
         let mut deaths = Vec::new();
         for handle in &dying_handles {
-            let service_name = self
-                .services
-                .get(handle)
-                .map(|service| service.name.clone())
-                .unwrap_or_default();
+            let service_name = self.services.get(handle).map(|service| service.name.clone()).unwrap_or_default();
             for (client, linked_handle) in &self.links {
                 if *linked_handle == *handle && *client != pid {
                     deaths.push(DeathNotification {
@@ -255,13 +254,17 @@ impl BinderBroker {
             }
         }
         if self.deaths.len() + deaths.len() > MAX_BINDER_DEATHS {
-            return bail(format!("binder broker has reached its {MAX_BINDER_DEATHS}-death-notification limit"));
+            return bail(format!(
+                "binder broker has reached its {MAX_BINDER_DEATHS}-death-notification limit"
+            ));
         }
         self.services.retain(|_, service| service.owner != pid);
         self.names.retain(|_, handle| !dying_handles.contains(handle));
-        self.links.retain(|(client, handle)| *client != pid && !dying_handles.contains(handle));
+        self.links
+            .retain(|(client, handle)| *client != pid && !dying_handles.contains(handle));
         self.incoming.retain(|transaction| transaction.from != pid && transaction.to != pid);
-        self.in_flight.retain(|transaction| transaction.from != pid && transaction.to != pid);
+        self.in_flight
+            .retain(|transaction| transaction.from != pid && transaction.to != pid);
         self.replies.retain(|reply| reply.from != pid && reply.to != pid);
         self.deaths.retain(|notification| notification.to != pid);
         self.deaths.extend(deaths.iter().cloned());
@@ -350,3 +353,4 @@ mod tests {
         assert!(broker.link_to_death(20, handle).is_ok());
     }
 }
+
