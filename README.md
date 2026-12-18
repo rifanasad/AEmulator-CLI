@@ -299,7 +299,14 @@ suite to 259 tests: `mmap` refuses an unimplemented flag with `-EOPNOTSUPP` and 
 while Android's `MAP_STACK`, `MAP_NORESERVE`, `MAP_POPULATE` and `MAP_FIXED_NOREPLACE` are accepted —
 `MAP_FIXED_NOREPLACE` keeps a live range and reports `-EEXIST` rather than replacing it. `MAP_SYNC`,
 `MAP_SHARED_VALIDATE` and `MAP_UNINITIALIZED` stay refused so a guest can tell a supported mapping from a guessed
-one, and every E3-E6 guest still passes on the same run.
+one, and every E3-E6 guest still passes on the same run. `sigaltstack` is green in run
+[50330727325](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50330727325) at commit `4cfcd06`, bringing the
+suite to 261 tests: the 24-byte `stack_t` is read and written field by field so a truncated struct is `EFAULT`, the
+flag word is validated against the two flags Linux accepts, a new stack must reach the AArch64 `MINSIGSTKSZ` size,
+`SS_ONSTACK` is refused on a new request, and the old stack is written before the new one is validated the way the
+kernel does. The recorded range is reported back verbatim, so snapshot files become `AUEMSNP` version 7 carrying base,
+size and flags per thread. This surface delivers no signals, so no handler runs on the recorded stack and the request
+exists only for a guest to observe its own setting.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

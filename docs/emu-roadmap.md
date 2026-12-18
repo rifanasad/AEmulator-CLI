@@ -244,6 +244,14 @@ akan menjadi kernel yang benar.
   mempertahankan range yang sudah hidup dan melaporkan `-EEXIST` alih-alih menggantinya. `MAP_SYNC`,
   `MAP_SHARED_VALIDATE`, dan `MAP_UNINITIALIZED` tetap ditolak supaya guest dapat membedakan mapping yang didukung
   dari yang ditebak. Guest E3/E4/E5/E6 semuanya hijau pada run yang sama; total test 259, binary 3.108.424 byte.
+  `sigaltstack` (131) hijau pada run **50330727325** (commit `4cfcd06`): struct `stack_t` 24 byte dibaca dan
+  ditulis field demi field sehingga struct terpotong menjadi `EFAULT`, kata flag divalidasi terhadap dua flag yang
+  diterima Linux (`SS_ONSTACK`, `SS_DISABLE`), stack baru menuntut ukuran minimum AArch64 `MINSIGSTKSZ` (5.120 byte)
+  alih-alih ditebak, `SS_ONSTACK` ditolak pada request baru, dan stack lama ditulis sebelum request baru divalidasi
+  seperti kernel. Range yang direkam dilaporkan kembali verbatim pada pemanggil berikutnya; snapshot file menjadi
+  `AUEMSNP` versi 7 dengan base, size, dan flags per thread, sementara versi 0–6, 8, `u32::MAX` tetap ditolak.
+  Permukaan ini tidak mengirim sinyal, jadi tidak ada handler yang berjalan di stack yang direkam — request ada
+  agar guest dapat mengamati pengaturannya sendiri; total test 261, binary 3.109.704 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
