@@ -3408,7 +3408,7 @@ mod tests {
         let write_record = |machine: &mut Machine, value: u64| {
             machine.mem.write_u64(0x3000, value).unwrap();
         };
-        let mut call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
             machine.regs.set_x(8, number);
             for (index, value) in arguments.into_iter().enumerate() {
                 machine.regs.set_x(index as u8, value);
@@ -3550,17 +3550,17 @@ mod tests {
             assert_eq!(expected, u64::from_le_bytes(bytes), "semaphore mode hands out one unit per read");
         }
         assert_eq!(
-            (-EAGAIN) as i64,
+            -EAGAIN,
             state.read(&mut bytes),
             "an empty semaphore counter answers EAGAIN"
         );
-        assert_eq!((-EINVAL) as i64, state.read(&mut [0u8; 4]), "a short record is EINVAL");
-        assert_eq!((-EINVAL) as i64, state.write(&[0; 7]), "a write must be exactly eight bytes");
+        assert_eq!(-EINVAL, state.read(&mut [0u8; 4]), "a short record is EINVAL");
+        assert_eq!(-EINVAL, state.write(&[0; 7]), "a write must be exactly eight bytes");
         assert_eq!(8, state.write(&1u64.to_le_bytes()));
         assert_eq!(8, state.read(&mut bytes));
         assert_eq!(1, u64::from_le_bytes(bytes));
         assert_eq!(8, state.write(&(u64::MAX - 1).to_le_bytes()));
-        assert_eq!((-EAGAIN) as i64, state.write(&2u64.to_le_bytes()), "a sum past u64::MAX is refused");
+        assert_eq!(-EAGAIN, state.write(&2u64.to_le_bytes()), "a sum past u64::MAX is refused");
         assert_eq!(8, state.write(&0u64.to_le_bytes()), "writing zero adds nothing but is accepted");
     }
 
