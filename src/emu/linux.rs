@@ -3217,6 +3217,7 @@ mod tests {
 
         // The answer is deterministic: a second call writes the same bytes over a cleared buffer.
         machine.mem.initialize(0x3000, &[0xAA; UTSNAME_TOTAL_BYTES]).unwrap();
+        machine.regs.set_x(0, 0x3000);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
         assert_eq!(b"Linux", &field(&machine, 0)[..5]);
