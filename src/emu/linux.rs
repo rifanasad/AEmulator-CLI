@@ -24,6 +24,9 @@ use crate::error::{bail, Error, Result};
 use std::collections::{BTreeMap, HashMap};
 
 pub const NR_EVENTFD2: u64 = 19;
+pub const NR_EPOLL_CREATE1: u64 = 20;
+pub const NR_EPOLL_CTL: u64 = 21;
+pub const NR_EPOLL_PWAIT: u64 = 22;
 pub const NR_IOCTL: u64 = 29;
 pub const NR_OPENAT: u64 = 56;
 pub const NR_CLOSE: u64 = 57;
@@ -211,6 +214,11 @@ pub trait Host {
     fn eventfd_read(&mut self, fd: u64, buffer: &mut [u8]) -> i64;
     /// Adds one `eventfd` record through the counter ABI, returning the byte count or a negative errno.
     fn eventfd_write(&mut self, fd: u64, bytes: &[u8]) -> i64;
+    /// Allocates one `epoll_create1` descriptor whose interest list lives in the device bus.
+    fn create_epfd(&mut self) -> i64;
+    /// The readiness this host can prove for one descriptor it owns, or `-EOPNOTSUPP` for a stream only a real poll
+    /// could measure. Eventfd counters and in-memory files are answerable; a host stdio stream is not.
+    fn poll_ready(&mut self, fd: u64) -> Result<u32, i64>;
 }
 
 /// Mutable syscall-side state: program break, anonymous-mapping bump allocator, and the cooperative thread table.
@@ -1010,6 +1018,33 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             let result = host.create_eventfd(arg(0), arg(1));
             machine.regs.set_x(0, result as u64);
         }
+        NR_EPOLL_CREATE1 => {
+            let result = if epoll_create_flags(arg(0)).is_err() {
+                -EINVAL
+            } else {
+                let fd = host.create_epfd();
+                if fd >= 0 {
+                    let region = host.device_entry(fd as u64).and_then(|entry| entry.region()).unwrap_or(0) as u64;
+                    if machine.devices.ensure_epoll(region).is_err() {
+                        host.close(fd as u64); // the instance was never created, so the lease goes back
+                        -ENOSPC
+                    } else {
+                        fd
+                    }
+                } else {
+                    fd
+                }
+            };
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_EPOLL_CTL => {
+            let result = epoll_ctl(machine, host, arg(0), arg(1), arg(2), arg(3))?;
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_EPOLL_PWAIT => {
+            let result = epoll_pwait(machine, host, arg(0), arg(1), arg(2), arg(3), arg(4), arg(5))?;
+            machine.regs.set_x(0, result as u64);
+        }
         NR_IOCTL => {
             let result = ioctl(machine, host, state, arg(0), arg(1), arg(2));
             machine.regs.set_x(0, result as u64);
@@ -1091,6 +1126,8 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
     match entry.kind() {
         // The kernel attaches noop_llseek to an eventfd, so a seek reports the unchanged position instead of ESPIPE.
         DeviceKind::EventFd => 0,
+        // An epoll instance has no llseek at all, so the kernel answers ESPIPE for a seek on it.
+        DeviceKind::Epoll => (-ESPIPE) as u64,
         DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Binder => (-ESPIPE) as u64,
         DeviceKind::Ashmem => {
             let length = match i64::try_from(machine.devices.ashmem_region(entry.region().unwrap_or(0)).size()) {
@@ -1155,6 +1192,9 @@ fn device_write<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState
     if entry.kind() == DeviceKind::EventFd {
         return host.eventfd_write(fd, bytes);
     }
+    if entry.kind() == DeviceKind::Epoll {
+        return -EINVAL; // an epoll instance carries event records, not stream data
+    }
     if entry.kind() == DeviceKind::Framebuffer && sync_framebuffer_shares(machine, state).is_err() {
         return -EFAULT;
     }
@@ -1181,6 +1221,9 @@ fn device_read<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState,
     }
     if entry.kind() == DeviceKind::EventFd {
         return host.eventfd_read(fd, buffer);
+    }
+    if entry.kind() == DeviceKind::Epoll {
+        return -EINVAL; // an epoll instance carries event records, not stream data
     }
     if entry.kind() == DeviceKind::Framebuffer && sync_framebuffer_shares(machine, state).is_err() {
         return -EFAULT;
@@ -1266,8 +1309,9 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
                 DeviceKind::Ashmem => machine.devices.ashmem_region(entry.region().unwrap_or(0)).size(),
                 // The kernel builds an eventfd on an anonymous inode, so it reports a regular file with an empty size.
                 DeviceKind::EventFd => 0,
+                DeviceKind::Epoll => 0,
             };
-            let mode = if entry.kind() == DeviceKind::EventFd {
+            let mode = if matches!(entry.kind(), DeviceKind::EventFd | DeviceKind::Epoll) {
                 0o100600u32
             } else {
                 0o020620u32
@@ -1325,7 +1369,7 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u
         DeviceKind::Input => input_ioctl(machine, request, argument),
         DeviceKind::Ashmem => ashmem_ioctl(machine, state, entry, request, argument),
         DeviceKind::Binder => binder_ioctl(machine, request, argument),
-        DeviceKind::Console | DeviceKind::Properties | DeviceKind::EventFd => -ENOTTY,
+        DeviceKind::Console | DeviceKind::Properties | DeviceKind::EventFd | DeviceKind::Epoll => -ENOTTY,
     }
 }
 
@@ -1683,6 +1727,208 @@ fn prctl(machine: &mut Machine, state: &mut LinuxState, option: u64, values: [u6
 /// field, so a single descriptor can act as any pid and read or close another pid's queues. The kernel binder driver
 /// keeps that mapping, so a per-descriptor owner table is the documented gap this surface must close before it may
 /// claim process isolation.
+/// Validates the flag word of `epoll_create1`. The kernel accepts only `EPOLL_CLOEXEC`.
+pub fn epoll_create_flags(flags: u64) -> Result<()> {
+    if flags & !crate::emu::device::EPOLL_CLOEXEC != 0 {
+        return bail(format!("epoll create flags {flags:#x} are outside the EPOLL create flag set"));
+    }
+    Ok(())
+}
+
+/// Reads one 16-byte `struct epoll_event`, returning the u32 mask and the u64 data token. The whole record must be
+/// readable so a truncated struct is `EFAULT` rather than a zero-filled guess.
+fn read_epoll_event(machine: &mut Machine, argument: u64) -> Result<(u32, u64)> {
+    let events = machine.mem.read_u32(argument).map_err(|_| Error::new("epoll event mask is unreadable"))?;
+    let data = machine
+        .mem
+        .read_u64(argument + crate::emu::device::EPOLL_EVENT_DATA_OFFSET as u64)
+        .map_err(|_| Error::new("epoll event data is unreadable"))?;
+    Ok((events, data))
+}
+
+/// The `epoll_ctl` validation and mutation table, following the kernel's `do_epoll_ctl_file` ordering: the event
+/// record is read first for any op but `DEL`, then the descriptors, then the epoll-specific refusals, and only then
+/// the opcode itself. Every request the bounded surface cannot honour is refused with the errno a guest can act on
+/// instead of a faked success.
+fn epoll_ctl<H: Host>(machine: &mut Machine, host: &mut H, epfd: u64, op: u64, fd: u64, event: u64) -> Result<i64> {
+    // The kernel reads the record for every op other than DEL before it looks at the descriptors.
+    let (events, data) = if op != crate::emu::device::EPOLL_CTL_DEL {
+        match read_epoll_event(machine, event) {
+            Ok((events, data)) => (events & !crate::emu::device::EPOLLWAKEUP, data),
+            Err(_) => return Ok(-EFAULT),
+        }
+    } else {
+        (0, 0)
+    };
+    let Some(ep_entry) = host.device_entry(epfd) else {
+        return Ok(-EBADF);
+    };
+    if host.device_entry(fd).is_none() && host.fd_kind(fd) == FdKind::Missing {
+        return Ok(-EBADF);
+    }
+    if ep_entry.kind() != DeviceKind::Epoll {
+        return Ok(-EINVAL); // the descriptor must itself be an epoll instance
+    }
+    if epfd == fd {
+        return Ok(-EINVAL); // the kernel refuses an epoll fd registered inside itself
+    }
+    if events & crate::emu::device::EPOLLEXCLUSIVE != 0 {
+        // An exclusive wakeup queue is the one behaviour this surface does not implement.
+        return Ok(-EINVAL);
+    }
+    if host.device_entry(fd).is_some_and(|entry| entry.kind() == DeviceKind::Epoll) {
+        // Nested epoll dispatch is out of scope, so a nested registration is refused loudly.
+        return Ok(-EINVAL);
+    }
+    if op != crate::emu::device::EPOLL_CTL_ADD && op != crate::emu::device::EPOLL_CTL_DEL && op != crate::emu::device::EPOLL_CTL_MOD {
+        return Ok(-EINVAL);
+    }
+    let region = ep_entry
+        .region()
+        .ok_or_else(|| Error::new("an epoll descriptor must carry an instance region"))?;
+    let state = machine.devices.epoll_mut(region as u64);
+    match op {
+        crate::emu::device::EPOLL_CTL_ADD => {
+            if state.interest(fd).is_some() {
+                return Ok(-EEXIST);
+            }
+            match state.add(fd, events, data) {
+                Ok(()) => Ok(0),
+                Err(_) => Ok(-ENOSPC),
+            }
+        }
+        crate::emu::device::EPOLL_CTL_DEL => {
+            if state.remove(fd) {
+                Ok(0)
+            } else {
+                Ok(-ENOENT)
+            }
+        }
+        _ => match state.interest_mut(fd) {
+            Some(interest) => {
+                interest.events = events;
+                interest.data = data;
+                interest.oneshot_spent = false; // a MOD request re-arms a disarmed one-shot interest
+                Ok(0)
+            }
+            None => Ok(-ENOENT),
+        },
+    }
+}
+
+/// Returns `true` when the whole `[address, address + length)` range is writable, which is the `access_ok`
+/// pre-flight `epoll_pwait` performs before it copies a single record.
+fn guest_range_writable(machine: &Machine, address: u64, length: u64) -> bool {
+    let mut cursor = address;
+    let end = address.wrapping_add(length);
+    while cursor < end {
+        let page = crate::emu::memory::PAGE_SIZE;
+        let mut page_end = (cursor & !(page - 1)) + page;
+        if page_end > end {
+            page_end = end;
+        }
+        if !machine.mem.is_mapped(cursor, WRITE) {
+            return false;
+        }
+        if page_end <= cursor {
+            return false;
+        }
+        cursor = page_end;
+    }
+    true
+}
+
+/// The `epoll_pwait` wait itself. The surface answers an immediate poll: a blocking or timed wait cannot park a
+/// guest thread, so only `timeout == 0` is honoured and any other timeout is `EOPNOTSUPP`. A signal mask is
+/// validated the way the kernel does and then refused, because no signal is ever delivered.
+fn epoll_pwait<H: Host>(
+    machine: &mut Machine,
+    host: &mut H,
+    epfd: u64,
+    events: u64,
+    maxevents: u64,
+    timeout: u64,
+    sigmask: u64,
+    sigsetsize: u64,
+) -> Result<i64> {
+    if sigmask != 0 {
+        if sigsetsize != crate::emu::device::SIGSET_BYTES as u64 {
+            return Ok(-EINVAL);
+        }
+        if !guest_range_writable(machine, sigmask, sigsetsize) {
+            return Ok(-EFAULT);
+        }
+        return Ok(-EOPNOTSUPP); // no signal delivery, so no mask can be applied during a wait
+    }
+    let Some(ep_entry) = host.device_entry(epfd) else {
+        return Ok(-EBADF);
+    };
+    if ep_entry.kind() != DeviceKind::Epoll {
+        return Ok(-EINVAL);
+    }
+    let region = ep_entry
+        .region()
+        .ok_or_else(|| Error::new("an epoll descriptor must carry an instance region"))?;
+    // The kernel reads maxevents as an int, so a value above i32::MAX arrives negative and is refused.
+    let maxevents = match i32::try_from(maxevents) {
+        Ok(value) if value > 0 => value as usize,
+        _ => return Ok(-EINVAL),
+    };
+    if maxevents > crate::emu::device::MAX_EPOLL_INTERESTS {
+        return Ok(-EINVAL); // the bounded interest list caps what one call can report
+    }
+    let length = (maxevents * crate::emu::device::EPOLL_EVENT_BYTES) as u64;
+    if !guest_range_writable(machine, events, length) {
+        return Ok(-EFAULT);
+    }
+    // A negative or positive timeout would park a guest thread the scheduler cannot wake.
+    if i32::try_from(timeout).map(|value| value != 0).unwrap_or(true) {
+        return Ok(-EOPNOTSUPP);
+    }
+    let mut reported = 0usize;
+    let mut records = Vec::new();
+    for interest in machine.devices.epoll(region).interests().to_vec() {
+        if reported >= maxevents {
+            break;
+        }
+        if interest.oneshot_spent {
+            continue; // an EPOLLONESHOT interest stays disarmed until it is modified again
+        }
+        let ready = match host.device_entry(interest.fd) {
+            Some(entry) => match entry.kind() {
+                DeviceKind::EventFd => host.poll_ready(interest.fd).unwrap_or(0),
+                _ => machine.devices.ready_mask(&entry),
+            },
+            None => host.poll_ready(interest.fd).unwrap_or(0),
+        };
+        let mask = ready & (interest.events | crate::emu::device::EPOLLERR | crate::emu::device::EPOLLHUP);
+        if mask == 0 {
+            continue;
+        }
+        records.push((interest.fd, mask, interest.data));
+        reported += 1;
+    }
+    for (fd, mask, data) in &records {
+        if let Some(interest) = machine.devices.epoll_mut(region).interest_mut(*fd) {
+            if interest.events & crate::emu::device::EPOLLONESHOT != 0 {
+                interest.oneshot_spent = true;
+            }
+        }
+    }
+    for (index, (_, mask, data)) in records.iter().enumerate() {
+        let record = events + (index * crate::emu::device::EPOLL_EVENT_BYTES) as u64;
+        if machine.mem.write_u32(record, *mask).is_err()
+            || machine
+                .mem
+                .write_u64(record + crate::emu::device::EPOLL_EVENT_DATA_OFFSET as u64, *data)
+                .is_err()
+        {
+            return Ok(-EFAULT);
+        }
+    }
+    Ok(reported as i64)
+}
+
 fn binder_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
     match request {
         BINDER_REGISTER => {
@@ -2254,6 +2500,7 @@ impl StdHost {
             eventfds: BTreeMap::new(),
             fds: FdAllocator::new(),
             next_ashmem_region: 0,
+            next_epoll_region: 0,
         }
     }
 }
@@ -2296,6 +2543,25 @@ fn open_eventfd(
     };
     devices.insert(fd, DeviceEntry::new(DeviceKind::EventFd, DeviceAccess::ReadWrite));
     eventfds.insert(fd, crate::emu::device::EventFdState::new(initial, parsed));
+    fd as i64
+}
+
+/// Allocates one `epoll_create1` descriptor on a host. The interest list lives in the device bus, so the host only
+/// binds a read/write lease to a fresh instance region; the syscall layer creates the instance itself.
+fn open_epfd(devices: &mut HashMap<u64, DeviceEntry>, fds: &mut FdAllocator, next_region: &mut usize) -> i64 {
+    if *next_region >= crate::emu::device::MAX_EPOLL_INSTANCES {
+        return -ENOSPC;
+    }
+    let fd = match fds.allocate() {
+        Ok(fd) => fd,
+        Err(_) => return -ENOMEM,
+    };
+    let region = *next_region as u64;
+    *next_region += 1;
+    devices.insert(
+        fd,
+        DeviceEntry::with_region(DeviceKind::Epoll, DeviceAccess::ReadWrite, region as usize),
+    );
     fd as i64
 }
 
@@ -2481,6 +2747,27 @@ impl Host for StdHost {
             None => -EBADF,
         }
     }
+    fn create_epfd(&mut self) -> i64 {
+        open_epfd(&mut self.devices, &mut self.fds, &mut self.next_epoll_region)
+    }
+
+    fn poll_ready(&mut self, fd: u64) -> Result<u32, i64> {
+        // An eventfd counter answers both sides of the readiness question exactly like the kernel's eventfd_poll.
+        if let Some(state) = self.eventfds.get(&fd) {
+            let mut mask = 0;
+            if state.counter() > 0 {
+                mask |= crate::emu::device::EPOLLIN | crate::emu::device::EPOLLRDNORM;
+            }
+            if state.counter() == u64::MAX {
+                mask |= crate::emu::device::EPOLLERR;
+            }
+            if state.counter() < u64::MAX {
+                mask |= crate::emu::device::EPOLLOUT | crate::emu::device::EPOLLWRNORM;
+            }
+            return Ok(mask);
+        }
+        Err(-EOPNOTSUPP)
+    }
 }
 
 /// An in-memory host for tests and embedding: files are byte vectors, writes are captured, stdin is scripted.
@@ -2495,6 +2782,7 @@ pub struct MemoryHost {
     devices: HashMap<u64, DeviceEntry>,
     fds: FdAllocator,
     next_ashmem_region: usize,
+    next_epoll_region: usize,
 }
 
 impl MemoryHost {
@@ -2701,6 +2989,46 @@ impl Host for MemoryHost {
             Some(state) => state.write(bytes),
             None => -EBADF,
         }
+    }
+    fn create_epfd(&mut self) -> i64 {
+        open_epfd(&mut self.devices, &mut self.fds, &mut self.next_epoll_region)
+    }
+
+    fn poll_ready(&mut self, fd: u64) -> Result<u32, i64> {
+        if let Some(state) = self.eventfds.get(&fd) {
+            let mut mask = 0;
+            if state.counter() > 0 {
+                mask |= crate::emu::device::EPOLLIN | crate::emu::device::EPOLLRDNORM;
+            }
+            if state.counter() == u64::MAX {
+                mask |= crate::emu::device::EPOLLERR;
+            }
+            if state.counter() < u64::MAX {
+                mask |= crate::emu::device::EPOLLOUT | crate::emu::device::EPOLLWRNORM;
+            }
+            return Ok(mask);
+        }
+        if fd == 0 {
+            return Ok(if self.stdin_position < self.stdin.len() {
+                crate::emu::device::EPOLLIN | crate::emu::device::EPOLLRDNORM
+            } else {
+                0
+            });
+        }
+        if fd <= 2 {
+            return Ok(crate::emu::device::EPOLLOUT | crate::emu::device::EPOLLWRNORM);
+        }
+        let Some((path, slot)) = self.open.get(&fd) else {
+            return Err(-EOPNOTSUPP);
+        };
+        let Some(contents) = self.files.get(path) else {
+            return Err(-EOPNOTSUPP);
+        };
+        let mut mask = crate::emu::device::EPOLLOUT | crate::emu::device::EPOLLWRNORM;
+        if *slot < contents.len() {
+            mask |= crate::emu::device::EPOLLIN | crate::emu::device::EPOLLRDNORM;
+        }
+        Ok(mask)
     }
 }
 
@@ -3558,6 +3886,501 @@ mod tests {
         assert_eq!(8, state.write(&(u64::MAX - 1).to_le_bytes()));
         assert_eq!(-EAGAIN, state.write(&2u64.to_le_bytes()), "a sum past u64::MAX is refused");
         assert_eq!(8, state.write(&0u64.to_le_bytes()), "writing zero adds nothing but is accepted");
+    }
+
+    #[test]
+    fn epoll_create1_rejects_unknown_flags_and_binds_one_instance() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
+            machine.regs.set_x(8, number);
+            for (index, value) in arguments.into_iter().enumerate() {
+                machine.regs.set_x(index as u8, value);
+            }
+            handle_syscall(machine, host, state).unwrap();
+            machine.regs.x(0)
+        };
+
+        // Only EPOLL_CLOEXEC is a legal create flag; the kernel answers EINVAL for anything else.
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CREATE1, [0x1, 0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CREATE1, [0x800, 0, 0, 0, 0, 0])
+        );
+        let epfd = call(&mut machine, &mut host, &mut state, NR_EPOLL_CREATE1, [0x80000, 0, 0, 0, 0, 0]);
+        assert_eq!(3, epfd, "the first descriptor of a fresh host is 3");
+        let second = call(&mut machine, &mut host, &mut state, NR_EPOLL_CREATE1, [0, 0, 0, 0, 0, 0]);
+        assert_eq!(4, second, "each instance takes its own descriptor");
+        assert_eq!(2, machine.devices.epolls.len());
+
+        // An epoll instance is an anonymous inode with no stream data path.
+        machine.regs.set_x(8, NR_FSTAT);
+        machine.regs.set_x(0, epfd);
+        machine.regs.set_x(1, 0x3000);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        assert_eq!(0o100600, machine.mem.read_u32(0x3000 + 16).unwrap());
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, NR_READ, [epfd, 0x3000, 8, 0, 0, 0])
+        );
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, NR_WRITE, [epfd, 0x3000, 8, 0, 0, 0])
+        );
+        assert_eq!(
+            (-ESPIPE) as u64,
+            call(&mut machine, &mut host, &mut state, NR_LSEEK, [epfd, 0, 0, 0, 0, 0])
+        );
+    }
+
+    #[test]
+    fn epoll_ctl_validates_the_request_exactly_like_the_kernel() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        let open_eventfd = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, value: u64| -> u64 {
+            machine.regs.set_x(8, NR_EVENTFD2);
+            machine.regs.set_x(0, value);
+            machine.regs.set_x(1, crate::emu::device::EFD_NONBLOCK);
+            handle_syscall(machine, host, state).unwrap();
+            machine.regs.x(0)
+        };
+        let write_event = |machine: &mut Machine, address: u64, events: u32, data: u64| {
+            machine.mem.write_u32(address, events).unwrap();
+            machine.mem.write_u64(address + 8, data).unwrap();
+        };
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
+            machine.regs.set_x(8, number);
+            for (index, value) in arguments.into_iter().enumerate() {
+                machine.regs.set_x(index as u8, value);
+            }
+            handle_syscall(machine, host, state).unwrap();
+            machine.regs.x(0)
+        };
+
+        let epfd = call(&mut machine, &mut host, &mut state, NR_EPOLL_CREATE1, [0, 0, 0, 0, 0, 0]);
+        let eventfd = open_eventfd(&mut machine, &mut host, &mut state, 0);
+
+        // A truncated event record is EFAULT before any descriptor is inspected, like the kernel's copy_from_user.
+        write_event(&mut machine, 0x3000, crate::emu::device::EPOLLIN, 0x51);
+        assert_eq!(
+            (-EFAULT) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3ff0])
+        );
+        // An unknown opcode is EINVAL only after the descriptor checks pass.
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 7, eventfd, 0x3000])
+        );
+        // A dead descriptor is EBADF, and a non-epoll epfd is EINVAL.
+        assert_eq!(
+            (-EBADF) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, 999, 0x3000])
+        );
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [eventfd, 1, epfd, 0x3000])
+        );
+        // Registering an epoll inside an epoll is refused: nested dispatch is out of scope.
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, epfd, 0x3000])
+        );
+        // EPOLLEXCLUSIVE needs an exclusive wakeup queue the surface does not implement.
+        write_event(
+            &mut machine,
+            0x3000,
+            crate::emu::device::EPOLLIN | crate::emu::device::EPOLLEXCLUSIVE,
+            0x51,
+        );
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+        );
+
+        // A plain add, a duplicate add, a missing del, and a successful del follow the kernel table.
+        write_event(&mut machine, 0x3000, crate::emu::device::EPOLLIN, 0x51);
+        assert_eq!(
+            0,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+        );
+        assert_eq!(
+            (-EEXIST) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+        );
+        assert_eq!(
+            (-ENOENT) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd + 9, 0x3000])
+        );
+        assert_eq!(
+            (-ENOENT) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [3, 2, eventfd, 0x3000])
+        );
+        assert_eq!(
+            0,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0x3000])
+        );
+        assert_eq!(
+            (-ENOENT) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0x3000])
+        );
+
+        // A DEL request ignores the event pointer entirely, so a dead one is fine.
+        write_event(&mut machine, 0x3000, crate::emu::device::EPOLLIN, 0x51);
+        assert_eq!(
+            0,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+        );
+        assert_eq!(
+            0,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0xdead_0000])
+        );
+
+        // The interest list is bounded, and the 257th add is refused with ENOSPC.
+        for index in 0..crate::emu::device::MAX_EPOLL_INTERESTS {
+            let fd = 100 + index as u64;
+            host.devices.insert(fd, DeviceEntry::new(DeviceKind::Console, DeviceAccess::ReadOnly));
+            assert_eq!(
+                0,
+                call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, fd, 0x3000]),
+                "interest {index} is inside the bound"
+            );
+        }
+        host.devices
+            .insert(9999, DeviceEntry::new(DeviceKind::Console, DeviceAccess::ReadOnly));
+        assert_eq!(
+            (-ENOSPC) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, 9999, 0x3000])
+        );
+    }
+
+    #[test]
+    fn epoll_pwait_reports_the_ready_interests_and_refuses_a_wait() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
+            machine.regs.set_x(8, number);
+            for (index, value) in arguments.into_iter().enumerate() {
+                machine.regs.set_x(index as u8, value);
+            }
+            handle_syscall(machine, host, state).unwrap();
+            machine.regs.x(0)
+        };
+        let write_event = |machine: &mut Machine, address: u64, events: u32, data: u64| {
+            machine.mem.write_u32(address, events).unwrap();
+            machine.mem.write_u64(address + 8, data).unwrap();
+        };
+
+        let epfd = call(&mut machine, &mut host, &mut state, NR_EPOLL_CREATE1, [0, 0, 0, 0, 0, 0]);
+        let eventfd = call(
+            &mut machine,
+            &mut host,
+            &mut state,
+            NR_EVENTFD2,
+            [3, crate::emu::device::EFD_NONBLOCK, 0, 0, 0, 0],
+        );
+        write_event(&mut machine, 0x3000, crate::emu::device::EPOLLIN, 0x71);
+        assert_eq!(
+            0,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+        );
+
+        // An immediate poll reports one record: the 16-byte layout with the mask at 0 and the data token at 8.
+        machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
+        assert_eq!(
+            1,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, 0, 0, 0]
+            )
+        );
+        assert_eq!(
+            crate::emu::device::EPOLLIN,
+            machine.mem.read_u32(0x6000).unwrap(),
+            "the eventfd counter is non-empty"
+        );
+        assert_eq!(0x71, machine.mem.read_u64(0x6000 + 8).unwrap(), "the data token round-trips");
+
+        // Draining the counter makes the level query quiet, which is what a level-triggered poll needs.
+        assert_eq!(
+            8,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_READ,
+                [eventfd, 0x7000, 8, 0, 0, 0]
+            )
+        );
+        machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
+        assert_eq!(
+            0,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, 0, 0, 0]
+            )
+        );
+
+        // A blocking or timed wait cannot park a guest thread, and a wrong signal mask size is EINVAL.
+        assert_eq!(
+            (-EOPNOTSUPP) as u64,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, -1i64 as u64, 0, 0]
+            )
+        );
+        assert_eq!(
+            (-EOPNOTSUPP) as u64,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, 5, 0, 0]
+            )
+        );
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, 0, 0x3000, 64]
+            )
+        );
+        // A zero or negative maxevents is EINVAL, and a short events buffer is EFAULT.
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 0, 0, 0, 0]
+            )
+        );
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, -1i64 as u64, 0, 0, 0]
+            )
+        );
+        assert_eq!(
+            (-EFAULT) as u64,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x3000 + 0x1000 - 16, 1, 0, 0, 0]
+            )
+        );
+        // A non-epoll descriptor is EINVAL, and a dead one is EBADF.
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [eventfd, 0x6000, 4, 0, 0, 0]
+            )
+        );
+        assert_eq!(
+            (-EBADF) as u64,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [999, 0x6000, 4, 0, 0, 0]
+            )
+        );
+    }
+
+    #[test]
+    fn epoll_pwait_honours_oneshot_and_mod_rearms_it() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
+            machine.regs.set_x(8, number);
+            for (index, value) in arguments.into_iter().enumerate() {
+                machine.regs.set_x(index as u8, value);
+            }
+            handle_syscall(machine, host, state).unwrap();
+            machine.regs.x(0)
+        };
+        let write_event = |machine: &mut Machine, address: u64, events: u32, data: u64| {
+            machine.mem.write_u32(address, events).unwrap();
+            machine.mem.write_u64(address + 8, data).unwrap();
+        };
+
+        let epfd = call(&mut machine, &mut host, &mut state, NR_EPOLL_CREATE1, [0, 0, 0, 0, 0, 0]);
+        let eventfd = call(
+            &mut machine,
+            &mut host,
+            &mut state,
+            NR_EVENTFD2,
+            [2, crate::emu::device::EFD_NONBLOCK, 0, 0, 0, 0],
+        );
+        write_event(
+            &mut machine,
+            0x3000,
+            crate::emu::device::EPOLLIN | crate::emu::device::EPOLLONESHOT,
+            0x99,
+        );
+        assert_eq!(
+            0,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+        );
+        machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
+        assert_eq!(
+            1,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, 0, 0, 0]
+            ),
+            "a one-shot interest reports exactly once"
+        );
+        assert_eq!(
+            0,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, 0, 0, 0]
+            ),
+            "the disarmed interest stays quiet while the counter is still non-empty"
+        );
+        // A MOD request re-arms it, so the same counter reports again.
+        assert_eq!(
+            0,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 3, eventfd, 0x3000])
+        );
+        assert_eq!(
+            1,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, 0, 0, 0]
+            )
+        );
+    }
+
+    #[test]
+    fn epoll_state_and_readiness_survive_a_snapshot_round_trip() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        machine.mem.map(0x6000, 0x1000, READ | WRITE).unwrap();
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
+            machine.regs.set_x(8, number);
+            for (index, value) in arguments.into_iter().enumerate() {
+                machine.regs.set_x(index as u8, value);
+            }
+            handle_syscall(machine, host, state).unwrap();
+            machine.regs.x(0)
+        };
+
+        // The eventfd is created first so it takes descriptor 3, which is the descriptor the interest records.
+        let eventfd = call(
+            &mut machine,
+            &mut host,
+            &mut state,
+            NR_EVENTFD2,
+            [1, crate::emu::device::EFD_NONBLOCK, 0, 0, 0, 0],
+        );
+        let epfd = call(&mut machine, &mut host, &mut state, NR_EPOLL_CREATE1, [0, 0, 0, 0, 0, 0]);
+        assert_eq!(3, eventfd);
+        assert_eq!(4, epfd);
+        machine.mem.write_u32(0x3000, crate::emu::device::EPOLLIN).unwrap();
+        machine.mem.write_u64(0x3000 + 8, 0x33).unwrap();
+        assert_eq!(
+            0,
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_CTL,
+                [epfd, crate::emu::device::EPOLL_CTL_ADD, eventfd, 0x3000, 0, 0]
+            )
+        );
+
+        // A full core snapshot round-trips the interest list and the instance.
+        let snapshot = crate::emu::snapshot::CoreSnapshot::new(&machine, &state).unwrap();
+        let mut restored = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut restored_state = LinuxState::new(0);
+        snapshot
+            .restore(&mut restored, &mut restored_state)
+            .expect("a snapshot with an epoll instance restores");
+        assert_eq!(1, restored.devices.epolls.len());
+        let region = restored
+            .devices
+            .epolls
+            .keys()
+            .next()
+            .copied()
+            .expect("the restored instance keeps its region");
+        assert_eq!(1, restored.devices.epoll(region).interests().len());
+        assert_eq!(eventfd, restored.devices.epoll(region).interests()[0].fd());
+        assert_eq!(0x33, restored.devices.epoll(region).interests()[0].data());
+
+        // The restored instance is live: binding the same descriptor numbers on a fresh host and polling reports
+        // the non-empty counter, which proves the interest survived rather than being re-invented.
+        let mut restored_host = MemoryHost::new();
+        assert_eq!(eventfd, restored_host.create_eventfd(1, crate::emu::device::EFD_NONBLOCK));
+        restored_host.devices.insert(
+            epfd,
+            DeviceEntry::with_region(DeviceKind::Epoll, DeviceAccess::ReadWrite, region as usize),
+        );
+        let mut polled = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        polled.mem.map(0x6000, 0x1000, READ | WRITE).unwrap();
+        let mut polled_state = LinuxState::new(0);
+        assert_eq!(
+            1,
+            call(
+                &mut polled,
+                &mut restored_host,
+                &mut polled_state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, 0, 0, 0]
+            ),
+            "the restored interest polls the re-bound counter"
+        );
+        assert_eq!(crate::emu::device::EPOLLIN, polled.mem.read_u32(0x6000).unwrap());
+        assert_eq!(0x33, polled.mem.read_u64(0x6000 + 8).unwrap(), "the data token survived");
     }
 
     #[test]

@@ -24,7 +24,7 @@ pub const MAX_SNAPSHOT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SNAPSHOT_THREADS: usize = 1024;
 /// Snapshot file magic and format version; any other prefix is rejected before parsing state.
 pub const SNAPSHOT_FILE_MAGIC: [u8; 8] = *b"AUEMSNP1";
-pub const SNAPSHOT_FILE_VERSION: u32 = 7;
+pub const SNAPSHOT_FILE_VERSION: u32 = 8;
 /// A snapshot file carries the same bounded core bytes plus a small fixed header and length prefixes.
 pub const MAX_SNAPSHOT_FILE_BYTES: usize = MAX_SNAPSHOT_TOTAL_BYTES + 1024 * 1024;
 pub const MAX_SNAPSHOT_NAME_BYTES: usize = 64;
@@ -174,6 +174,17 @@ fn encode_devices(devices: &crate::emu::device::Devices, out: &mut Writer) -> Re
         out.bytes(region.data());
     }
     devices.binder.encode(out)?;
+    out.u32(devices.epolls.len() as u32);
+    for (region, state) in &devices.epolls {
+        out.u64(*region);
+        out.u32(state.interests().len() as u32);
+        for interest in state.interests() {
+            out.u64(interest.fd());
+            out.u32(interest.events());
+            out.u64(interest.data());
+            out.boolean(interest.oneshot_spent());
+        }
+    }
     Ok(())
 }
 
@@ -269,6 +280,43 @@ fn decode_devices(input: &mut Reader<'_>) -> Result<crate::emu::device::Devices>
         devices.ashmem_region_mut(region_id).replace_data(&ashmem_data)?;
     }
     devices.binder = crate::binder::BinderBroker::decode(input)?;
+
+    let epoll_count =
+        usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot epoll count exceeds the address space"))?;
+    if epoll_count > crate::emu::device::MAX_EPOLL_INSTANCES {
+        return bail(format!(
+            "snapshot has {epoll_count} epoll instances, exceeding the {}-instance limit",
+            crate::emu::device::MAX_EPOLL_INSTANCES
+        ));
+    }
+    let mut epolls = std::collections::BTreeMap::new();
+    for _ in 0..epoll_count {
+        let region = input.u64()?;
+        if epolls.contains_key(&region) {
+            return bail(format!("snapshot repeats epoll instance {region}"));
+        }
+        let mut state = crate::emu::device::EpollState::new();
+        let interest_count =
+            usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot epoll interest count exceeds the address space"))?;
+        if interest_count > crate::emu::device::MAX_EPOLL_INTERESTS {
+            return bail(format!(
+                "snapshot epoll instance has {interest_count} interests, exceeding the {}-interest limit",
+                crate::emu::device::MAX_EPOLL_INTERESTS
+            ));
+        }
+        for _ in 0..interest_count {
+            let fd = input.u64()?;
+            let events = input.u32()?;
+            let data = input.u64()?;
+            let oneshot_spent = input.boolean()?;
+            // add() rejects a duplicate descriptor, so a snapshot cannot smuggle one past the bound.
+            if state.add_snapshot(fd, events, data, oneshot_spent).is_err() {
+                return bail(format!("snapshot repeats epoll interest for fd {fd}"));
+            }
+        }
+        epolls.insert(region, state);
+    }
+    devices.epolls = epolls;
     Ok(devices)
 }
 
@@ -620,7 +668,7 @@ mod tests {
         file[4] ^= 0xFF;
         assert!(CoreSnapshot::from_bytes(&file).is_err(), "a foreign magic must not decode");
         file[4] ^= 0xFF;
-        for version in [0u32, 1, 2, 3, 4, 5, 6, 8, u32::MAX] {
+        for version in [0u32, 1, 2, 3, 4, 5, 6, 7, 9, u32::MAX] {
             file[8..12].copy_from_slice(&version.to_le_bytes());
             assert!(CoreSnapshot::from_bytes(&file).is_err(), "version {version} must not decode");
         }

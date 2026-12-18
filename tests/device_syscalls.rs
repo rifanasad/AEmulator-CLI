@@ -4,7 +4,8 @@
 //! exactly one byte.
 
 use aemu_cli::emu::device::{
-    DeviceKind, InputEvent, CONSOLE_PATH, EV_ABS, EV_FF, EV_KEY, EV_LED, EV_MSC, EV_REL, EV_SND, EV_SW, EV_SYN, FBIOGET_FSCREENINFO,
+    DeviceKind, InputEvent, CONSOLE_PATH, EPOLLIN, EPOLLOUT, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD, EV_ABS, EV_FF,
+    EV_KEY, EV_LED, EV_MSC, EV_REL, EV_SND, EV_SW, EV_SYN, FBIOGET_FSCREENINFO,
     FBIOGET_VSCREENINFO, FBIOPAN_DISPLAY, FBIOPUT_VSCREENINFO, FB_FIX_SCREENINFO_SIZE, FB_VAR_SCREENINFO_SIZE, FRAMEBUFFER_PATH,
     INPUT_PATH, PROPERTIES_PATH,
 };
@@ -17,7 +18,8 @@ use aemu_cli::emu::device::{
 };
 use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
 use aemu_cli::emu::linux::{
-    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT,
+    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_EPOLL_CREATE1, NR_EPOLL_CTL, NR_EPOLL_PWAIT,
+    NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT,
     NR_PREAD64, NR_READ, NR_READV, NR_WRITE, NR_WRITEV,
 };
 use aemu_cli::emu::machine::Machine;
@@ -2007,4 +2009,72 @@ fn binder_close_process_notifies_a_client_that_linked_to_another_owners_service_
     assert_eq!(b"solo", &name);
     write_binder_drain(&mut fixture, STAT_PAGE, 20, 1, STAT_PAGE + 64);
     assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_DEATHS, STAT_PAGE));
+}
+
+#[test]
+fn epoll_reports_device_readiness_the_guest_can_prove() {
+    let mut fixture = Fixture::new();
+    let console = fixture.guest_open(CONSOLE_PATH, AT_FDCWD, O_RDWR);
+    let epfd = fixture.syscall(NR_EPOLL_CREATE1, [0, 0, 0, 0, 0, 0]);
+    assert_eq!(3, console, "the console takes the first free descriptor");
+    assert_eq!(4, epfd, "the epoll instance takes the next one");
+    let request = |fixture: &mut Fixture, events: u32, data: u64| {
+        fixture.machine.mem.write_u32(INFO_PAGE, events).unwrap();
+        fixture.machine.mem.write_u64(INFO_PAGE + 8, data).unwrap();
+    };
+    let poll = |fixture: &mut Fixture| -> u64 {
+        fixture.machine.mem.initialize(STAT_PAGE, &[0xFF; 64]).unwrap();
+        fixture.syscall(NR_EPOLL_PWAIT, [epfd, STAT_PAGE, 4, 0, 0, 0])
+    };
+
+    // An empty console queue is not readable, so the poll reports nothing.
+    request(&mut fixture, EPOLLIN, 0x44);
+    assert_eq!(
+        0,
+        fixture.syscall(NR_EPOLL_CTL, [epfd, EPOLL_CTL_ADD, console, INFO_PAGE, 0, 0]),
+        "EPOLL_CTL_ADD registers the console descriptor"
+    );
+    assert_eq!(0, poll(&mut fixture), "an empty queue has no ready record");
+    assert_eq!(
+        (-EEXIST) as u64,
+        fixture.syscall(NR_EPOLL_CTL, [epfd, EPOLL_CTL_ADD, console, INFO_PAGE, 0, 0]),
+        "a duplicated descriptor is EEXIST"
+    );
+
+    // Pushed input makes the queue readable, and the level query reports it until it is drained.
+    fixture.machine.devices.console.push_input(b"ready").unwrap();
+    assert_eq!(1, poll(&mut fixture));
+    assert_eq!(EPOLLIN, fixture.machine.mem.read_u32(STAT_PAGE).unwrap(), "EPOLLIN is reported");
+    assert_eq!(0x44, fixture.machine.mem.read_u64(STAT_PAGE + 8).unwrap(), "the data token round-trips");
+    let (_, drained) = fixture.guest_read(console, 16);
+    assert_eq!(b"ready", drained.as_slice());
+    assert_eq!(0, poll(&mut fixture), "the drained queue is quiet again");
+
+    // Only the requested half is reported: an EPOLLOUT interest never fires for readable console data.
+    request(&mut fixture, EPOLLOUT, 0x45);
+    assert_eq!(0, fixture.syscall(NR_EPOLL_CTL, [epfd, EPOLL_CTL_MOD, console, INFO_PAGE, 0, 0]));
+    fixture.machine.devices.console.push_input(b"more").unwrap();
+    assert_eq!(0, poll(&mut fixture), "an EPOLLOUT-only interest stays silent for readable data");
+    request(&mut fixture, EPOLLIN, 0x46);
+    assert_eq!(0, fixture.syscall(NR_EPOLL_CTL, [epfd, EPOLL_CTL_MOD, console, INFO_PAGE, 0, 0]));
+    assert_eq!(1, poll(&mut fixture), "a MOD re-armed interest reports again");
+
+    // A delete after it is silent, and a second delete is ENOENT.
+    assert_eq!(0, fixture.syscall(NR_EPOLL_CTL, [epfd, EPOLL_CTL_DEL, console, INFO_PAGE, 0, 0]));
+    assert_eq!(
+        (-ENOENT) as u64,
+        fixture.syscall(NR_EPOLL_CTL, [epfd, EPOLL_CTL_DEL, console, INFO_PAGE, 0, 0])
+    );
+
+    // A host file's readiness follows its cursor, which exercises the host-side readiness path.
+    fixture.host.files.insert("data.bin".to_string(), b"abcd".to_vec());
+    let file = fixture.guest_open("data.bin", AT_FDCWD, O_RDONLY);
+    assert!(file > 0, "an in-memory host file opens");
+    request(&mut fixture, EPOLLIN, 0x47);
+    assert_eq!(
+        0,
+        fixture.syscall(NR_EPOLL_CTL, [epfd, EPOLL_CTL_ADD, file, INFO_PAGE, 0, 0]),
+        "a host file registers like any descriptor"
+    );
+    assert_eq!(1, poll(&mut fixture), "a file with bytes left is readable");
 }

@@ -770,6 +770,11 @@ impl EventFdState {
         8
     }
 
+    /// The current counter, which an epoll interest reads to answer `EPOLLIN` and `EPOLLOUT`.
+    pub const fn counter(&self) -> u64 {
+        self.counter
+    }
+
     /// Adds one record and returns the accepted length, or a negative errno. A record other than exactly eight
     /// bytes is `-EINVAL`, the `u64::MAX` sentinel value is `-EINVAL` like the kernel, and a sum that would pass
     /// `u64::MAX` is `-EAGAIN`.
@@ -786,6 +791,132 @@ impl EventFdState {
         }
         self.counter += value;
         8
+    }
+}
+
+/// `epoll_create1` accepts exactly one flag, and any other bit is `EINVAL` the way `do_epoll_create` refuses it.
+pub const EPOLL_CLOEXEC: u64 = 0x80000;
+/// The `epoll_ctl` opcodes from `include/uapi/linux/eventpoll.h`; any other opcode is `EINVAL`.
+pub const EPOLL_CTL_ADD: u64 = 1;
+pub const EPOLL_CTL_DEL: u64 = 2;
+pub const EPOLL_CTL_MOD: u64 = 3;
+/// The reported event bits. `EPOLLERR` and `EPOLLHUP` are always reportable for a descriptor whose data path has none.
+pub const EPOLLIN: u32 = 0x001;
+pub const EPOLLPRI: u32 = 0x002;
+pub const EPOLLOUT: u32 = 0x004;
+pub const EPOLLERR: u32 = 0x008;
+pub const EPOLLHUP: u32 = 0x010;
+pub const EPOLLRDNORM: u32 = 0x040;
+pub const EPOLLRDBAND: u32 = 0x080;
+pub const EPOLLWRNORM: u32 = 0x100;
+pub const EPOLLWRBAND: u32 = 0x200;
+pub const EPOLLRDHUP: u32 = 0x2_000;
+/// `EPOLLET` is answered as a level query, `EPOLLONESHOT` disarms an interest after one report, and `EPOLLWAKEUP`
+/// is stripped exactly as the kernel strips it from a caller without `CAP_BLOCK_SUSPEND`.
+pub const EPOLLET: u32 = 1 << 31;
+pub const EPOLLONESHOT: u32 = 1 << 30;
+pub const EPOLLWAKEUP: u32 = 1 << 29;
+/// `EPOLLEXCLUSIVE` needs an exclusive wakeup queue the bounded surface does not implement.
+pub const EPOLLEXCLUSIVE: u32 = 1 << 28;
+/// The AArch64 layout of `struct epoll_event`: the u32 mask at offset 0, four pad bytes, and the u64 data at 8.
+pub const EPOLL_EVENT_BYTES: usize = 16;
+pub const EPOLL_EVENT_DATA_OFFSET: usize = 8;
+/// The guests' `sigset_t` size, which `epoll_pwait` requires when a signal mask is passed.
+pub const SIGSET_BYTES: usize = 128;
+/// Bounded interest and instance limits that stand in for the kernel's `max_user_watches`.
+pub const MAX_EPOLL_INTERESTS: usize = 256;
+pub const MAX_EPOLL_INSTANCES: usize = 8;
+
+/// One registered interest: the descriptor, the requested mask after `EPOLLWAKEUP` is stripped, the guest's data
+/// token, and whether an `EPOLLONESHOT` report has disarmed it until the next `EPOLL_CTL_MOD`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpollInterest {
+    fd: u64,
+    events: u32,
+    data: u64,
+    oneshot_spent: bool,
+}
+
+impl EpollInterest {
+    pub const fn fd(&self) -> u64 {
+        self.fd
+    }
+
+    pub const fn events(&self) -> u32 {
+        self.events
+    }
+
+    pub const fn data(&self) -> u64 {
+        self.data
+    }
+
+    pub const fn oneshot_spent(&self) -> bool {
+        self.oneshot_spent
+    }
+}
+
+/// One epoll instance: its interest list in registration order, which is the order `epoll_pwait` reports.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EpollState {
+    interests: Vec<EpollInterest>,
+}
+
+impl EpollState {
+    pub const fn new() -> Self {
+        Self { interests: Vec::new() }
+    }
+
+    /// Restores one interest from a snapshot record. A snapshot that repeats a descriptor or fills the list is
+    /// refused instead of being silently truncated.
+    pub fn add_snapshot(&mut self, fd: u64, events: u32, data: u64, oneshot_spent: bool) -> Result<()> {
+        if self.interests.len() >= MAX_EPOLL_INTERESTS {
+            return bail(format!("epoll has reached its {MAX_EPOLL_INTERESTS}-interest limit"));
+        }
+        if self.interest(fd).is_some() {
+            return bail(format!("epoll interest for fd {fd} repeats"));
+        }
+        self.interests.push(EpollInterest {
+            fd,
+            events,
+            data,
+            oneshot_spent,
+        });
+        Ok(())
+    }
+
+    pub fn interests(&self) -> &[EpollInterest] {
+        &self.interests
+    }
+
+    pub fn interest(&self, fd: u64) -> Option<&EpollInterest> {
+        self.interests.iter().find(|interest| interest.fd == fd)
+    }
+
+    pub fn interest_mut(&mut self, fd: u64) -> Option<&mut EpollInterest> {
+        self.interests.iter_mut().find(|interest| interest.fd == fd)
+    }
+
+    /// Records a fresh interest, refusing a duplicate descriptor and a full list.
+    pub fn add(&mut self, fd: u64, events: u32, data: u64) -> Result<()> {
+        if self.interests.len() >= MAX_EPOLL_INTERESTS {
+            return bail(format!("epoll has reached its {MAX_EPOLL_INTERESTS}-interest limit"));
+        }
+        if self.interest(fd).is_some() {
+            return bail("that descriptor is already registered");
+        }
+        self.interests.push(EpollInterest {
+            fd,
+            events,
+            data,
+            oneshot_spent: false,
+        });
+        Ok(())
+    }
+
+    pub fn remove(&mut self, fd: u64) -> bool {
+        let before = self.interests.len();
+        self.interests.retain(|interest| interest.fd != fd);
+        self.interests.len() != before
     }
 }
 
@@ -926,6 +1057,8 @@ pub struct Devices {
     /// Independent ashmem regions keyed by the descriptor region id; id zero is always allocated.
     pub ashmem_regions: std::collections::BTreeMap<usize, AshmemRegion>,
     pub binder: crate::binder::BinderBroker,
+    /// Epoll instances keyed by the descriptor region id, each holding its bounded interest list.
+    pub epolls: std::collections::BTreeMap<u64, EpollState>,
 }
 
 impl Devices {
@@ -939,6 +1072,78 @@ impl Devices {
             input: InputDevice::new(),
             ashmem_regions,
             binder: crate::binder::BinderBroker::new(),
+        }
+    }
+
+    /// Creates an epoll instance on first use. Instance ids are bounded so descriptor allocation cannot grow without
+    /// limit, and a snapshot cannot invent a fresh instance beyond the bound.
+    pub fn ensure_epoll(&mut self, region: u64) -> Result<()> {
+        if self.epolls.contains_key(&region) {
+            return Ok(());
+        }
+        if self.epolls.len() >= MAX_EPOLL_INSTANCES {
+            return bail(format!("epoll has reached its {MAX_EPOLL_INSTANCES}-instance limit"));
+        }
+        self.epolls.insert(region, EpollState::new());
+        Ok(())
+    }
+
+    pub fn epoll(&self, region: u64) -> &EpollState {
+        self.epolls
+            .get(&region)
+            .expect("an epoll descriptor must refer to an allocated instance")
+    }
+
+    pub fn epoll_mut(&mut self, region: u64) -> &mut EpollState {
+        self.epolls
+            .get_mut(&region)
+            .expect("an epoll descriptor must refer to an allocated instance")
+    }
+
+    /// The readiness this device bus can prove for one descriptor, masked to what its data path can deliver.
+    /// Descriptors whose data path is permanently an error report `EPOLLERR` instead of a readiness the surface
+    /// cannot deliver; the eventfd counter and host files answer from their own host state.
+    pub fn ready_mask(&self, entry: &DeviceEntry) -> u32 {
+        match entry.kind {
+            DeviceKind::Console => {
+                if self.console.pending_input().is_empty() {
+                    0
+                } else {
+                    EPOLLIN | EPOLLRDNORM
+                }
+            }
+            DeviceKind::Input => {
+                if self.input.is_empty() {
+                    0
+                } else {
+                    EPOLLIN | EPOLLRDNORM | EPOLLPRI
+                }
+            }
+            DeviceKind::Framebuffer => {
+                let mut mask = EPOLLOUT | EPOLLWRNORM; // the framed data path accepts writes
+                if entry.offset < self.framebuffer.bytes().len() as u64 {
+                    mask |= EPOLLIN | EPOLLRDNORM;
+                }
+                mask
+            }
+            DeviceKind::Properties => {
+                let snapshot = self.properties.snapshot();
+                if entry.offset < snapshot.len() as u64 {
+                    EPOLLIN | EPOLLRDNORM
+                } else {
+                    0
+                }
+            }
+            DeviceKind::Ashmem => {
+                let region = self.ashmem_region(entry.region().unwrap_or(0));
+                if entry.offset < region.data().len() as u64 {
+                    EPOLLIN | EPOLLRDNORM
+                } else {
+                    0
+                }
+            }
+            DeviceKind::Binder => EPOLLERR, // the ioctl-only node has no stream data path at all
+            DeviceKind::EventFd | DeviceKind::Epoll => 0, // answered by the host or never ready
         }
     }
 
@@ -981,6 +1186,7 @@ impl Devices {
             DeviceKind::Ashmem => bail("ashmem does not support a write data path"),
             DeviceKind::Binder => bail("binder device is ioctl-only in the bounded E7 surface"),
             DeviceKind::EventFd => bail("an eventfd descriptor is served by its host counter, not the device bus"),
+            DeviceKind::Epoll => bail("an epoll instance has no read or write data path"),
             DeviceKind::Console => {
                 self.console.write(bytes)?;
                 Ok(Transfer {
@@ -1007,6 +1213,7 @@ impl Devices {
         match entry.kind {
             DeviceKind::Binder => bail("binder device is ioctl-only in the bounded E7 surface"),
             DeviceKind::EventFd => bail("an eventfd descriptor is served by its host counter, not the device bus"),
+            DeviceKind::Epoll => bail("an epoll instance has no read or write data path"),
             DeviceKind::Ashmem => {
                 let count = self.ashmem_region(entry.region().unwrap_or(0)).read_into(entry.offset, output)?;
                 let offset = Self::advanced_offset(entry.offset, count)?;
