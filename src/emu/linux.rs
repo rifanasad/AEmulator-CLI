@@ -3408,12 +3408,13 @@ mod tests {
         let write_record = |machine: &mut Machine, value: u64| {
             machine.mem.write_u64(0x3000, value).unwrap();
         };
-        let call = |machine: &mut Machine, host: &mut MemoryHost, number: u64, arguments: [u64; 6]| -> u64 {
+        let mut call =
+            |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
             machine.regs.set_x(8, number);
             for (index, value) in arguments.into_iter().enumerate() {
                 machine.regs.set_x(index as u8, value);
             }
-            handle_syscall(machine, host, &mut state).unwrap();
+            handle_syscall(machine, host, state).unwrap();
             machine.regs.x(0)
         };
 
@@ -3421,25 +3422,28 @@ mod tests {
         let nonblock = crate::emu::device::EFD_NONBLOCK;
         let semaphore = crate::emu::device::EFD_SEMAPHORE;
         let cloexec = crate::emu::device::EFD_CLOEXEC;
-        let fd = call(&mut machine, &mut host, NR_EVENTFD2, [7, nonblock, 0, 0, 0, 0]);
+        let fd = call(&mut machine, &mut host, &mut state, NR_EVENTFD2, [7, nonblock, 0, 0, 0, 0]);
         assert_eq!(3, fd, "the first descriptor of a fresh host is 3");
         machine.mem.initialize(0x3000, &[0xFF; 8]).unwrap();
-        assert_eq!(8, call(&mut machine, &mut host, NR_READ, [fd, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(8, call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0]));
         assert_eq!(7, read_record(&mut machine), "a plain read drains the whole counter");
         assert_eq!(
             (-EAGAIN) as u64,
-            call(&mut machine, &mut host, NR_READ, [fd, 0x3000, 8, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0]),
             "an empty non-blocking counter answers EAGAIN"
         );
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, NR_READ, [fd, 0x3000, 4, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 4, 0, 0, 0]),
             "a record shorter than eight bytes is EINVAL"
         );
-        assert_eq!((-ENOTTY) as u64, call(&mut machine, &mut host, NR_IOCTL, [fd, 0, 0x3000, 0, 0, 0]));
+        assert_eq!(
+            (-ENOTTY) as u64,
+            call(&mut machine, &mut host, &mut state, NR_IOCTL, [fd, 0, 0x3000, 0, 0, 0])
+        );
         assert_eq!(
             0,
-            call(&mut machine, &mut host, NR_LSEEK, [fd, 0, 0, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_LSEEK, [fd, 0, 0, 0, 0, 0]),
             "the kernel attaches noop_llseek to an eventfd"
         );
         machine.regs.set_x(0, fd);
@@ -3456,59 +3460,71 @@ mod tests {
 
         // A write of exactly eight bytes adds to the counter, and the sentinel value is refused.
         write_record(&mut machine, 4);
-        assert_eq!(8, call(&mut machine, &mut host, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(8, call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]));
         machine.mem.initialize(0x3000, &[0xFF; 8]).unwrap();
-        assert_eq!(8, call(&mut machine, &mut host, NR_READ, [fd, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(8, call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0]));
         assert_eq!(4, read_record(&mut machine));
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, NR_WRITE, [fd, 0x3000, 4, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 4, 0, 0, 0]),
             "a write must be exactly eight bytes"
         );
         write_record(&mut machine, u64::MAX);
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]),
             "the u64::MAX sentinel is not a writable value"
         );
         write_record(&mut machine, u64::MAX - 1);
-        assert_eq!(8, call(&mut machine, &mut host, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(8, call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]));
         write_record(&mut machine, 2);
         assert_eq!(
             (-EAGAIN) as u64,
-            call(&mut machine, &mut host, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]),
             "a sum past u64::MAX is refused instead of wrapped"
         );
-        assert_eq!(0, call(&mut machine, &mut host, NR_CLOSE, [fd, 0, 0, 0, 0, 0]));
+        assert_eq!(0, call(&mut machine, &mut host, &mut state, NR_CLOSE, [fd, 0, 0, 0, 0, 0]));
         assert_eq!(
             (-EBADF) as u64,
-            call(&mut machine, &mut host, NR_READ, [fd, 0x3000, 8, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0]),
             "closing the descriptor drops its counter"
         );
         assert_eq!(0, host.eventfds.len(), "no counter survives a close");
 
         // EFD_SEMAPHORE reads one unit at a time, and unknown flags are EINVAL while blocking is EOPNOTSUPP.
-        let semaphore = call(&mut machine, &mut host, NR_EVENTFD2, [3, nonblock | semaphore, 0, 0, 0, 0]);
+        let semaphore = call(&mut machine, &mut host, &mut state, NR_EVENTFD2, [3, nonblock | semaphore, 0, 0, 0, 0]);
         machine.mem.initialize(0x3000, &[0xFF; 8]).unwrap();
-        assert_eq!(8, call(&mut machine, &mut host, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(
+            8,
+            call(&mut machine, &mut host, &mut state, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0])
+        );
         assert_eq!(1, read_record(&mut machine), "semaphore mode hands out one unit per read");
-        assert_eq!(8, call(&mut machine, &mut host, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(
+            8,
+            call(&mut machine, &mut host, &mut state, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0])
+        );
         assert_eq!(1, read_record(&mut machine));
-        assert_eq!(8, call(&mut machine, &mut host, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(
+            8,
+            call(&mut machine, &mut host, &mut state, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0])
+        );
         assert_eq!(1, read_record(&mut machine));
         assert_eq!(
             (-EAGAIN) as u64,
-            call(&mut machine, &mut host, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0])
         );
-        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, NR_EVENTFD2, [0, 0x40, 0, 0, 0, 0]));
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, NR_EVENTFD2, [0, 0x40, 0, 0, 0, 0])
+        );
         assert_eq!(
             (-EOPNOTSUPP) as u64,
-            call(&mut machine, &mut host, NR_EVENTFD2, [0, 0, 0, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_EVENTFD2, [0, 0, 0, 0, 0, 0]),
             "a blocking eventfd cannot park a guest thread in the bounded surface"
         );
         assert_eq!(
             (-EOPNOTSUPP) as u64,
-            call(&mut machine, &mut host, NR_EVENTFD2, [0, cloexec, 0, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_EVENTFD2, [0, cloexec, 0, 0, 0, 0])
         );
     }
 

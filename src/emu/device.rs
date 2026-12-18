@@ -509,7 +509,9 @@ pub const INPUT_PATH: &str = "/dev/input/event0";
 /// The exact virtual ashmem node for bounded anonymous shared-memory descriptors.
 pub const ASHMEM_PATH: &str = "/dev/ashmem";
 
-/// Linux errno 11, the only errno the eventfd counter itself answers.
+/// The two kernel errnos the eventfd counter itself answers: a record that is not exactly eight bytes is `EINVAL`,
+/// and an operation that would block the counter is `EAGAIN`.
+const EINVAL: i64 = 22;
 const EAGAIN: i64 = 11;
 
 /// The `eventfd` node has no path: a guest creates it with the `eventfd2` syscall and reads or writes its 8-byte
