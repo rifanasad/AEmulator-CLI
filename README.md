@@ -317,7 +317,15 @@ its 65-byte slot is an error sentence rather than a silent truncation, and an un
 suite to 264 tests: for the two targets Linux defines, `RUSAGE_SELF` reports the guest's own virtual time as `ru_utime`
 and `RUSAGE_CHILDREN` reports zeros because a bounded child that has not reported its usage has none, while the system
 time and the page, signal and context-switch counters are zero since the interpreter has no host scheduler to attribute
-them to. Any other target is `EINVAL` and an unwritable buffer is `EFAULT`.
+them to. Any other target is `EINVAL` and an unwritable buffer is `EFAULT`. `eventfd2` is green in run
+[50357083890](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50357083890) at commit `654420c`, bringing the
+suite to 266 tests: the counter follows the kernel's `eventfd_ctx_do_read` and `eventfd_write` — a plain read drains
+the whole counter, `EFD_SEMAPHORE` hands out one unit per read, a read buffer shorter than eight bytes is `EINVAL`,
+the `u64::MAX` sentinel is not writable, and a sum past `u64::MAX` is `EAGAIN` rather than a wrap. An empty counter
+answers `EAGAIN` because the surface refuses to create a blocking eventfd (`EOPNOTSUPP`) instead of parking a guest
+thread, and a flag word outside the `EFD` set is `EINVAL` exactly as the kernel's `do_eventfd` answers. The counter
+lives beside the descriptor lease so closing it drops the state, `lseek` reports the unchanged position the way the
+kernel's `noop_llseek` does, `fstat` reports the anonymous-inode regular-file shape, and `ioctl` reports `ENOTTY`.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

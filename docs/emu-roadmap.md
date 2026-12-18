@@ -264,6 +264,15 @@ akan menjadi kernel yang benar.
   page, signal, dan context-switch adalah nol karena interpreter tidak memiliki scheduler host untuk diatribusikan;
   target lain `-EINVAL` dan buffer yang tidak dapat ditulis `-EFAULT`; total test 264, binary 3.111.432 byte. Ini
   pemakaian nyata dari counter waktu milik interpreter, bukan statistik host yang dipalsukan.
+  `eventfd2` (19) hijau pada run **50357083890** (commit `654420c`): counter mengikuti `eventfd_ctx_do_read` dan
+  `eventfd_write` kernel — read biasa menguras seluruh counter, `EFD_SEMAPHORE` menyerahkan satu unit per read,
+  buffer < 8 byte adalah `EINVAL`, nilai sentinel `u64::MAX` tidak dapat ditulis, dan jumlah yang melewati `u64::MAX`
+  adalah `EAGAIN` alih-alih wrap. Counter kosong menjawab `EAGAIN` karena permukaan ini menolak membuat eventfd
+  blocking (`-EOPNOTSUPP`) ketimbang mem-parkir thread guest, dan kata flag di luar himpunan `EFD` adalah `EINVAL`
+  seperti `do_eventfd` kernel. Counter hidup sepasang dengan lease deskriptor sehingga close menjatuhkannya, `lseek`
+  melaporkan posisi tak berubah sebagaimana `noop_llseek` kernel, `fstat` melaporkan bentuk anonymous-inode (regular
+  file 0600), dan `ioctl` melaporkan `ENOTTY`; total test 266, binary 3.119.944 byte. Ini counter ABI kernel yang
+  nyata, bukan placeholder yang mengembalikan nol.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
