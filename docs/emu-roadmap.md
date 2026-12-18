@@ -252,6 +252,12 @@ akan menjadi kernel yang benar.
   `AUEMSNP` versi 7 dengan base, size, dan flags per thread, sementara versi 0–6, 8, `u32::MAX` tetap ditolak.
   Permukaan ini tidak mengirim sinyal, jadi tidak ada handler yang berjalan di stack yang direkam — request ada
   agar guest dapat mengamati pengaturannya sendiri; total test 261, binary 3.109.704 byte.
+  `uname` (160) hijau pada run **50334086600** (commit `303b7df`): struct `utsname` 390 byte dengan enam slot
+  NUL-padded diisi deterministik — `sysname` `"Linux"` dan `machine` `"aarch64"` menggambarkan guest AArch64 yang
+  diemulasi secara eksak, `nodename` tetap `localhost`, dan `release`/`version` menyebut interpreter ini alih-alih
+  berpura-pura menjadi kernel Linux. Nilai yang tidak masuk ke slot adalah error sentence, bukan truncation senyap,
+  dan buffer yang tidak dapat ditulis guest menjadi `EFAULT`; total test 263, binary 3.110.632 byte. Ini identitas
+  guest yang jujur, bukan klaim kernel Linux sungguhan.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

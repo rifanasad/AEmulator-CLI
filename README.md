@@ -306,7 +306,12 @@ flag word is validated against the two flags Linux accepts, a new stack must rea
 `SS_ONSTACK` is refused on a new request, and the old stack is written before the new one is validated the way the
 kernel does. The recorded range is reported back verbatim, so snapshot files become `AUEMSNP` version 7 carrying base,
 size and flags per thread. This surface delivers no signals, so no handler runs on the recorded stack and the request
-exists only for a guest to observe its own setting.
+exists only for a guest to observe its own setting. `uname` is green in run
+[50334086600](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50334086600) at commit `303b7df`, bringing the
+suite to 263 tests: the 390-byte six-field `utsname` struct is filled deterministically, with `sysname` `"Linux"` and
+`machine` `"aarch64"` describing the emulated guest exactly, the node name fixed at `localhost`, and the release and
+version fields naming this interpreter instead of pretending to be a Linux kernel build. A value that would not fit
+its 65-byte slot is an error sentence rather than a silent truncation, and an unwritable guest buffer is `EFAULT`.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
