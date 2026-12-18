@@ -1452,10 +1452,7 @@ fn sigaltstack(machine: &mut Machine, state: &mut LinuxState, new: u64, old: u64
             return -EINVAL;
         }
         if flags & SS_DISABLE != 0 {
-            // A disabled request is an all-zero struct; Linux treats a size or pointer as an inconsistency.
-            if base != 0 || size != 0 {
-                return -EINVAL;
-            }
+            // Linux disables the stack without inspecting the pointer or size in the same request.
             alt_stack = AltStack {
                 base: 0,
                 size: 0,
@@ -3091,7 +3088,9 @@ mod tests {
         assert_eq!(SS_DISABLE as u32, machine.mem.read_u32(0x6000 + 8).unwrap());
         assert_eq!(0, machine.mem.read_u64(0x6000 + 16).unwrap());
         write_stack(&mut machine, 0x3000, 0x6000, SS_DISABLE as u32, 8);
-        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x3000, 0));
+        assert_eq!(0, call(&mut machine, &mut host, &mut state, 0x3000, 0));
+        assert_eq!(0, call(&mut machine, &mut host, &mut state, 0, 0x6000));
+        assert_eq!(0, machine.mem.read_u64(0x6000 + 16).unwrap());
 
         // A truncated struct is EFAULT, and the old value is still written first when it is readable.
         assert_eq!((-EFAULT) as u64, call(&mut machine, &mut host, &mut state, 0xdead_0000, 0x6000));
