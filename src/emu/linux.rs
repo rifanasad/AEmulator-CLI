@@ -3481,7 +3481,7 @@ mod tests {
         assert_eq!(1, call(&mut machine, &mut host, &mut state, PR_GET_NO_NEW_PRIVS, [0; 5]));
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, PR_SET_NO_NEW_PRIVS, [1, 5, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, PR_SET_NO_NEW_PRIVS, [1, 5, 0, 0, 0]),
             "only the five-argument request is accepted"
         );
 
@@ -3505,7 +3505,7 @@ mod tests {
         for option in [1u64, 22, 29, 36, 0x59616d61, 0x53564d41] {
             assert_eq!(
                 (-EINVAL) as u64,
-                call(&mut machine, &mut host, &mut state, option, [0, 0, 0, 0, 0])
+                call(&mut machine, &mut host, &mut state, option, [0, 0, 0, 0, 0]),
                 "option {option} has no bounded answer"
             );
         }
@@ -3754,12 +3754,12 @@ mod tests {
         assert_eq!(7, read_record(&mut machine), "a plain read drains the whole counter");
         assert_eq!(
             (-EAGAIN) as u64,
-            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0]),
             "an empty non-blocking counter answers EAGAIN"
         );
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 4, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 4, 0, 0, 0]),
             "a record shorter than eight bytes is EINVAL"
         );
         assert_eq!(
@@ -3768,7 +3768,7 @@ mod tests {
         );
         assert_eq!(
             0,
-            call(&mut machine, &mut host, &mut state, NR_LSEEK, [fd, 0, 0, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_LSEEK, [fd, 0, 0, 0, 0, 0]),
             "the kernel attaches noop_llseek to an eventfd"
         );
         machine.regs.set_x(0, fd);
@@ -3791,13 +3791,13 @@ mod tests {
         assert_eq!(4, read_record(&mut machine));
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 4, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 4, 0, 0, 0]),
             "a write must be exactly eight bytes"
         );
         write_record(&mut machine, u64::MAX);
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]),
             "the u64::MAX sentinel is not a writable value"
         );
         write_record(&mut machine, u64::MAX - 1);
@@ -3805,13 +3805,13 @@ mod tests {
         write_record(&mut machine, 2);
         assert_eq!(
             (-EAGAIN) as u64,
-            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]),
             "a sum past u64::MAX is refused instead of wrapped"
         );
         assert_eq!(0, call(&mut machine, &mut host, &mut state, NR_CLOSE, [fd, 0, 0, 0, 0, 0]));
         assert_eq!(
             (-EBADF) as u64,
-            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0]),
             "closing the descriptor drops its counter"
         );
         assert_eq!(0, host.eventfds.len(), "no counter survives a close");
@@ -3850,7 +3850,7 @@ mod tests {
         );
         assert_eq!(
             (-EOPNOTSUPP) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EVENTFD2, [0, 0, 0, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_EVENTFD2, [0, 0, 0, 0, 0, 0]),
             "a blocking eventfd cannot park a guest thread in the bounded surface"
         );
         assert_eq!(
@@ -4048,7 +4048,7 @@ mod tests {
                 .insert(fd, DeviceEntry::new(DeviceKind::Console, DeviceAccess::ReadOnly));
             assert_eq!(
                 0,
-                call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, fd, 0x3000])
+                call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, fd, 0x3000]),
                 "interest {index} is inside the bound"
             );
         }
@@ -4215,12 +4215,12 @@ mod tests {
         machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
         assert_eq!(
             1,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0]),
             "a one-shot interest reports exactly once"
         );
         assert_eq!(
             0,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0]),
             "the disarmed interest stays quiet while the counter is still non-empty"
         );
         // A MOD request re-arms it, so the same counter reports again.
