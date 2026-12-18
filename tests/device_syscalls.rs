@@ -1267,7 +1267,11 @@ fn ashmem_rejects_bad_pointers_and_defers_pin_and_data_paths() {
     assert_eq!((-ENOSPC) as u64, fixture.guest_write(fd, &[0xAA]));
     let (read_result, _) = fixture.guest_read(fd, 1);
     assert_eq!(0, read_result, "a zero-size ashmem region reads as end of file");
-    assert_eq!((-EINVAL) as u64, fixture.guest_lseek(fd, 0, 0), "an unsized ashmem region cannot seek");
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_lseek(fd, 0, 0),
+        "an unsized ashmem region cannot seek"
+    );
     assert_eq!(
         (-EINVAL) as u64,
         fixture.syscall(NR_MMAP, [0, 4096, READ as u64, MAP_PRIVATE, fd, 0]),
@@ -1295,7 +1299,11 @@ fn ashmem_shared_mmap_writes_reach_region_and_read_syscall() {
         *byte = (index % 251) as u8;
     }
     fixture.machine.mem.write(base, &pattern).unwrap();
-    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, ASHMEM_SET_SIZE, 8192), "a mapped ashmem region rejects a size change");
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(fd, ASHMEM_SET_SIZE, 8192),
+        "a mapped ashmem region rejects a size change"
+    );
     assert_eq!(4096, fixture.guest_ioctl(fd, ASHMEM_GET_SIZE, 0));
     let (returned, device_bytes) = fixture.guest_read(fd, 4096);
     assert_eq!(4096, returned, "the ashmem read path returns the full sized region");
@@ -1309,7 +1317,11 @@ fn ashmem_shared_mmap_writes_reach_region_and_read_syscall() {
     assert_eq!(4, after);
     assert_eq!(&pattern[8..12], bytes.as_slice());
     assert_eq!(0, fixture.syscall(NR_MUNMAP, [base, 4096, 0, 0, 0, 0]));
-    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_SET_SIZE, 8192), "an unmapped region accepts a new size");
+    assert_eq!(
+        0,
+        fixture.guest_ioctl(fd, ASHMEM_SET_SIZE, 8192),
+        "an unmapped region accepts a new size"
+    );
     assert_eq!(8192, fixture.guest_ioctl(fd, ASHMEM_GET_SIZE, 0));
 }
 

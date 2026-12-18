@@ -500,7 +500,10 @@ mod tests {
         state.register_ashmem_share(0x1000, 4).unwrap();
         let file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
         let restored = CoreSnapshot::from_bytes(&file).unwrap();
-        assert!(restored.state().has_ashmem_share(0x1000, 4), "the live ashmem share must survive persistence");
+        assert!(
+            restored.state().has_ashmem_share(0x1000, 4),
+            "the live ashmem share must survive persistence"
+        );
     }
 
     #[test]

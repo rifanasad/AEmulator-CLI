@@ -15,7 +15,7 @@ use crate::emu::device::{ASHMEM_GET_NAME, ASHMEM_GET_SIZE, ASHMEM_NAME_LEN, ASHM
 use crate::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_PROT_MASK};
 use crate::emu::fd::FdAllocator;
 use crate::emu::machine::{Machine, Stop};
-use crate::emu::memory::{READ, WRITE, EXEC};
+use crate::emu::memory::{EXEC, READ, WRITE};
 use crate::error::{bail, Error, Result};
 use std::collections::{BTreeMap, HashMap};
 
@@ -197,7 +197,7 @@ impl LinuxState {
     }
 
     /// Records one bounded active `MAP_SHARED` ashmem mapping. A second concurrent share is rejected; the bounded E6
-/// surface models a single live shared window per process.
+    /// surface models a single live shared window per process.
     pub(crate) fn register_ashmem_share(&mut self, base: u64, length: usize) -> Result<()> {
         if self.ashmem_shares.len() >= MAX_ASHMEM_SHARES {
             return bail(format!(
@@ -343,8 +343,7 @@ impl LinuxState {
         let mut ashmem_shares = Vec::new();
         for _ in 0..ashmem_share_count {
             let base = input.u64()?;
-            let length = usize::try_from(input.u32()?)
-                .map_err(|_| Error::new("snapshot ashmem share length exceeds the address space"))?;
+            let length = usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot ashmem share length exceeds the address space"))?;
             if length == 0 {
                 return bail("snapshot ashmem share length zero is not a mapping");
             }
