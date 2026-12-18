@@ -1042,7 +1042,18 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             machine.regs.set_x(0, result as u64);
         }
         NR_EPOLL_PWAIT => {
-            let result = epoll_pwait(machine, host, arg(0), arg(1), arg(2), arg(3), arg(4), arg(5))?;
+            let result = epoll_pwait(
+                machine,
+                host,
+                &EpollWait {
+                    epfd: arg(0),
+                    events: arg(1),
+                    maxevents: arg(2),
+                    timeout: arg(3),
+                    sigmask: arg(4),
+                    sigsetsize: arg(5),
+                },
+            )?;
             machine.regs.set_x(0, result as u64);
         }
         NR_IOCTL => {
@@ -1842,26 +1853,27 @@ fn guest_range_writable(machine: &Machine, address: u64, length: u64) -> bool {
 /// The `epoll_pwait` wait itself. The surface answers an immediate poll: a blocking or timed wait cannot park a
 /// guest thread, so only `timeout == 0` is honoured and any other timeout is `EOPNOTSUPP`. A signal mask is
 /// validated the way the kernel does and then refused, because no signal is ever delivered.
-fn epoll_pwait<H: Host>(
-    machine: &mut Machine,
-    host: &mut H,
+/// One `epoll_pwait` request, so the syscall handler keeps a signature the linter allows.
+struct EpollWait {
     epfd: u64,
     events: u64,
     maxevents: u64,
     timeout: u64,
     sigmask: u64,
     sigsetsize: u64,
-) -> Result<i64> {
-    if sigmask != 0 {
-        if sigsetsize != crate::emu::device::SIGSET_BYTES as u64 {
+}
+
+fn epoll_pwait<H: Host>(machine: &mut Machine, host: &mut H, wait: &EpollWait) -> Result<i64> {
+    if wait.sigmask != 0 {
+        if wait.sigsetsize != crate::emu::device::SIGSET_BYTES as u64 {
             return Ok(-EINVAL);
         }
-        if !guest_range_writable(machine, sigmask, sigsetsize) {
+        if !guest_range_writable(machine, wait.sigmask, wait.sigsetsize) {
             return Ok(-EFAULT);
         }
         return Ok(-EOPNOTSUPP); // no signal delivery, so no mask can be applied during a wait
     }
-    let Some(ep_entry) = host.device_entry(epfd) else {
+    let Some(ep_entry) = host.device_entry(wait.epfd) else {
         return Ok(-EBADF);
     };
     if ep_entry.kind() != DeviceKind::Epoll {
@@ -1871,7 +1883,7 @@ fn epoll_pwait<H: Host>(
         .region()
         .ok_or_else(|| Error::new("an epoll descriptor must carry an instance region"))?;
     // The kernel reads maxevents as an int, so a value above i32::MAX arrives negative and is refused.
-    let maxevents = match i32::try_from(maxevents) {
+    let maxevents = match i32::try_from(wait.maxevents) {
         Ok(value) if value > 0 => value as usize,
         _ => return Ok(-EINVAL),
     };
@@ -1879,11 +1891,11 @@ fn epoll_pwait<H: Host>(
         return Ok(-EINVAL); // the bounded interest list caps what one call can report
     }
     let length = (maxevents * crate::emu::device::EPOLL_EVENT_BYTES) as u64;
-    if !guest_range_writable(machine, events, length) {
+    if !guest_range_writable(machine, wait.events, length) {
         return Ok(-EFAULT);
     }
     // A negative or positive timeout would park a guest thread the scheduler cannot wake.
-    if i32::try_from(timeout).map(|value| value != 0).unwrap_or(true) {
+    if i32::try_from(wait.timeout).map(|value| value != 0).unwrap_or(true) {
         return Ok(-EOPNOTSUPP);
     }
     let mut reported = 0usize;
@@ -1913,7 +1925,7 @@ fn epoll_pwait<H: Host>(
         machine.devices.epoll_mut(region as u64).spend_oneshot(*fd);
     }
     for (index, (_, mask, data)) in records.iter().enumerate() {
-        let record = events + (index * crate::emu::device::EPOLL_EVENT_BYTES) as u64;
+        let record = wait.events + (index * crate::emu::device::EPOLL_EVENT_BYTES) as u64;
         if machine.mem.write_u32(record, *mask).is_err()
             || machine
                 .mem
@@ -4312,7 +4324,7 @@ mod tests {
                 &mut polled_state,
                 NR_EPOLL_PWAIT,
                 [epfd, 0x6000, 4, 0, 0, 0]
-            )
+            ),
             "the restored interest polls the re-bound counter"
         );
         assert_eq!(crate::emu::device::EPOLLIN, polled.mem.read_u32(0x6000).unwrap());
