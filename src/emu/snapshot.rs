@@ -24,7 +24,7 @@ pub const MAX_SNAPSHOT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SNAPSHOT_THREADS: usize = 1024;
 /// Snapshot file magic and format version; any other prefix is rejected before parsing state.
 pub const SNAPSHOT_FILE_MAGIC: [u8; 8] = *b"AUEMSNP1";
-pub const SNAPSHOT_FILE_VERSION: u32 = 2;
+pub const SNAPSHOT_FILE_VERSION: u32 = 3;
 /// A snapshot file carries the same bounded core bytes plus a small fixed header and length prefixes.
 pub const MAX_SNAPSHOT_FILE_BYTES: usize = MAX_SNAPSHOT_TOTAL_BYTES + 1024 * 1024;
 pub const MAX_SNAPSHOT_NAME_BYTES: usize = 64;
@@ -50,6 +50,7 @@ impl CoreSnapshot {
             + machine.devices.framebuffer.bytes().len()
             + machine.devices.properties.snapshot_len()
             + machine.devices.ashmem.name_bytes().len()
+            + machine.devices.ashmem.data().len()
             + machine.devices.input.len() * crate::emu::device::INPUT_EVENT_SIZE;
         let total_bytes = pages
             .checked_mul(crate::emu::memory::PAGE_SIZE as usize)
@@ -162,6 +163,7 @@ fn encode_devices(devices: &crate::emu::device::Devices, out: &mut Writer) -> Re
     }
     out.u64(devices.ashmem.size());
     out.u64(devices.ashmem.prot_mask());
+    out.bytes(devices.ashmem.data());
     Ok(())
 }
 
@@ -235,7 +237,9 @@ fn decode_devices(input: &mut Reader<'_>) -> Result<crate::emu::device::Devices>
     }
     let ashmem_size = input.u64()?;
     devices.ashmem.set_size(ashmem_size)?;
-    devices.ashmem.set_prot_mask(input.u64()?);
+    devices.ashmem.set_prot_mask(input.u64()?)?;
+    let ashmem_data = input.bytes()?;
+    devices.ashmem.replace_data(&ashmem_data)?;
     Ok(devices)
 }
 
@@ -438,7 +442,12 @@ mod tests {
             .unwrap();
         machine.devices.ashmem.set_name(b"persisted").unwrap();
         machine.devices.ashmem.set_size(8192).unwrap();
-        machine.devices.ashmem.set_prot_mask(3);
+        machine.devices.ashmem.set_prot_mask(3).unwrap();
+        let mut ashmem_bytes = vec![0u8; 8192];
+        for (index, byte) in ashmem_bytes.iter_mut().enumerate() {
+            *byte = (index % 253) as u8;
+        }
+        machine.devices.ashmem.write_region(0, &ashmem_bytes).unwrap();
         machine.regs.pc = 0x1080;
         machine.regs.nzcv.negative = true;
         machine.regs.nzcv.carry = true;
@@ -468,6 +477,7 @@ mod tests {
         assert_eq!(Some(&b"persisted"[..]), machine.devices.ashmem.name());
         assert_eq!(8192, machine.devices.ashmem.size());
         assert_eq!(3, machine.devices.ashmem.prot_mask());
+        assert_eq!(ashmem_bytes.as_slice(), machine.devices.ashmem.data());
         assert_eq!(0x4800, state.brk);
         assert_eq!(0x2000_0000, state.next_mmap);
     }
@@ -482,6 +492,15 @@ mod tests {
             restored.state().has_framebuffer_share(0x1000, 2),
             "the live share must survive persistence"
         );
+    }
+
+    #[test]
+    fn snapshot_file_round_trips_a_shared_ashmem_mapping() {
+        let (machine, mut state) = machine_with_state(0xAB);
+        state.register_ashmem_share(0x1000, 4).unwrap();
+        let file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
+        let restored = CoreSnapshot::from_bytes(&file).unwrap();
+        assert!(restored.state().has_ashmem_share(0x1000, 4), "the live ashmem share must survive persistence");
     }
 
     #[test]
@@ -512,7 +531,7 @@ mod tests {
         file[4] ^= 0xFF;
         assert!(CoreSnapshot::from_bytes(&file).is_err(), "a foreign magic must not decode");
         file[4] ^= 0xFF;
-        file[8..12].copy_from_slice(&3u32.to_le_bytes());
+        file[8..12].copy_from_slice(&4u32.to_le_bytes());
         assert!(CoreSnapshot::from_bytes(&file).is_err(), "an unknown version must not decode");
     }
 

@@ -23,7 +23,6 @@ use aemu_cli::emu::memory::{Memory, EXEC, READ, WRITE};
 const AT_FDCWD: i64 = -100;
 const EBADF: i64 = 9;
 const EACCES: i64 = 13;
-const EIO: i64 = 5;
 const ENOSPC: i64 = 28;
 const EFAULT: i64 = 14;
 const ENXIO: i64 = 6;
@@ -1267,10 +1266,98 @@ fn ashmem_rejects_bad_pointers_and_defers_pin_and_data_paths() {
     assert_eq!((-ENOTTY) as u64, fixture.guest_ioctl(fd, ASHMEM_GET_PIN_STATUS, INFO_PAGE));
     assert_eq!((-ENOSPC) as u64, fixture.guest_write(fd, &[0xAA]));
     let (read_result, _) = fixture.guest_read(fd, 1);
-    assert_eq!((-EIO) as u64, read_result);
-    assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 0, 0));
+    assert_eq!(0, read_result, "a zero-size ashmem region reads as end of file");
+    assert_eq!((-EINVAL) as u64, fixture.guest_lseek(fd, 0, 0), "an unsized ashmem region cannot seek");
     assert_eq!(
-        (-ENXIO) as u64,
-        fixture.syscall(NR_MMAP, [0, 4096, READ as u64, MAP_PRIVATE, fd, 0])
+        (-EINVAL) as u64,
+        fixture.syscall(NR_MMAP, [0, 4096, READ as u64, MAP_PRIVATE, fd, 0]),
+        "bounded ashmem does not emulate MAP_PRIVATE anonymous windows"
     );
+}
+
+#[test]
+fn ashmem_shared_mmap_writes_reach_region_and_read_syscall() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(ASHMEM_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_SET_SIZE, 4096));
+    assert_eq!(4096, fixture.guest_ioctl(fd, ASHMEM_GET_SIZE, 0));
+
+    let returned = fixture.syscall(NR_MMAP, [0, 4096, (READ | WRITE) as u64, MAP_SHARED, fd, 0]);
+    let base = i64::try_from(returned).unwrap();
+    assert!(base > 0, "MAP_SHARED ashmem mapping failed: {returned:#x}");
+    let base = base as u64;
+    let mut mapped = vec![0u8; 4096];
+    fixture.machine.mem.read(base, &mut mapped).unwrap();
+    assert!(mapped.iter().all(|byte| *byte == 0), "a new ashmem window is zeroed");
+
+    let mut pattern = [0u8; 4096];
+    for (index, byte) in pattern.iter_mut().enumerate() {
+        *byte = (index % 251) as u8;
+    }
+    fixture.machine.mem.write(base, &pattern).unwrap();
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, ASHMEM_SET_SIZE, 8192), "a mapped ashmem region rejects a size change");
+    assert_eq!(4096, fixture.guest_ioctl(fd, ASHMEM_GET_SIZE, 0));
+    let (returned, device_bytes) = fixture.guest_read(fd, 4096);
+    assert_eq!(4096, returned, "the ashmem read path returns the full sized region");
+    assert_eq!(pattern.as_slice(), device_bytes.as_slice(), "guest mapping stores reach the region");
+
+    let (end, drained) = fixture.guest_read(fd, 8);
+    assert_eq!(0, end, "a completed region read reports end of file");
+    assert!(drained.is_empty());
+    assert_eq!(8, fixture.guest_lseek(fd, 8, 0), "ashmem lseek is bounded by the region size");
+    let (after, bytes) = fixture.guest_read(fd, 4);
+    assert_eq!(4, after);
+    assert_eq!(&pattern[8..12], bytes.as_slice());
+    assert_eq!(0, fixture.syscall(NR_MUNMAP, [base, 4096, 0, 0, 0, 0]));
+    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_SET_SIZE, 8192), "an unmapped region accepts a new size");
+    assert_eq!(8192, fixture.guest_ioctl(fd, ASHMEM_GET_SIZE, 0));
+}
+
+#[test]
+fn ashmem_shared_mmap_rejects_bad_requests_and_bounded_exclusivity() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(ASHMEM_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(NR_MMAP, [0, 4096, (READ | WRITE) as u64, MAP_SHARED, fd, 0]),
+        "mapping before ASHMEM_SET_SIZE is rejected"
+    );
+    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_SET_SIZE, 4096));
+
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(NR_MMAP, [0, 4097, (READ | WRITE) as u64, MAP_SHARED, fd, 0]),
+        "a length past the region is rejected"
+    );
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(NR_MMAP, [0, 4096, (READ | WRITE) as u64, MAP_SHARED, fd, 4096]),
+        "a nonzero ashmem offset is not claimed"
+    );
+    assert_eq!(
+        (-EACCES) as u64,
+        fixture.syscall(NR_MMAP, [0, 4096, WRITE as u64, MAP_SHARED, fd, 0]),
+        "an unreadable shared window is rejected"
+    );
+
+    let returned = fixture.syscall(NR_MMAP, [0, 4096, (READ | WRITE) as u64, MAP_SHARED, fd, 0]);
+    let base = i64::try_from(returned).unwrap();
+    assert!(base > 0, "MAP_SHARED ashmem mapping failed: {returned:#x}");
+    let base = base as u64;
+    assert_eq!(
+        (-ENOMEM) as u64,
+        fixture.syscall(NR_MMAP, [0, 4096, (READ | WRITE) as u64, MAP_SHARED, fd, 0]),
+        "the bounded surface allows only one live ashmem share"
+    );
+
+    assert_eq!(0, fixture.guest_ioctl(fd, ASHMEM_SET_PROT_MASK, 3));
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(fd, ASHMEM_SET_PROT_MASK, 7),
+        "the ashmem protection mask may only remove bits"
+    );
+    assert_eq!(0, fixture.syscall(NR_MUNMAP, [base, 4096, 0, 0, 0, 0]));
+    let remapped = fixture.syscall(NR_MMAP, [0, 4096, READ as u64, MAP_SHARED, fd, 0]);
+    let remapped_base = i64::try_from(remapped).unwrap();
+    assert!(remapped_base > 0, "releasing the exact share allows a new mapping: {remapped:#x}");
 }

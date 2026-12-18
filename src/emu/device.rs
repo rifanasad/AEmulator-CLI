@@ -537,6 +537,8 @@ pub const ASHMEM_IS_PINNED: i64 = 1;
 pub const ASHMEM_NOT_PURGED: i64 = 0;
 /// The kernel default ashmem name returned by `ASHMEM_GET_NAME` when no name is set.
 pub const ASHMEM_NAME_DEF: &str = "dev/ashmem";
+/// Linux default protection bits for an ashmem region: `PROT_READ|PROT_WRITE|PROT_EXEC`.
+pub const ASHMEM_PROT_MASK: u64 = 0x7;
 
 /// Which virtual device a descriptor was opened on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -655,6 +657,7 @@ pub struct AshmemRegion {
     name: Vec<u8>,
     size: u64,
     prot_mask: u64,
+    data: Vec<u8>,
 }
 
 impl AshmemRegion {
@@ -665,7 +668,8 @@ impl AshmemRegion {
         Self {
             name: Vec::new(),
             size: 0,
-            prot_mask: 0,
+            prot_mask: ASHMEM_PROT_MASK,
+            data: Vec::new(),
         }
     }
 
@@ -702,6 +706,8 @@ impl AshmemRegion {
         if size > Self::MAX_SIZE_BYTES {
             return bail(format!("ashmem size exceeds the {}-byte limit", Self::MAX_SIZE_BYTES));
         }
+        let length = usize::try_from(size).map_err(|_| crate::Error::new("ashmem size exceeds the address space"))?;
+        self.data = vec![0; length];
         self.size = size;
         Ok(())
     }
@@ -710,8 +716,53 @@ impl AshmemRegion {
         self.size
     }
 
-    pub fn set_prot_mask(&mut self, prot_mask: u64) {
+    /// Bounded backing bytes; currently always zero-initialized because only mmap and read expose data.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Copies bytes from the region starting at `offset`, returning the number moved.
+    pub fn read_into(&self, offset: u64, output: &mut [u8]) -> Result<usize> {
+        let start = usize::try_from(offset).map_err(|_| crate::Error::new("ashmem offset exceeds the address space"))?;
+        if start > self.data.len() {
+            return bail("ashmem read offset exceeds the region size");
+        }
+        let count = output.len().min(self.data.len() - start);
+        output[..count].copy_from_slice(&self.data[start..start + count]);
+        Ok(count)
+    }
+
+    /// Replaces the backing bytes with a bounded slice; the slice must exactly cover the region size.
+    pub fn replace_data(&mut self, data: &[u8]) -> Result<()> {
+        if data.len() != self.data.len() {
+            return bail("ashmem shared window does not cover the region size");
+        }
+        self.data.copy_from_slice(data);
+        Ok(())
+    }
+
+    /// Writes a bounded slice into the region at `offset`; the write must stay inside the region.
+    pub fn write_region(&mut self, offset: u64, data: &[u8]) -> Result<()> {
+        let start = usize::try_from(offset).map_err(|_| crate::Error::new("ashmem offset exceeds the address space"))?;
+        let end = start
+            .checked_add(data.len())
+            .ok_or_else(|| crate::Error::new("ashmem shared window wraps around"))?;
+        if end > self.data.len() {
+            return bail("ashmem shared window exceeds the region size");
+        }
+        self.data[start..end].copy_from_slice(data);
+        Ok(())
+    }
+
+    pub fn set_prot_mask(&mut self, prot_mask: u64) -> Result<()> {
+        if prot_mask & !ASHMEM_PROT_MASK != 0 {
+            return bail(format!("ashmem protection mask has unsupported bits {prot_mask:#x}"));
+        }
+        if self.prot_mask & prot_mask != prot_mask {
+            return bail("ashmem protection mask may only remove protection bits");
+        }
         self.prot_mask = prot_mask;
+        Ok(())
     }
 
     pub const fn prot_mask(&self) -> u64 {
@@ -757,7 +808,7 @@ impl Devices {
     pub fn write(&mut self, entry: &DeviceEntry, bytes: &[u8]) -> Result<Transfer> {
         match entry.kind {
             DeviceKind::Properties | DeviceKind::Input => bail("the device is read-only"),
-            DeviceKind::Ashmem => bail("ashmem does not support a read/write data path"),
+            DeviceKind::Ashmem => bail("ashmem does not support a write data path"),
             DeviceKind::Console => {
                 self.console.write(bytes)?;
                 Ok(Transfer {
@@ -782,7 +833,11 @@ impl Devices {
     /// offset and advances it, returning a short count at its end.
     pub fn read(&mut self, entry: &DeviceEntry, output: &mut [u8]) -> Result<Transfer> {
         match entry.kind {
-            DeviceKind::Ashmem => bail("ashmem does not support a read/write data path"),
+            DeviceKind::Ashmem => {
+                let count = self.ashmem.read_into(entry.offset, output)?;
+                let offset = Self::advanced_offset(entry.offset, count)?;
+                Ok(Transfer { count, offset })
+            }
             DeviceKind::Properties => {
                 let snapshot = self.properties.snapshot();
                 let start = Self::checked_start(entry.offset)?;
