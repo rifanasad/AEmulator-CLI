@@ -45,6 +45,7 @@ pub const NR_CLOCK_NANOSLEEP: u64 = 115;
 pub const NR_SCHED_YIELD: u64 = 124;
 pub const NR_RT_SIGACTION: u64 = 134;
 pub const NR_RT_SIGPROCMASK: u64 = 135;
+pub const NR_PRCTL: u64 = 167;
 pub const NR_GETPID: u64 = 172;
 pub const NR_GETTID: u64 = 178;
 pub const NR_BRK: u64 = 214;
@@ -75,6 +76,22 @@ const MAX_IO: u64 = 16 * 1024 * 1024;
 const MMAP_BASE: u64 = 0x1000_0000;
 pub(crate) const TIME_SLICE: u64 = 512;
 
+/// The `prctl` options this bounded E7 surface answers, with the values Linux uses in
+/// `include/uapi/linux/prctl.h`. Only options whose semantics the interpreter can actually provide are listed;
+/// every other option is rejected with `-EINVAL`, so a guest can never mistake a faked success for a real one.
+const PR_GET_DUMPABLE: u64 = 3;
+const PR_SET_DUMPABLE: u64 = 4;
+const PR_SET_NAME: u64 = 15;
+const PR_GET_NAME: u64 = 16;
+const PR_SET_NO_NEW_PRIVS: u64 = 38;
+const PR_GET_NO_NEW_PRIVS: u64 = 39;
+/// `PR_PAC_RESET_KEYS` addresses the four AArch64 pointer-authentication key slots; a wider mask is not a request.
+const PR_PAC_RESET_KEYS: u64 = 54;
+const PR_PAC_KEY_MASK: u64 = 0xF;
+/// Top-byte-ignore is never enabled, so any non-zero requested control is refused instead of accepted.
+const PR_SET_TAGGED_ADDR_CTRL: u64 = 55;
+const PR_GET_TAGGED_ADDR_CTRL: u64 = 56;
+
 const CLONE_VM: u64 = 0x0000_0100;
 const CLONE_SETTLS: u64 = 0x0008_0000;
 const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
@@ -92,6 +109,12 @@ struct Thread {
     regs: Registers,
     status: ThreadStatus,
     clear_child_tid: u64,
+    /// The 16-byte `comm` reported by `prctl(PR_GET_NAME)`; Linux stores it NUL-padded inside the task struct.
+    comm: [u8; 16],
+    /// The `PR_GET_DUMPABLE` bit; Linux starts every task dumpable.
+    dumpable: bool,
+    /// The one-way `PR_SET_NO_NEW_PRIVS` bit, never cleared once set.
+    no_new_privs: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +270,9 @@ impl LinuxState {
                     regs: machine.regs.clone(),
                     status: ThreadStatus::Runnable,
                     clear_child_tid: 0,
+                    comm: [0; 16],
+                    dumpable: true,
+                    no_new_privs: false,
                 },
             );
             self.current = 1;
@@ -255,7 +281,7 @@ impl LinuxState {
     }
 
     /// Snapshot codec for syscall-side state: the program break, mmap bump pointer, RNG/time counters, and every
-    /// cooperative thread with its registers, futex wait, and clear-child-tid pointer.
+    /// cooperative thread with its registers, futex wait, clear-child-tid pointer, `prctl` comm, and prctl flags.
     pub(crate) fn encode(&self, out: &mut Writer) -> Result<()> {
         if self.threads.len() > crate::emu::snapshot::MAX_SNAPSHOT_THREADS {
             return bail(format!(
@@ -307,6 +333,9 @@ impl LinuxState {
                 }
             }
             out.u64(thread.clear_child_tid);
+            out.bytes(&thread.comm);
+            out.boolean(thread.dumpable);
+            out.boolean(thread.no_new_privs);
         }
         Ok(())
     }
@@ -394,12 +423,21 @@ impl LinuxState {
                 value => return bail(format!("snapshot thread status {value} is unknown")),
             };
             let clear_child_tid = input.u64()?;
+            let mut comm = [0u8; 16];
+            for slot in &mut comm {
+                *slot = input.u8()?;
+            }
+            let dumpable = input.boolean()?;
+            let no_new_privs = input.boolean()?;
             threads.insert(
                 tid,
                 Thread {
                     regs,
                     status,
                     clear_child_tid,
+                    comm,
+                    dumpable,
+                    no_new_privs,
                 },
             );
         }
@@ -649,6 +687,9 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
                                 regs: child,
                                 status: ThreadStatus::Runnable,
                                 clear_child_tid,
+                                comm: [0; 16],
+                                dumpable: true,
+                                no_new_privs: false,
                             },
                         );
                         tid as i64
@@ -919,6 +960,10 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             }
             machine.mem.unmap(address, length_argument)?;
             machine.regs.set_x(0, 0);
+        }
+        NR_PRCTL => {
+            let result = prctl(machine, state, arg(0), [arg(1), arg(2), arg(3), arg(4)]);
+            machine.regs.set_x(0, result as u64);
         }
         _ => machine.regs.set_x(0, (-ENOSYS) as u64),
     }
@@ -1314,9 +1359,99 @@ fn binder_write_death(machine: &mut Machine, notification: &crate::binder::Death
     Ok(())
 }
 
+/// The bounded AArch64 `prctl` surface. bionic needs three options in this build, and each is backed by state that a
+/// snapshot round-trips: the 16-byte `comm`, the dumpable flag, and the one-way no-new-privileges flag. Options with no
+/// interpreter-backed semantics (map names, seccomp, capability sets, timerslack, pdeath signals, subreaper) are
+/// rejected instead of answered, because a fake success would let a guest believe a control it does not have.
+fn prctl(machine: &mut Machine, state: &mut LinuxState, option: u64, values: [u64; 4]) -> i64 {
+    let (a2, a3, a4, a5) = (values[0], values[1], values[2], values[3]);
+    match option {
+        PR_GET_DUMPABLE => {
+            if a2 != 0 || a3 != 0 || a4 != 0 || a5 != 0 {
+                return -EINVAL;
+            }
+            i64::from(state.threads.get(&state.current).is_some_and(|thread| thread.dumpable))
+        }
+        PR_SET_DUMPABLE => {
+            if a2 > 1 {
+                return -EINVAL;
+            }
+            if let Some(thread) = state.threads.get_mut(&state.current) {
+                thread.dumpable = a2 == 1;
+            }
+            0
+        }
+        PR_GET_NO_NEW_PRIVS => {
+            if a2 != 0 || a3 != 0 || a4 != 0 || a5 != 0 {
+                return -EINVAL;
+            }
+            i64::from(state.threads.get(&state.current).is_some_and(|thread| thread.no_new_privs))
+        }
+        PR_SET_NO_NEW_PRIVS => {
+            if a2 != 1 || a3 != 0 || a4 != 0 || a5 != 0 {
+                return -EINVAL;
+            }
+            if let Some(thread) = state.threads.get_mut(&state.current) {
+                thread.no_new_privs = true;
+            }
+            0
+        }
+        PR_SET_NAME => {
+            let mut comm = [0u8; 16];
+            if machine.mem.read(a2, &mut comm).is_err() {
+                return -EFAULT;
+            }
+            if comm.iter().all(|byte| *byte != 0) {
+                return -EINVAL;
+            }
+            if let Some(thread) = state.threads.get_mut(&state.current) {
+                thread.comm = comm;
+            }
+            0
+        }
+        PR_GET_NAME => {
+            if a2 == 0 || a3 != 0 || a4 != 0 || a5 != 0 {
+                return -EINVAL;
+            }
+            let mut comm = [0u8; 16];
+            if let Some(thread) = state.threads.get(&state.current) {
+                comm = thread.comm;
+            }
+            match machine.mem.write(a2, &comm) {
+                Ok(()) => 0,
+                Err(_) => -EFAULT,
+            }
+        }
+        PR_PAC_RESET_KEYS => {
+            if a2 > PR_PAC_KEY_MASK {
+                return -EINVAL;
+            }
+            0
+        }
+        PR_SET_TAGGED_ADDR_CTRL => {
+            if a2 != 0 {
+                return -EINVAL;
+            }
+            0
+        }
+        PR_GET_TAGGED_ADDR_CTRL => {
+            if a2 != 0 || a3 != 0 || a4 != 0 || a5 != 0 {
+                return -EINVAL;
+            }
+            0
+        }
+        _ => -EINVAL,
+    }
+}
+
 /// Bounded guest binder adapter over [`crate::binder::BinderBroker`]. The adapter has its own small ioctl ABI rather
 /// than claiming the complete kernel binder protocol: registration, lookup, transactions/replies, death links, and
-/// one-record drain operations for two guest processes.
+/// one-record drain operations.
+///
+/// The adapter has **no fd-to-pid table**: the caller pid is read out of the 48-byte argument struct like every other
+/// field, so a single descriptor can act as any pid and read or close another pid's queues. The kernel binder driver
+/// keeps that mapping, so a per-descriptor owner table is the documented gap this surface must close before it may
+/// claim process isolation.
 fn binder_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
     match request {
         BINDER_REGISTER => {
@@ -2555,4 +2690,157 @@ mod tests {
 
         std::fs::remove_dir_all(&directory).unwrap();
     }
+
+    #[test]
+    fn prctl_round_trips_the_thread_name_and_flags_it_owns() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        let name = |machine: &mut Machine| {
+            let mut buffer = [0u8; 16];
+            machine.mem.read(0x3000, &mut buffer).unwrap();
+            buffer
+        };
+
+        // A 16-byte name needs a NUL inside those 16 bytes or Linux refuses it.
+        machine.mem.initialize(0x3000, b"render_thread\0").unwrap();
+        machine.regs.set_x(8, NR_PRCTL);
+        machine.regs.set_x(0, PR_SET_NAME as u64);
+        machine.regs.set_x(1, 0x3000);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        machine.mem.initialize(0x3000, &[0xFF; 16]).unwrap();
+        machine.regs.set_x(0, PR_GET_NAME as u64);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        assert_eq!(b"render_thread\0", &name(&mut machine)[..14]);
+
+        machine.mem.initialize(0x3000, &[b'x'; 16]).unwrap();
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-EINVAL) as u64, machine.regs.x(0), "an unterminated 16-byte name is not a comm");
+
+        machine.mem.initialize(0x3000, b"surfaceflinger\0").unwrap();
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        machine.mem.initialize(0x3000, &[0xFF; 16]).unwrap();
+        machine.regs.set_x(0, PR_GET_NAME as u64);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        assert_eq!(b"surfaceflinger\0\0", &name(&mut machine)[..16]);
+    }
+
+    #[test]
+    fn prctl_validates_pointers_flags_and_options() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+
+        // Linux starts every task dumpable, and a value outside {0, 1} is refused.
+        machine.regs.set_x(8, NR_PRCTL);
+        machine.regs.set_x(0, PR_GET_DUMPABLE as u64);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(1, machine.regs.x(0));
+        machine.regs.set_x(0, PR_SET_DUMPABLE as u64);
+        machine.regs.set_x(1, 0);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        machine.regs.set_x(0, PR_GET_DUMPABLE as u64);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        machine.regs.set_x(1, 2);
+        machine.regs.set_x(0, PR_SET_DUMPABLE as u64);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-EINVAL) as u64, machine.regs.x(0));
+        machine.regs.set_x(1, 1);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        machine.regs.set_x(0, PR_GET_DUMPABLE as u64);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(1, machine.regs.x(0));
+
+        // An unreadable name pointer is EFAULT, not EINVAL.
+        machine.regs.set_x(0, PR_SET_NAME as u64);
+        machine.regs.set_x(1, 0xdead_0000);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-EFAULT) as u64, machine.regs.x(0));
+
+        // no_new_privs is one-way and takes exactly one auxiliary argument set to 1.
+        machine.regs.set_x(0, PR_GET_NO_NEW_PRIVS as u64);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        machine.regs.set_x(0, PR_SET_NO_NEW_PRIVS as u64);
+        machine.regs.set_x(1, 1);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        machine.regs.set_x(0, PR_GET_NO_NEW_PRIVS as u64);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(1, machine.regs.x(0));
+        machine.regs.set_x(1, 1);
+        machine.regs.set_x(2, 3);
+        machine.regs.set_x(0, PR_SET_NO_NEW_PRIVS as u64);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-EINVAL) as u64, machine.regs.x(0), "only the five-argument request is accepted");
+
+        // AArch64 pointer-authentication and tagged-address controls the interpreter can answer.
+        machine.regs.set_x(0, PR_PAC_RESET_KEYS as u64);
+        machine.regs.set_x(1, 0xF);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        machine.regs.set_x(1, 0x10);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-EINVAL) as u64, machine.regs.x(0));
+        machine.regs.set_x(0, PR_SET_TAGGED_ADDR_CTRL as u64);
+        machine.regs.set_x(1, 0);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        machine.regs.set_x(1, 1);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-EINVAL) as u64, machine.regs.x(0));
+        machine.regs.set_x(0, PR_GET_TAGGED_ADDR_CTRL as u64);
+        machine.regs.set_x(1, 0);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+
+        // Every unlisted option, including the ones this surface deliberately rejects, is EINVAL.
+        for option in [1u64, 22, 29, 36, 0x59616d61, 0x53564d41] {
+            machine.regs.set_x(0, option);
+            handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+            assert_eq!((-EINVAL) as u64, machine.regs.x(0), "option {option} has no bounded answer");
+        }
+    }
+
+    #[test]
+    fn prctl_state_survives_a_snapshot_round_trip() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        machine.mem.initialize(0x3000, b"audit\0").unwrap();
+        machine.regs.set_x(8, NR_PRCTL);
+        machine.regs.set_x(0, PR_SET_NAME as u64);
+        machine.regs.set_x(1, 0x3000);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        machine.regs.set_x(0, PR_SET_NO_NEW_PRIVS as u64);
+        machine.regs.set_x(1, 1);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+
+        let mut out = Writer::new();
+        state.encode(&mut out).unwrap();
+        let mut reader = Reader::new(out.as_bytes());
+        let restored = LinuxState::decode(&mut reader).unwrap();
+        reader.finish().unwrap();
+        machine.regs.set_x(0, PR_GET_NO_NEW_PRIVS as u64);
+        handle_syscall(&mut machine, &mut host, &mut restored).unwrap();
+        assert_eq!(1, machine.regs.x(0));
+        machine.mem.initialize(0x3000, &[0xFF; 16]).unwrap();
+        machine.regs.set_x(0, PR_GET_NAME as u64);
+        machine.regs.set_x(1, 0x3000);
+        handle_syscall(&mut machine, &mut host, &mut restored).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        let mut comm = [0u8; 16];
+        machine.mem.read(0x3000, &mut comm).unwrap();
+        assert_eq!(b"audit\0\0\0\0\0\0\0\0\0\0\0", &comm[..16]);
+    }
+
 }

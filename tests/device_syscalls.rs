@@ -1516,8 +1516,10 @@ fn write_binder_drain(fixture: &mut Fixture, address: u64, pid: u32, max: u32, o
     fixture.machine.mem.write_u64(address + 8, out).unwrap();
 }
 
+/// The numbers are this adapter's own `_IOC`-derived scheme, not the kernel binder ABI; the test pins their internal
+/// consistency and the LP64 macro layout that produced them.
 #[test]
-fn binder_ioctl_encodings_match_the_aarch64_lp64_abi() {
+fn binder_ioctl_encodings_are_internally_consistent() {
     assert_eq!(0xC030_4201, BINDER_REGISTER);
     assert_eq!(0xC030_4202, BINDER_LOOKUP);
     assert_eq!(0xC030_4203, BINDER_TRANSACT);
@@ -1889,4 +1891,120 @@ fn binder_descriptor_is_ioctl_only_and_fail_closed() {
 
     assert_eq!(0, fixture.guest_close(fd));
     assert_eq!((-EBADF) as u64, fixture.guest_ioctl(fd, BINDER_LOOKUP, INFO_PAGE));
+}
+
+#[test]
+fn prctl_answers_the_bounded_thread_options_over_the_syscall_abi() {
+    let mut fixture = Fixture::new();
+
+    // The 16-byte comm is written by PR_SET_NAME and read back verbatim by PR_GET_NAME.
+    fixture.machine.mem.initialize(DATA_PAGE, b"hwuiTask0\0").unwrap();
+    assert_eq!(0, fixture.syscall(167, [15, DATA_PAGE, 0, 0, 0, 0]));
+    fixture.machine.mem.initialize(DATA_PAGE, &[0xFF; 16]).unwrap();
+    assert_eq!(0, fixture.syscall(167, [16, DATA_PAGE, 0, 0, 0, 0]));
+    let mut comm = [0u8; 16];
+    fixture.machine.mem.read(DATA_PAGE, &mut comm).unwrap();
+    assert_eq!(b"hwuiTask0\0\0\0\0\0\0\0", &comm[..16]);
+
+    // A name without a NUL inside 16 bytes is refused, and an unmapped pointer faults.
+    fixture.machine.mem.initialize(DATA_PAGE, &[b'z'; 16]).unwrap();
+    assert_eq!((-EINVAL) as u64, fixture.syscall(167, [15, DATA_PAGE, 0, 0, 0, 0]));
+    assert_eq!((-EFAULT) as u64, fixture.syscall(167, [15, 0xdead_0000, 0, 0, 0, 0]));
+
+    // Dumpable starts at 1; the only accepted values are 0 and 1.
+    assert_eq!(1, fixture.syscall(167, [3, 0, 0, 0, 0, 0]));
+    assert_eq!(0, fixture.syscall(167, [4, 0, 0, 0, 0, 0]));
+    assert_eq!(0, fixture.syscall(167, [3, 0, 0, 0, 0, 0]));
+    assert_eq!(0, fixture.syscall(167, [4, 1, 0, 0, 0, 0]));
+    assert_eq!(1, fixture.syscall(167, [3, 0, 0, 0, 0, 0]));
+    assert_eq!((-EINVAL) as u64, fixture.syscall(167, [4, 2, 0, 0, 0, 0]));
+
+    // no_new_privs is one-way and takes exactly (1, 0, 0, 0).
+    assert_eq!(0, fixture.syscall(167, [39, 0, 0, 0, 0, 0]));
+    assert_eq!(0, fixture.syscall(167, [38, 1, 0, 0, 0, 0]));
+    assert_eq!(1, fixture.syscall(167, [39, 0, 0, 0, 0, 0]));
+    assert_eq!((-EINVAL) as u64, fixture.syscall(167, [38, 1, 5, 0, 0, 0]));
+
+    // AArch64 pointer-authentication keys and the tagged-address control have bounded answers.
+    assert_eq!(0, fixture.syscall(167, [54, 0xF, 0, 0, 0, 0]));
+    assert_eq!((-EINVAL) as u64, fixture.syscall(167, [54, 0x10, 0, 0, 0, 0]));
+    assert_eq!(0, fixture.syscall(167, [55, 0, 0, 0, 0, 0]));
+    assert_eq!((-EINVAL) as u64, fixture.syscall(167, [55, 1, 0, 0, 0, 0]));
+    assert_eq!(0, fixture.syscall(167, [56, 0, 0, 0, 0, 0]));
+
+    // Map names, seccomp, capability sets, timerslack, pdeath signals, and subreaper are rejected, not faked.
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(167, [0x53564d41, 0, 0x1000, 0x1000, PATH_PAGE, 0])
+    );
+    assert_eq!((-EINVAL) as u64, fixture.syscall(167, [22, 1, 0, 0, 0, 0]));
+    assert_eq!((-EINVAL) as u64, fixture.syscall(167, [29, 5000, 0, 0, 0, 0]));
+    assert_eq!((-EINVAL) as u64, fixture.syscall(167, [1, 9, 0, 0, 0, 0]));
+    assert_eq!((-EINVAL) as u64, fixture.syscall(167, [36, 1, 0, 0, 0, 0]));
+}
+
+#[test]
+fn binder_broker_limits_reject_the_sixty_fifth_service_and_the_257th_outstanding_transaction() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(BINDER_PATH, AT_FDCWD, O_RDWR);
+
+    // Services 1..64 register from pids 100..163; the 65th name is refused before any broker state changes.
+    for index in 0..aemu_cli::binder::MAX_BINDER_SERVICES {
+        let name = format!("svc{index:02}");
+        fixture.machine.mem.initialize(PATH_PAGE, name.as_bytes()).unwrap();
+        let owner = 100 + index as u32;
+        write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(owner, PATH_PAGE, name.len() as u64));
+        assert_eq!(
+            (index + 1) as u64,
+            fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE),
+            "service {index} is inside the 64-service limit"
+        );
+    }
+    let over_limit_name = "svc64";
+    fixture.machine.mem.initialize(PATH_PAGE, over_limit_name.as_bytes()).unwrap();
+    let over_limit = over_limit_name.len() as u64;
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(999, PATH_PAGE, over_limit));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+
+    // Outstanding transactions are bounded across the whole broker, so the 257th queued transaction is refused.
+    fixture.machine.mem.initialize(DATA_PAGE, b"load").unwrap();
+    for index in 0..aemu_cli::binder::MAX_BINDER_TRANSACTIONS as u32 {
+        write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(20, 1, 7, DATA_PAGE, 4));
+        assert_eq!(
+            (index + 1) as u64,
+            fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE),
+            "transaction {index} is inside the 256-transaction limit"
+        );
+    }
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(20, 1, 7, DATA_PAGE, 4));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+
+    // The 256 accepted transactions stay queued, so the owner still drains its first record unchanged.
+    write_binder_drain(&mut fixture, STAT_PAGE, 100, 1, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+    assert_eq!(1, fixture.machine.mem.read_u64(STAT_PAGE + 64).unwrap());
+    assert_eq!(20, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 8).unwrap());
+}
+
+#[test]
+fn binder_close_process_notifies_a_client_that_linked_to_another_owners_service_once() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(BINDER_PATH, AT_FDCWD, O_RDWR);
+    fixture.machine.mem.initialize(PATH_PAGE, b"solo").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, PATH_PAGE, 4));
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::link(20, 1));
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_LINK_TO_DEATH, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::close(10));
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_CLOSE, INFO_PAGE));
+
+    write_binder_drain(&mut fixture, STAT_PAGE, 20, 1, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_DEATHS, STAT_PAGE));
+    assert_eq!(20, fixture.machine.mem.read_u32(STAT_PAGE + 64).unwrap());
+    assert_eq!(1, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 4).unwrap());
+    let mut name = [0u8; 4];
+    fixture.machine.mem.read(STAT_PAGE + 64 + 12, &mut name).unwrap();
+    assert_eq!(b"solo", &name);
+    write_binder_drain(&mut fixture, STAT_PAGE, 20, 1, STAT_PAGE + 64);
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_DEATHS, STAT_PAGE));
 }

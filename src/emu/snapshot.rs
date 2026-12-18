@@ -24,7 +24,7 @@ pub const MAX_SNAPSHOT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SNAPSHOT_THREADS: usize = 1024;
 /// Snapshot file magic and format version; any other prefix is rejected before parsing state.
 pub const SNAPSHOT_FILE_MAGIC: [u8; 8] = *b"AUEMSNP1";
-pub const SNAPSHOT_FILE_VERSION: u32 = 5;
+pub const SNAPSHOT_FILE_VERSION: u32 = 6;
 /// A snapshot file carries the same bounded core bytes plus a small fixed header and length prefixes.
 pub const MAX_SNAPSHOT_FILE_BYTES: usize = MAX_SNAPSHOT_TOTAL_BYTES + 1024 * 1024;
 pub const MAX_SNAPSHOT_NAME_BYTES: usize = 64;
@@ -137,7 +137,7 @@ impl CoreSnapshot {
 }
 
 /// Encodes the virtual device state that a snapshot captures: console streams, framebuffer layout and pixels, the
-/// property snapshot text, host-seeded input events, and the ashmem metadata region.
+/// property snapshot text, host-seeded input events, the ashmem metadata region, and the binder broker queues.
 fn encode_devices(devices: &crate::emu::device::Devices, out: &mut Writer) -> Result<()> {
     out.bytes(devices.console.output());
     out.bytes(devices.console.pending_input());
@@ -620,7 +620,7 @@ mod tests {
         file[4] ^= 0xFF;
         assert!(CoreSnapshot::from_bytes(&file).is_err(), "a foreign magic must not decode");
         file[4] ^= 0xFF;
-        for version in [0u32, 1, 2, 3, 4, 6, u32::MAX] {
+        for version in [0u32, 1, 2, 3, 4, 5, 7, u32::MAX] {
             file[8..12].copy_from_slice(&version.to_le_bytes());
             assert!(CoreSnapshot::from_bytes(&file).is_err(), "version {version} must not decode");
         }
