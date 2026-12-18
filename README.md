@@ -22,7 +22,7 @@ The released `main` branch remains the separate machine-control CLI. This branch
   CI-built clang freestanding and musl guests: `hello from clang`, `hello from musl`, a two-pthread mutex/join program
   that prints exactly `threads ok 100 3`, and a PIE dynamically linked by the guest musl ldso
   (`hello from dynamic musl`).
-- Early E6 ROM workflows: offline-tested JSON and legacy `rom.list` catalog parsing with local AND search,
+- E6 (bounded) ROM workflows and device bus: offline-tested JSON and legacy `rom.list` catalog parsing with local AND search,
   bounded HTTP downloads with redirect limits and SHA-256 verification, plus firmware staging import for
   ZIP, TAR, `TAR.MD5`, Odin `.md5` names and raw IMG. Android sparse structure is validated and the bounded
   `expand_android_sparse` API materializes dense RAW/FILL/DONT_CARE output with cleanup on failure. Importer still
@@ -31,8 +31,8 @@ The released `main` branch remains the separate machine-control CLI. This branch
   descriptors now allocate the lowest free fd and reuse numbers after close, enforce `O_RDONLY`/`O_WRONLY`/`O_RDWR`
   access with `EBADF`, and expose signed `lseek` for the framebuffer; console and stdio streams return `ESPIPE`, while
   host-backed regular files seek through the Host trait (including past the end). `pread64` on the console returns
-  `ESPIPE`, framebuffer `mmap` is a bounded read-only `MAP_PRIVATE` snapshot while non-framebuffer device mappings
-  return `ENXIO`, and near-miss paths stay host files. Ext4 filesystem
+  `ESPIPE`, framebuffer `mmap` supports read-only `MAP_PRIVATE` snapshots plus bounded shared-live `MAP_SHARED`
+  windows, ashmem regions are independently opened, bounded, and shareable live, and near-miss paths stay host files. Ext4 filesystem
   extraction, archive/updater-script symlink metadata, and bounded updater-script mode rules (`set_perm`,
   `set_perm_recursive`, `set_metadata`, and `set_metadata_recursive`) are present; modes apply only to staged regular
   files, map partition layout prefixes, and never follow host symlinks. The property store is guest-visible as a
@@ -258,8 +258,15 @@ mapping reach the bounded ashmem region before an ashmem read or exit, and the r
 snapshot paths. `ASHMEM_SET_SIZE` is rejected while a mapping is live, one shared ashmem window is allowed, an exact
 `munmap` syncs and releases it, and `MAP_PRIVATE` remains a documented deferred anonymous surface. Snapshot files
 are now `AUEMSNP` version 3, capturing the live ashmem share and region bytes; earlier versions are rejected.
-E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, and no full device bus/input
-data path yet.
+Independent ashmem regions are green in run
+[50225029266](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50225029266) at commit `36b88b9`, bringing
+the suite to 238 tests; every `/dev/ashmem` open creates an independent bounded region with its own name, size,
+protection mask and zeroed data, while `MAP_SHARED` windows for distinct regions stay live in parallel. Guest
+stores through a mapping reach that region, so independent read/lseek paths return different contents. Size changes
+are rejected only for the mapped region, an exact `munmap` syncs and releases the share, and snapshot files are now
+`AUEMSNP` version 4, capturing every region and its live shares. With the device bus, shared-live framebuffer and
+ashmem, and bounded snapshot persistence all verified, E6 is complete (bounded surface, not a bootable VM claim);
+E7 has not started.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

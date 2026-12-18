@@ -58,7 +58,7 @@ akan menjadi kernel yang benar.
   relocasi juga diperbaiki: `ANDS/BICS` immediate sebelumnya hanya mengubah flag dan tidak menulis `Rd` (`w27` tipe
   `GLOB_DAT` tetap nol); test regresi membuktikan penulisan tujuan dan perilaku `TST` (`Rd = XZR`). Subset NEON/FP
   yang dipakai binary nyata tetap dilindungi test DUP, load/store vektor, MOVI/ORR, FMOV dan scalar FP.
-- **E6 (parsial) — katalog ROM, download, dan fondasi importer: TERVERIFIKASI** pada run GitHub Actions
+- **E6 (bounded) — devices, firmware import & ROM catalog: TERVERIFIKASI** pada run GitHub Actions
   **49699750193** (commit `00f7af8`): strict fmt, clippy `-D warnings`, 84 test, dan guest E3/E4/E5 tetap hijau.
   Terbukti: JSON/`rom.list` Plus dengan warning record rusak, pencarian lokal AND, ZIP/TAR/Odin fixture,
   MD5 sidecar dan trailer, batas traversal/special file/ukuran, redirect HTTPS→HTTP ditolak, `Content-Length`,
@@ -201,8 +201,14 @@ akan menjadi kernel yang benar.
   `munmap` eksak melakukan sync lalu melepas, dan `MAP_PRIVATE` tetap deferred; snapshot menjadi `AUEMSNP` versi 3,
   menyimpan share ashmem dan byte region; total test 236, binary 3.047.304 byte. Ini shared-live ashmem bounded,
   bukan backing shmem/pin/purge penuh.
-  **E6 belum selesai**: analisis bootability (boot-readiness deskriptif sudah ada), dan device bus/console/fb0/input
-  data path penuh belum ada.
+  Ashmem region independen hijau pada run **50225029266** (commit `36b88b9`): setiap open `/dev/ashmem` membuat
+  region independen bounded dengan nama, ukuran, mask proteksi, dan data zeroed sendiri, sementara window
+  `MAP_SHARED` untuk region berbeda tetap live paralel. Store guest lewat mapping mencapai region yang sesuai,
+  sehingga read/lseek independen menghasilkan isi berbeda. Perubahan size ditolak hanya untuk region yang sedang
+  mapped, `munmap` eksak melakukan sync lalu melepas, dan snapshot menjadi `AUEMSNP` versi 4, menyimpan semua
+  region dan share live-nya; total test 238, binary 3.058.024 byte. Dengan device bus, shared-live framebuffer dan
+  ashmem, serta persistence snapshot bounded sudah terverifikasi, **E6 selesai (bounded, bukan klaim VM bootable);
+  E7 belum dimulai**.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
