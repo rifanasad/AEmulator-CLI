@@ -163,7 +163,8 @@ fn snapshot_command(arguments: &[String]) -> Result<i32> {
             println!("console output: {} bytes", machine.devices.console.output().len());
             println!("properties: {}", machine.devices.properties.len());
             println!("input events: {}", machine.devices.input.len());
-            println!("ashmem size: {}", machine.devices.ashmem.size());
+            println!("ashmem regions: {}", machine.devices.ashmem_regions.len());
+            println!("ashmem region 0 size: {}", machine.devices.ashmem_region(0).size());
             Ok(0)
         }
         _ => Err(Error::new(snapshot_usage())),
