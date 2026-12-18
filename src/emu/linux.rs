@@ -1365,12 +1365,7 @@ fn binder_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
             let Ok(call) = read_binder_call(machine, argument) else {
                 return -EFAULT;
             };
-            let payload = match read_binder_payload(
-                machine,
-                call.payload_ptr,
-                call.payload_len,
-                crate::binder::MAX_BINDER_PAYLOAD_BYTES,
-            ) {
+            let payload = match read_binder_payload(machine, call.payload_ptr, call.payload_len, crate::binder::MAX_BINDER_PAYLOAD_BYTES) {
                 Ok(payload) => payload,
                 Err(errno) => return errno,
             };
@@ -1383,12 +1378,7 @@ fn binder_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
             let Ok(call) = read_binder_call(machine, argument) else {
                 return -EFAULT;
             };
-            let payload = match read_binder_payload(
-                machine,
-                call.payload_ptr,
-                call.payload_len,
-                crate::binder::MAX_BINDER_PAYLOAD_BYTES,
-            ) {
+            let payload = match read_binder_payload(machine, call.payload_ptr, call.payload_len, crate::binder::MAX_BINDER_PAYLOAD_BYTES) {
                 Ok(payload) => payload,
                 Err(errno) => return errno,
             };

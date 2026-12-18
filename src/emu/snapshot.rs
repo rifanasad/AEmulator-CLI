@@ -531,8 +531,7 @@ mod tests {
         assert_eq!(second_region.as_slice(), machine.devices.ashmem_region(1).data());
         assert_eq!(Some(&b"second"[..]), machine.devices.ashmem_region(1).name());
         assert_eq!(
-            expected_binder,
-            machine.devices.binder,
+            expected_binder, machine.devices.binder,
             "every binder queue must survive the snapshot"
         );
         assert_eq!(Some(service), machine.devices.binder.lookup(20, "svc").unwrap());

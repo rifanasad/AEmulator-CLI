@@ -404,7 +404,9 @@ impl BinderBroker {
         let next_transaction = input.u64()?;
         let service_count = usize::try_from(input.u32()?).map_err(|_| Error::new("binder service count exceeds the address space"))?;
         if service_count > MAX_BINDER_SERVICES {
-            return bail(format!("binder service count {service_count} exceeds the {MAX_BINDER_SERVICES}-service limit"));
+            return bail(format!(
+                "binder service count {service_count} exceeds the {MAX_BINDER_SERVICES}-service limit"
+            ));
         }
         let mut services = BTreeMap::new();
         let mut names = BTreeMap::new();
@@ -452,11 +454,15 @@ impl BinderBroker {
         let in_flight = decode_transactions(input, &services)?;
         let replies = decode_replies(input, &services)?;
         if incoming.len() + in_flight.len() + replies.len() > MAX_BINDER_TRANSACTIONS {
-            return bail(format!("binder snapshot has more than {MAX_BINDER_TRANSACTIONS} outstanding transactions"));
+            return bail(format!(
+                "binder snapshot has more than {MAX_BINDER_TRANSACTIONS} outstanding transactions"
+            ));
         }
         let death_count = usize::try_from(input.u32()?).map_err(|_| Error::new("binder death count exceeds the address space"))?;
         if death_count > MAX_BINDER_DEATHS {
-            return bail(format!("binder death count {death_count} exceeds the {MAX_BINDER_DEATHS}-notification limit"));
+            return bail(format!(
+                "binder death count {death_count} exceeds the {MAX_BINDER_DEATHS}-notification limit"
+            ));
         }
         let mut deaths = Vec::new();
         let mut death_targets = BTreeSet::new();
@@ -532,7 +538,9 @@ fn encode_transaction(out: &mut Writer, transaction: &BinderTransaction) {
 fn decode_transactions(input: &mut Reader<'_>, services: &BTreeMap<u32, Service>) -> Result<Vec<BinderTransaction>> {
     let count = usize::try_from(input.u32()?).map_err(|_| Error::new("binder transaction count exceeds the address space"))?;
     if count > MAX_BINDER_TRANSACTIONS {
-        return bail(format!("binder transaction count {count} exceeds the {MAX_BINDER_TRANSACTIONS}-transaction limit"));
+        return bail(format!(
+            "binder transaction count {count} exceeds the {MAX_BINDER_TRANSACTIONS}-transaction limit"
+        ));
     }
     let mut transactions = Vec::new();
     for _ in 0..count {
@@ -580,7 +588,9 @@ fn encode_reply(out: &mut Writer, reply: &BinderReply) {
 fn decode_replies(input: &mut Reader<'_>, services: &BTreeMap<u32, Service>) -> Result<Vec<BinderReply>> {
     let count = usize::try_from(input.u32()?).map_err(|_| Error::new("binder reply count exceeds the address space"))?;
     if count > MAX_BINDER_TRANSACTIONS {
-        return bail(format!("binder reply count {count} exceeds the {MAX_BINDER_TRANSACTIONS}-transaction limit"));
+        return bail(format!(
+            "binder reply count {count} exceeds the {MAX_BINDER_TRANSACTIONS}-transaction limit"
+        ));
     }
     let mut replies = Vec::new();
     for _ in 0..count {
