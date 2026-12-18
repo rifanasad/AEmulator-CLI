@@ -346,6 +346,7 @@ mod tests {
         let handle = broker.register(10, "svc").unwrap();
         broker.link_to_death(20, handle).unwrap();
         let id = broker.transact(20, handle, 1, b"pending").unwrap();
+        assert_eq!(1, id, "the first binder transaction id is deterministic");
         broker.close_process(20).unwrap();
         assert!(broker.take_incoming(10).is_empty());
         assert!(broker.take_replies(20).is_empty());
