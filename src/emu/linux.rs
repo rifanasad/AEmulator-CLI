@@ -1809,9 +1809,7 @@ fn epoll_ctl<H: Host>(machine: &mut Machine, host: &mut H, epfd: u64, op: u64, f
         }
         _ => match state.interest_mut(fd) {
             Some(interest) => {
-                interest.events = events;
-                interest.data = data;
-                interest.oneshot_spent = false; // a MOD request re-arms a disarmed one-shot interest
+                interest.arm(events, data); // a MOD request re-arms a disarmed one-shot interest
                 Ok(0)
             }
             None => Ok(-ENOENT),
@@ -1890,33 +1888,29 @@ fn epoll_pwait<H: Host>(
     }
     let mut reported = 0usize;
     let mut records = Vec::new();
-    for interest in machine.devices.epoll(region).interests().to_vec() {
+    for interest in machine.devices.epoll(region as u64).interests().to_vec() {
         if reported >= maxevents {
             break;
         }
-        if interest.oneshot_spent {
+        if interest.oneshot_spent() {
             continue; // an EPOLLONESHOT interest stays disarmed until it is modified again
         }
-        let ready = match host.device_entry(interest.fd) {
+        let ready = match host.device_entry(interest.fd()) {
             Some(entry) => match entry.kind() {
-                DeviceKind::EventFd => host.poll_ready(interest.fd).unwrap_or(0),
+                DeviceKind::EventFd => host.poll_ready(interest.fd()).unwrap_or(0),
                 _ => machine.devices.ready_mask(&entry),
             },
-            None => host.poll_ready(interest.fd).unwrap_or(0),
+            None => host.poll_ready(interest.fd()).unwrap_or(0),
         };
-        let mask = ready & (interest.events | crate::emu::device::EPOLLERR | crate::emu::device::EPOLLHUP);
+        let mask = ready & (interest.events() | crate::emu::device::EPOLLERR | crate::emu::device::EPOLLHUP);
         if mask == 0 {
             continue;
         }
-        records.push((interest.fd, mask, interest.data));
+        records.push((interest.fd(), mask, interest.data()));
         reported += 1;
     }
-    for (fd, mask, data) in &records {
-        if let Some(interest) = machine.devices.epoll_mut(region).interest_mut(*fd) {
-            if interest.events & crate::emu::device::EPOLLONESHOT != 0 {
-                interest.oneshot_spent = true;
-            }
-        }
+    for (fd, _, _) in &records {
+        machine.devices.epoll_mut(region as u64).spend_oneshot(*fd);
     }
     for (index, (_, mask, data)) in records.iter().enumerate() {
         let record = events + (index * crate::emu::device::EPOLL_EVENT_BYTES) as u64;

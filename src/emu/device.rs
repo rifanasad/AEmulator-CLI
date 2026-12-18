@@ -854,6 +854,18 @@ impl EpollInterest {
     pub const fn oneshot_spent(&self) -> bool {
         self.oneshot_spent
     }
+
+    /// Records a `EPOLL_CTL_MOD` request: the new mask and data token, and a re-armed one-shot interest.
+    pub fn arm(&mut self, events: u32, data: u64) {
+        self.events = events;
+        self.data = data;
+        self.oneshot_spent = false;
+    }
+
+    /// Marks a reported `EPOLLONESHOT` interest as spent so the next wait stays quiet until it is modified.
+    pub fn spend(&mut self) {
+        self.oneshot_spent = true;
+    }
 }
 
 /// One epoll instance: its interest list in registration order, which is the order `epoll_pwait` reports.
@@ -912,6 +924,15 @@ impl EpollState {
             oneshot_spent: false,
         });
         Ok(())
+    }
+
+    /// Marks one interest as spent when it was an `EPOLLONESHOT` interest and has just been reported.
+    pub fn spend_oneshot(&mut self, fd: u64) {
+        if let Some(interest) = self.interest_mut(fd) {
+            if interest.events & crate::emu::device::EPOLLONESHOT != 0 {
+                interest.spend();
+            }
+        }
     }
 
     pub fn remove(&mut self, fd: u64) -> bool {
