@@ -1430,11 +1430,7 @@ fn binder_write_death(machine: &mut Machine, notification: &crate::binder::Death
 /// accepts, and the recorded range is reported back verbatim to the next caller. This surface delivers no signals,
 /// so no handler ever runs on the recorded stack; the request exists only so a guest can observe its own setting.
 fn sigaltstack(machine: &mut Machine, state: &mut LinuxState, new: u64, old: u64) -> i64 {
-    let mut alt_stack = state
-        .threads
-        .get(&state.current)
-        .map(|thread| thread.alt_stack)
-        .unwrap_or_default();
+    let mut alt_stack = state.threads.get(&state.current).map(|thread| thread.alt_stack).unwrap_or_default();
     if old != 0 {
         if machine.mem.write_u64(old, alt_stack.base).is_err()
             || machine.mem.write_u32(old + 8, alt_stack.flags as u32).is_err()
@@ -3054,12 +3050,7 @@ mod tests {
         let mut state = LinuxState::new(0x5000);
         machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
         machine.mem.map(0x6000, 0x2000, READ | WRITE).unwrap();
-        let call = |machine: &mut Machine,
-                    host: &mut MemoryHost,
-                    state: &mut LinuxState,
-                    new: u64,
-                    old: u64|
-         -> u64 {
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, new: u64, old: u64| -> u64 {
             machine.regs.set_x(8, NR_SIGALTSTACK);
             machine.regs.set_x(0, new);
             machine.regs.set_x(1, old);
