@@ -2842,5 +2842,4 @@ mod tests {
         machine.mem.read(0x3000, &mut comm).unwrap();
         assert_eq!(b"audit\0\0\0\0\0\0\0\0\0\0\0", &comm[..16]);
     }
-
 }
