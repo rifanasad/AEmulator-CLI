@@ -207,8 +207,13 @@ akan menjadi kernel yang benar.
   sehingga read/lseek independen menghasilkan isi berbeda. Perubahan size ditolak hanya untuk region yang sedang
   mapped, `munmap` eksak melakukan sync lalu melepas, dan snapshot menjadi `AUEMSNP` versi 4, menyimpan semua
   region dan share live-nya; total test 238, binary 3.058.024 byte. Dengan device bus, shared-live framebuffer dan
-  ashmem, serta persistence snapshot bounded sudah terverifikasi, **E6 selesai (bounded, bukan klaim VM bootable);
-  E7 belum dimulai**.
+  ashmem, serta persistence snapshot bounded sudah terverifikasi, **E6 selesai (bounded, bukan klaim VM bootable)**.
+  E7 dimulai dengan broker binder userspace bounded pada run **50247041980** (commit `0b2feff`): `BinderBroker`
+  meregistrasi layanan bernama, me-resolve nama, menautkan client untuk death notification, mengantre dan membalas
+  transaksi dengan payload dan outstanding state bounded, serta saat close menghapus layanan owner dan mengirim satu
+  notifikasi per client tertaut. Ia mengembalikan hanya notifikasi yang dibuat oleh close tersebut dan membatalkan
+  lalu lintas pending yang melibatkan proses tertutup; total test 241, binary 3.058.024 byte. Ini gate broker-only,
+  bukan klaim Android userspace berjalan.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

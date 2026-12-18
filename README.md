@@ -265,8 +265,14 @@ protection mask and zeroed data, while `MAP_SHARED` windows for distinct regions
 stores through a mapping reach that region, so independent read/lseek paths return different contents. Size changes
 are rejected only for the mapped region, an exact `munmap` syncs and releases the share, and snapshot files are now
 `AUEMSNP` version 4, capturing every region and its live shares. With the device bus, shared-live framebuffer and
-ashmem, and bounded snapshot persistence all verified, E6 is complete (bounded surface, not a bootable VM claim);
-E7 has not started.
+ashmem, and bounded snapshot persistence all verified, E6 is complete (bounded surface, not a bootable VM claim).
+E7 has started with a bounded userspace binder broker: run
+[50247041980](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50247041980) at commit `0b2feff`, bringing
+the suite to 241 tests. `BinderBroker` registers named services, resolves names, links clients for death
+notifications, queues and replies transactions with bounded payload and outstanding state, and on process close
+removes dying services while delivering exactly one notice per linked client. It returns only the notices created by
+that close and cancels pending traffic involving the closed process. This is a broker-only gate, not a running
+Android userspace.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
