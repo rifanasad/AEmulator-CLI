@@ -3549,11 +3549,7 @@ mod tests {
             assert_eq!(8, state.read(&mut bytes));
             assert_eq!(expected, u64::from_le_bytes(bytes), "semaphore mode hands out one unit per read");
         }
-        assert_eq!(
-            -EAGAIN,
-            state.read(&mut bytes),
-            "an empty semaphore counter answers EAGAIN"
-        );
+        assert_eq!(-EAGAIN, state.read(&mut bytes), "an empty semaphore counter answers EAGAIN");
         assert_eq!(-EINVAL, state.read(&mut [0u8; 4]), "a short record is EINVAL");
         assert_eq!(-EINVAL, state.write(&[0; 7]), "a write must be exactly eight bytes");
         assert_eq!(8, state.write(&1u64.to_le_bytes()));
