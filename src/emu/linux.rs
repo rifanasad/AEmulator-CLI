@@ -2744,8 +2744,7 @@ mod tests {
         let mut state = LinuxState::new(0x5000);
         // A helper that issues one prctl with all five argument registers stated, so a leftover register from an
         // earlier request can never turn into an accidental -EINVAL.
-        let call =
-            |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, option: u64, arguments: [u64; 5]| -> u64 {
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, option: u64, arguments: [u64; 5]| -> u64 {
             machine.regs.set_x(8, NR_PRCTL);
             machine.regs.set_x(0, option);
             for (index, value) in arguments.into_iter().enumerate() {
@@ -2819,8 +2818,7 @@ mod tests {
         let mut host = MemoryHost::new();
         let mut state = LinuxState::new(0x5000);
         machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
-        let call =
-            |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, option: u64, arguments: [u64; 5]| -> u64 {
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, option: u64, arguments: [u64; 5]| -> u64 {
             machine.regs.set_x(8, NR_PRCTL);
             machine.regs.set_x(0, option);
             for (index, value) in arguments.into_iter().enumerate() {
