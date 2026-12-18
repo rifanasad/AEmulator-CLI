@@ -238,6 +238,12 @@ akan menjadi kernel yang benar.
   ioctl kini punya tes eksplisit: service ke-65 dan transaksi outstanding ke-257 ditolak tanpa mengubah antrean yang
   sudah diterima; total test 258, binary 3.108.488 byte. Ini permukaan bionic bounded, bukan kompatibilitas bionic
   penuh.
+  Validasi flag `mmap` Android hijau pada run **50322708816** (commit `964c04e`): `mmap` menolak flag yang tidak
+  diimplementasikan dengan `-EOPNOTSUPP` dan menuntut tepat satu tipe mapping, sementara flag khas Android
+  (`MAP_STACK`, `MAP_NORESERVE`, `MAP_POPULATE`, dan `MAP_FIXED_NOREPLACE`) diterima — `MAP_FIXED_NOREPLACE`
+  mempertahankan range yang sudah hidup dan melaporkan `-EEXIST` alih-alih menggantinya. `MAP_SYNC`,
+  `MAP_SHARED_VALIDATE`, dan `MAP_UNINITIALIZED` tetap ditolak supaya guest dapat membedakan mapping yang didukung
+  dari yang ditebak. Guest E3/E4/E5/E6 semuanya hijau pada run yang sama; total test 259, binary 3.108.424 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

@@ -292,7 +292,14 @@ bounds and every option without interpreter-backed semantics (map names, seccomp
 pdeath signals, subreaper) returns `-EINVAL` instead of a faked success. Those three stateful answers live in the
 cooperative thread, so snapshot files become `AUEMSNP` version 6 with a length-prefixed comm and both flags per
 thread; versions 0-5, 7 and `u32::MAX` stay rejected. The broker limits now have ioctl-level coverage too: the 65th
-service and the 257th outstanding transaction are refused without disturbing the queues already accepted.
+service and the 257th outstanding transaction are refused without disturbing the queues already accepted. The Android
+mmap flag step is green in run
+[50322708816](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50322708816) at commit `964c04e`, bringing the
+suite to 259 tests: `mmap` refuses an unimplemented flag with `-EOPNOTSUPP` and requires exactly one mapping type,
+while Android's `MAP_STACK`, `MAP_NORESERVE`, `MAP_POPULATE` and `MAP_FIXED_NOREPLACE` are accepted —
+`MAP_FIXED_NOREPLACE` keeps a live range and reports `-EEXIST` rather than replacing it. `MAP_SYNC`,
+`MAP_SHARED_VALIDATE` and `MAP_UNINITIALIZED` stay refused so a guest can tell a supported mapping from a guessed
+one, and every E3-E6 guest still passes on the same run.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
