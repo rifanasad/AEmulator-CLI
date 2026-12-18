@@ -228,6 +228,16 @@ akan menjadi kernel yang benar.
   maupun drain; `lseek` `-ESPIPE`, `fstat` character device, read `-EIO`, write `-ENOSPC`, mmap `-ENXIO`, ioctl tak
   dikenal `-ENOTTY` tetap fail-closed. Total test 252, binary 3.107.080 byte. Ini adapter bounded di atas broker
   userspace, bukan kompatibilitas bionic penuh dan bukan Android userspace berjalan.
+  Langkah bionic pertama hijau pada run **50317417232** (commit `afaff22`): `prctl` (167) menjawani
+  `PR_SET_NAME`/`PR_GET_NAME` pada comm 16-byte NUL-padded, `PR_GET_DUMPABLE`/`PR_SET_DUMPABLE` dengan validasi
+  argumen kernel, dan `PR_SET_NO_NEW_PRIVS` satu arah beserta argumen lima-registernya; `PR_PAC_RESET_KEYS` dan
+  kontrol tagged-address AArch64 dijawab dalam batasnya, sementara setiap opsi tanpa semantik interpreter (nama map
+  `PR_SET_VMA`, seccomp, capability, timerslack, pdeath signal, subreaper) ditolak `-EINVAL` alih-alih dipalsukan.
+  Tiga opsi bersenyawa hidup di state thread sehingga snapshot file menjadi `AUEMSNP` versi 6 — comm 16 byte
+  length-prefixed plus dua flag prctl per thread — dan versi 0–5, 7, `u32::MAX` tetap ditolak. Batas broker melalui
+  ioctl kini punya tes eksplisit: service ke-65 dan transaksi outstanding ke-257 ditolak tanpa mengubah antrean yang
+  sudah diterima; total test 258, binary 3.108.488 byte. Ini permukaan bionic bounded, bukan kompatibilitas bionic
+  penuh.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

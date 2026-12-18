@@ -283,7 +283,16 @@ pid 10, clients 20 and 30) drive register, lookup, transact, reply, and death-li
 structs; `lseek`, `fstat`, read, write, mmap, and unknown ioctls stay fail-closed. Snapshot files are `AUEMSNP`
 version 5 and round-trip the whole broker state with `state_bytes()` matching the written bytes exactly, while every
 other version is rejected. This is a bounded adapter over the userspace broker, not bionic compatibility and not a
-running Android userspace.
+running Android userspace. The first bionic syscall step is green in run
+[50317417232](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50317417232) at commit `afaff22`, bringing the
+suite to 258 tests: `prctl` answers `PR_SET_NAME`/`PR_GET_NAME` on a 16-byte NUL-padded comm, `PR_GET_DUMPABLE`/
+`PR_SET_DUMPABLE` with the kernel's argument validation, and the one-way `PR_SET_NO_NEW_PRIVS` with its exact
+five-register request, while the AArch64 pointer-authentication and tagged-address controls keep their documented
+bounds and every option without interpreter-backed semantics (map names, seccomp, capability sets, timerslack,
+pdeath signals, subreaper) returns `-EINVAL` instead of a faked success. Those three stateful answers live in the
+cooperative thread, so snapshot files become `AUEMSNP` version 6 with a length-prefixed comm and both flags per
+thread; versions 0-5, 7 and `u32::MAX` stay rejected. The broker limits now have ioctl-level coverage too: the 65th
+service and the 257th outstanding transaction are refused without disturbing the queues already accepted.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
