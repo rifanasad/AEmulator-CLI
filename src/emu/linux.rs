@@ -3536,6 +3536,8 @@ mod tests {
     #[test]
     fn eventfd_state_round_trips_through_the_device_bus_free_counter_abi() {
         // The counter is a pure device object, so the ABI is exercised directly without the host.
+        let nonblock = crate::emu::device::EFD_NONBLOCK;
+        let semaphore = crate::emu::device::EFD_SEMAPHORE;
         let flags = crate::emu::device::eventfd_request(nonblock | semaphore);
         let State = match flags {
             crate::emu::device::EventFdRequest::Accepted(parsed) => parsed,
