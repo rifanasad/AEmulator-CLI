@@ -281,8 +281,7 @@ fn decode_devices(input: &mut Reader<'_>) -> Result<crate::emu::device::Devices>
     }
     devices.binder = crate::binder::BinderBroker::decode(input)?;
 
-    let epoll_count =
-        usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot epoll count exceeds the address space"))?;
+    let epoll_count = usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot epoll count exceeds the address space"))?;
     if epoll_count > crate::emu::device::MAX_EPOLL_INSTANCES {
         return bail(format!(
             "snapshot has {epoll_count} epoll instances, exceeding the {}-instance limit",

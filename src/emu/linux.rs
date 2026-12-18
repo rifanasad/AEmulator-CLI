@@ -1738,7 +1738,10 @@ pub fn epoll_create_flags(flags: u64) -> Result<()> {
 /// Reads one 16-byte `struct epoll_event`, returning the u32 mask and the u64 data token. The whole record must be
 /// readable so a truncated struct is `EFAULT` rather than a zero-filled guess.
 fn read_epoll_event(machine: &mut Machine, argument: u64) -> Result<(u32, u64)> {
-    let events = machine.mem.read_u32(argument).map_err(|_| Error::new("epoll event mask is unreadable"))?;
+    let events = machine
+        .mem
+        .read_u32(argument)
+        .map_err(|_| Error::new("epoll event mask is unreadable"))?;
     let data = machine
         .mem
         .read_u64(argument + crate::emu::device::EPOLL_EVENT_DATA_OFFSET as u64)
@@ -3483,7 +3486,7 @@ mod tests {
         assert_eq!(1, call(&mut machine, &mut host, &mut state, PR_GET_NO_NEW_PRIVS, [0; 5]));
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, PR_SET_NO_NEW_PRIVS, [1, 5, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, PR_SET_NO_NEW_PRIVS, [1, 5, 0, 0, 0])
             "only the five-argument request is accepted"
         );
 
@@ -3507,7 +3510,7 @@ mod tests {
         for option in [1u64, 22, 29, 36, 0x59616d61, 0x53564d41] {
             assert_eq!(
                 (-EINVAL) as u64,
-                call(&mut machine, &mut host, &mut state, option, [0, 0, 0, 0, 0]),
+                call(&mut machine, &mut host, &mut state, option, [0, 0, 0, 0, 0])
                 "option {option} has no bounded answer"
             );
         }
@@ -3756,12 +3759,12 @@ mod tests {
         assert_eq!(7, read_record(&mut machine), "a plain read drains the whole counter");
         assert_eq!(
             (-EAGAIN) as u64,
-            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0])
             "an empty non-blocking counter answers EAGAIN"
         );
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 4, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 4, 0, 0, 0])
             "a record shorter than eight bytes is EINVAL"
         );
         assert_eq!(
@@ -3770,7 +3773,7 @@ mod tests {
         );
         assert_eq!(
             0,
-            call(&mut machine, &mut host, &mut state, NR_LSEEK, [fd, 0, 0, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_LSEEK, [fd, 0, 0, 0, 0, 0])
             "the kernel attaches noop_llseek to an eventfd"
         );
         machine.regs.set_x(0, fd);
@@ -3793,13 +3796,13 @@ mod tests {
         assert_eq!(4, read_record(&mut machine));
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 4, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 4, 0, 0, 0])
             "a write must be exactly eight bytes"
         );
         write_record(&mut machine, u64::MAX);
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0])
             "the u64::MAX sentinel is not a writable value"
         );
         write_record(&mut machine, u64::MAX - 1);
@@ -3807,13 +3810,13 @@ mod tests {
         write_record(&mut machine, 2);
         assert_eq!(
             (-EAGAIN) as u64,
-            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0])
             "a sum past u64::MAX is refused instead of wrapped"
         );
         assert_eq!(0, call(&mut machine, &mut host, &mut state, NR_CLOSE, [fd, 0, 0, 0, 0, 0]));
         assert_eq!(
             (-EBADF) as u64,
-            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_READ, [fd, 0x3000, 8, 0, 0, 0])
             "closing the descriptor drops its counter"
         );
         assert_eq!(0, host.eventfds.len(), "no counter survives a close");
@@ -3852,7 +3855,7 @@ mod tests {
         );
         assert_eq!(
             (-EOPNOTSUPP) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EVENTFD2, [0, 0, 0, 0, 0, 0]),
+            call(&mut machine, &mut host, &mut state, NR_EVENTFD2, [0, 0, 0, 0, 0, 0])
             "a blocking eventfd cannot park a guest thread in the bounded surface"
         );
         assert_eq!(
@@ -4046,10 +4049,11 @@ mod tests {
         // The interest list is bounded, and the 257th add is refused with ENOSPC.
         for index in 0..crate::emu::device::MAX_EPOLL_INTERESTS {
             let fd = 100 + index as u64;
-            host.devices.insert(fd, DeviceEntry::new(DeviceKind::Console, DeviceAccess::ReadOnly));
+            host.devices
+                .insert(fd, DeviceEntry::new(DeviceKind::Console, DeviceAccess::ReadOnly));
             assert_eq!(
                 0,
-                call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, fd, 0x3000]),
+                call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, fd, 0x3000])
                 "interest {index} is inside the bound"
             );
         }
@@ -4098,13 +4102,7 @@ mod tests {
         machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
         assert_eq!(
             1,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, 4, 0, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
         );
         assert_eq!(
             crate::emu::device::EPOLLIN,
@@ -4116,108 +4114,48 @@ mod tests {
         // Draining the counter makes the level query quiet, which is what a level-triggered poll needs.
         assert_eq!(
             8,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_READ,
-                [eventfd, 0x7000, 8, 0, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_READ, [eventfd, 0x7000, 8, 0, 0, 0] )
         );
         machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
         assert_eq!(
             0,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, 4, 0, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
         );
 
         // A blocking or timed wait cannot park a guest thread, and a wrong signal mask size is EINVAL.
         assert_eq!(
             (-EOPNOTSUPP) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, 4, -1i64 as u64, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, -1i64 as u64, 0, 0] )
         );
         assert_eq!(
             (-EOPNOTSUPP) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, 4, 5, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 5, 0, 0] )
         );
         assert_eq!(
             (-EINVAL) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, 4, 0, 0x3000, 64]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0x3000, 64] )
         );
         // A zero or negative maxevents is EINVAL, and a short events buffer is EFAULT.
         assert_eq!(
             (-EINVAL) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, 0, 0, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 0, 0, 0, 0] )
         );
         assert_eq!(
             (-EINVAL) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, -1i64 as u64, 0, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, -1i64 as u64, 0, 0, 0] )
         );
         assert_eq!(
             (-EFAULT) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x3000 + 0x1000 - 16, 1, 0, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x3000 + 0x1000 - 16, 1, 0, 0, 0] )
         );
         // A non-epoll descriptor is EINVAL, and a dead one is EBADF.
         assert_eq!(
             (-EINVAL) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [eventfd, 0x6000, 4, 0, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [eventfd, 0x6000, 4, 0, 0, 0] )
         );
         assert_eq!(
             (-EBADF) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [999, 0x6000, 4, 0, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [999, 0x6000, 4, 0, 0, 0] )
         );
     }
 
@@ -4261,24 +4199,12 @@ mod tests {
         machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
         assert_eq!(
             1,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, 4, 0, 0, 0]
-            ),
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
             "a one-shot interest reports exactly once"
         );
         assert_eq!(
             0,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, 4, 0, 0, 0]
-            ),
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
             "the disarmed interest stays quiet while the counter is still non-empty"
         );
         // A MOD request re-arms it, so the same counter reports again.
@@ -4288,13 +4214,7 @@ mod tests {
         );
         assert_eq!(
             1,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, 4, 0, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
         );
     }
 
@@ -4329,13 +4249,7 @@ mod tests {
         machine.mem.write_u64(0x3000 + 8, 0x33).unwrap();
         assert_eq!(
             0,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                NR_EPOLL_CTL,
-                [epfd, crate::emu::device::EPOLL_CTL_ADD, eventfd, 0x3000, 0, 0]
-            )
+            call( &mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, crate::emu::device::EPOLL_CTL_ADD, eventfd, 0x3000, 0, 0] )
         );
 
         // A full core snapshot round-trips the interest list and the instance.
@@ -4370,13 +4284,7 @@ mod tests {
         let mut polled_state = LinuxState::new(0);
         assert_eq!(
             1,
-            call(
-                &mut polled,
-                &mut restored_host,
-                &mut polled_state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, 4, 0, 0, 0]
-            ),
+            call( &mut polled, &mut restored_host, &mut polled_state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
             "the restored interest polls the re-bound counter"
         );
         assert_eq!(crate::emu::device::EPOLLIN, polled.mem.read_u32(0x6000).unwrap());
