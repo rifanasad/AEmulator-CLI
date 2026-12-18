@@ -3407,11 +3407,7 @@ mod tests {
         let write_record = |machine: &mut Machine, value: u64| {
             machine.mem.write_u64(0x3000, value).unwrap();
         };
-        let call = |machine: &mut Machine,
-                    host: &mut MemoryHost,
-                    number: u64,
-                    arguments: [u64; 6]|
-         -> u64 {
+        let call = |machine: &mut Machine, host: &mut MemoryHost, number: u64, arguments: [u64; 6]| -> u64 {
             machine.regs.set_x(8, number);
             for (index, value) in arguments.into_iter().enumerate() {
                 machine.regs.set_x(index as u8, value);
