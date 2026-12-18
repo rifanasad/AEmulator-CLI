@@ -250,8 +250,16 @@ framebuffer write is copied back into the shared window, so both directions are 
 one live share per process, rejects nonzero offsets/over-long lengths/unreadable protections, releases the share on
 an exact `munmap`, and persists the live share in the snapshot file. Snapshot files are now `AUEMSNP` version 2 for
 this added state; the earlier version 1 format is rejected fail-closed. `MAP_PRIVATE` remains a read-only snapshot.
-E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no shared-live ashmem
-mapping, and no full device bus/input data path yet.
+A bounded shared-live ashmem mapping is green in run
+[50201231319](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50201231319) at commit `5179407`, bringing
+the suite to 236 tests; `ASHMEM_SET_SIZE` allocates a zeroed region, a `MAP_SHARED` mapping of `/dev/ashmem`
+requires a sized region, a length within the region, and a protection subset of its mask. Guest stores through the
+mapping reach the bounded ashmem region before an ashmem read or exit, and the region then feeds the read/lseek and
+snapshot paths. `ASHMEM_SET_SIZE` is rejected while a mapping is live, one shared ashmem window is allowed, an exact
+`munmap` syncs and releases it, and `MAP_PRIVATE` remains a documented deferred anonymous surface. Snapshot files
+are now `AUEMSNP` version 3, capturing the live ashmem share and region bytes; earlier versions are rejected.
+E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, and no full device bus/input
+data path yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

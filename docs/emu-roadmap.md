@@ -194,8 +194,15 @@ akan menjadi kernel yang benar.
   read, melepas share pada `munmap` eksak, dan menyimpan share di snapshot; format snapshot menjadi `AUEMSNP`
   versi 2 (versi 1 ditolak fail-closed). `MAP_PRIVATE` tetap snapshot read-only; total test 233, binary 3.042.184
   byte. Ini shared-live framebuffer bounded, bukan ashmem shared-live.
-  **E6 belum selesai**: analisis bootability (boot-readiness deskriptif sudah ada), device bus/console/fb0/input
-  penuh (ashmem baru metadata), dan ashmem shared-live belum ada.
+  Shared-live ashmem mapping hijau pada run **50201231319** (commit `5179407`): `ASHMEM_SET_SIZE` mengalokasikan
+  region zeroed; `MAP_SHARED` pada `/dev/ashmem` mewajibkan region berukuran, panjang mapping di dalam region, dan
+  subset proteksi dari mask. Store guest lewat mapping mencapai region ashmem sebelum read atau exit, dan region itu
+  kemudian memasok read/lseek serta snapshot. Perubahan size ditolak saat mapping live, satu share diizinkan,
+  `munmap` eksak melakukan sync lalu melepas, dan `MAP_PRIVATE` tetap deferred; snapshot menjadi `AUEMSNP` versi 3,
+  menyimpan share ashmem dan byte region; total test 236, binary 3.047.304 byte. Ini shared-live ashmem bounded,
+  bukan backing shmem/pin/purge penuh.
+  **E6 belum selesai**: analisis bootability (boot-readiness deskriptif sudah ada), dan device bus/console/fb0/input
+  data path penuh belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
