@@ -1704,7 +1704,7 @@ fn binder_ioctl_validates_names_pids_and_payload_limits() {
     assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
     assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, BINDER_LOOKUP, INFO_PAGE));
     let crossing = INFO_PAGE + 0x1000 - 2;
-    fixture.machine.mem.initialize(crossing, &[b'x', b'y']).unwrap();
+    fixture.machine.mem.initialize(crossing, b"xy").unwrap();
     write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, crossing, 4));
     assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
     let missing = fixture.machine.devices.binder.lookup(10, "svc").unwrap();
