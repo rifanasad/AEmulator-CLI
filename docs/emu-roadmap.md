@@ -187,8 +187,15 @@ akan menjadi kernel yang benar.
   `ready`; dihitung hanya dari daftar file staged yang bounded, tidak mengikuti symlink, dan tidak pernah mem-flip
   `bootable` yang tetap `false`; total test 230, binary 3.038.280 byte. Ini readiness deskriptif, bukan keputusan
   bahwa Android boot.
+  Shared-live framebuffer mapping hijau pada run **50187107468** (commit `9616d76`): `MAP_SHARED` pada
+  `/dev/graphics/fb0` menjadi jendela live yang diinisialisasi dari byte device; store guest mencapai framebuffer
+  sebelum read/ioctl/exit framebuffer berikutnya, dan write device/host disalin balik ke jendela shared, sehingga
+  kedua arahan sinkron. Surface dibatasi satu live share, menolak offset nonzero/panjang berlebih/proteksi tanpa
+  read, melepas share pada `munmap` eksak, dan menyimpan share di snapshot; format snapshot menjadi `AUEMSNP`
+  versi 2 (versi 1 ditolak fail-closed). `MAP_PRIVATE` tetap snapshot read-only; total test 233, binary 3.042.184
+  byte. Ini shared-live framebuffer bounded, bukan ashmem shared-live.
   **E6 belum selesai**: analisis bootability (boot-readiness deskriptif sudah ada), device bus/console/fb0/input
-  penuh (ashmem baru metadata), dan framebuffer/ashmem shared-live belum ada.
+  penuh (ashmem baru metadata), dan ashmem shared-live belum ada.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

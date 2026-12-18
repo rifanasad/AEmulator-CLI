@@ -242,8 +242,16 @@ components (init, linker, libc, zygote, framework) with each component's accepte
 flag, the first matching `found` path, an ordered `missing` list, and a `ready` completeness flag. It is computed
 only from the bounded staged file list, never follows symlinks, and never flips `bootable`, which stays `false`;
 it is descriptive readiness, not a decision that Android boots.
-E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no shared-live framebuffer
-or ashmem mapping, and no full device bus/input data path yet.
+A bounded shared-live framebuffer mapping is green in run
+[50187107468](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50187107468) at commit `9616d76`, bringing
+the suite to 233 tests; a `MAP_SHARED` mapping of `/dev/graphics/fb0` is a live window initialized from the device
+bytes. Guest stores reach the framebuffer before the next framebuffer read/ioctl/exit, and a descriptor or host
+framebuffer write is copied back into the shared window, so both directions are covered. The surface is bounded to
+one live share per process, rejects nonzero offsets/over-long lengths/unreadable protections, releases the share on
+an exact `munmap`, and persists the live share in the snapshot file. Snapshot files are now `AUEMSNP` version 2 for
+this added state; the earlier version 1 format is rejected fail-closed. `MAP_PRIVATE` remains a read-only snapshot.
+E6 is **not complete**: no automatic expansion unless requested, no bootable VM claim, no shared-live ashmem
+mapping, and no full device bus/input data path yet.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
