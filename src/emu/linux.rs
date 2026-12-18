@@ -1403,8 +1403,8 @@ fn sync_framebuffer_shares(machine: &mut Machine, state: &LinuxState) -> Result<
 /// Copies the live ashmem shared window into the bounded region before an ashmem read, so guest stores through the
 /// mapping are visible to the descriptor path and to snapshots.
 fn sync_ashmem_shares(machine: &mut Machine, state: &LinuxState) -> Result<()> {
-    let region_length = machine.devices.ashmem_region(share.region).data().len();
     for share in &state.ashmem_shares {
+        let region_length = machine.devices.ashmem_region(share.region).data().len();
         if share.length > region_length {
             let share_length = share.length;
             return bail(format!(
