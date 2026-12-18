@@ -2463,6 +2463,24 @@ impl Host for StdHost {
             Err(error) => io_errno(&error),
         }
     }
+
+    fn create_eventfd(&mut self, initial: u64, flags: u64) -> i64 {
+        open_eventfd(&mut self.devices, &mut self.eventfds, &mut self.fds, initial, flags)
+    }
+
+    fn eventfd_read(&mut self, fd: u64, buffer: &mut [u8]) -> i64 {
+        match self.eventfds.get_mut(&fd) {
+            Some(state) => state.read(buffer),
+            None => -EBADF,
+        }
+    }
+
+    fn eventfd_write(&mut self, fd: u64, bytes: &[u8]) -> i64 {
+        match self.eventfds.get_mut(&fd) {
+            Some(state) => state.write(bytes),
+            None => -EBADF,
+        }
+    }
 }
 
 /// An in-memory host for tests and embedding: files are byte vectors, writes are captured, stdin is scripted.
@@ -2494,23 +2512,6 @@ impl MemoryHost {
             .filter(|(fd, _)| *fd == 1)
             .flat_map(|(_, bytes)| bytes.clone())
             .collect()
-    }
-    fn create_eventfd(&mut self, initial: u64, flags: u64) -> i64 {
-        open_eventfd(&mut self.devices, &mut self.eventfds, &mut self.fds, initial, flags)
-    }
-
-    fn eventfd_read(&mut self, fd: u64, buffer: &mut [u8]) -> i64 {
-        match self.eventfds.get_mut(&fd) {
-            Some(state) => state.read(buffer),
-            None => -EBADF,
-        }
-    }
-
-    fn eventfd_write(&mut self, fd: u64, bytes: &[u8]) -> i64 {
-        match self.eventfds.get_mut(&fd) {
-            Some(state) => state.write(bytes),
-            None => -EBADF,
-        }
     }
 }
 
@@ -3417,7 +3418,10 @@ mod tests {
         };
 
         // A non-blocking eventfd starts at the requested counter and reports the kernel's anonymous-inode shape.
-        let fd = call(&mut machine, &mut host, NR_EVENTFD2, [7, EFD_NONBLOCK, 0, 0, 0, 0]);
+        let nonblock = crate::emu::device::EFD_NONBLOCK;
+        let semaphore = crate::emu::device::EFD_SEMAPHORE;
+        let cloexec = crate::emu::device::EFD_CLOEXEC;
+        let fd = call(&mut machine, &mut host, NR_EVENTFD2, [7, nonblock, 0, 0, 0, 0]);
         assert_eq!(3, fd, "the first descriptor of a fresh host is 3");
         machine.mem.initialize(0x3000, &[0xFF; 8]).unwrap();
         assert_eq!(8, call(&mut machine, &mut host, NR_READ, [fd, 0x3000, 8, 0, 0, 0]));
@@ -3484,7 +3488,7 @@ mod tests {
         assert_eq!(0, host.eventfds.len(), "no counter survives a close");
 
         // EFD_SEMAPHORE reads one unit at a time, and unknown flags are EINVAL while blocking is EOPNOTSUPP.
-        let semaphore = call(&mut machine, &mut host, NR_EVENTFD2, [3, EFD_NONBLOCK | EFD_SEMAPHORE, 0, 0, 0, 0]);
+        let semaphore = call(&mut machine, &mut host, NR_EVENTFD2, [3, nonblock | semaphore, 0, 0, 0, 0]);
         machine.mem.initialize(0x3000, &[0xFF; 8]).unwrap();
         assert_eq!(8, call(&mut machine, &mut host, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0]));
         assert_eq!(1, read_record(&mut machine), "semaphore mode hands out one unit per read");
@@ -3504,14 +3508,14 @@ mod tests {
         );
         assert_eq!(
             (-EOPNOTSUPP) as u64,
-            call(&mut machine, &mut host, NR_EVENTFD2, [0, EFD_CLOEXEC, 0, 0, 0, 0])
+            call(&mut machine, &mut host, NR_EVENTFD2, [0, cloexec, 0, 0, 0, 0])
         );
     }
 
     #[test]
     fn eventfd_state_round_trips_through_the_device_bus_free_counter_abi() {
         // The counter is a pure device object, so the ABI is exercised directly without the host.
-        let flags = crate::emu::device::eventfd_request(EFD_NONBLOCK | EFD_SEMAPHORE);
+        let flags = crate::emu::device::eventfd_request(nonblock | semaphore);
         let State = match flags {
             crate::emu::device::EventFdRequest::Accepted(parsed) => parsed,
             _ => unreachable!(),
