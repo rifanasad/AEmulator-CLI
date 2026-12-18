@@ -23,6 +23,7 @@ use crate::emu::memory::{EXEC, READ, WRITE};
 use crate::error::{bail, Error, Result};
 use std::collections::{BTreeMap, HashMap};
 
+pub const NR_EVENTFD2: u64 = 19;
 pub const NR_IOCTL: u64 = 29;
 pub const NR_OPENAT: u64 = 56;
 pub const NR_CLOSE: u64 = 57;
@@ -204,6 +205,12 @@ pub trait Host {
     /// Repositions a host-backed descriptor for guest `lseek`, returning the new position or a negative errno.
     /// `-ESPIPE` marks a stream with no seek position; regular files may seek past the end.
     fn seek(&mut self, fd: u64, offset: i64, whence: u64) -> i64;
+    /// Creates one `eventfd2` descriptor from a validated request, returning the new fd or a negative errno.
+    fn create_eventfd(&mut self, initial: u64, flags: u64) -> i64;
+    /// Reads one `eventfd` record through the counter ABI, returning the byte count or a negative errno.
+    fn eventfd_read(&mut self, fd: u64, buffer: &mut [u8]) -> i64;
+    /// Adds one `eventfd` record through the counter ABI, returning the byte count or a negative errno.
+    fn eventfd_write(&mut self, fd: u64, bytes: &[u8]) -> i64;
 }
 
 /// Mutable syscall-side state: program break, anonymous-mapping bump allocator, and the cooperative thread table.
@@ -999,6 +1006,10 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             }
             machine.regs.set_x(0, result as u64);
         }
+        NR_EVENTFD2 => {
+            let result = host.create_eventfd(arg(0), arg(1));
+            machine.regs.set_x(0, result as u64);
+        }
         NR_IOCTL => {
             let result = ioctl(machine, host, state, arg(0), arg(1), arg(2));
             machine.regs.set_x(0, result as u64);
@@ -1078,6 +1089,8 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
         };
     };
     match entry.kind() {
+        // The kernel attaches noop_llseek to an eventfd, so a seek reports the unchanged position instead of ESPIPE.
+        DeviceKind::EventFd => 0,
         DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Binder => (-ESPIPE) as u64,
         DeviceKind::Ashmem => {
             let length = match i64::try_from(machine.devices.ashmem_region(entry.region().unwrap_or(0)).size()) {
@@ -1139,6 +1152,9 @@ fn device_write<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState
     if !entry.allows_write() {
         return -EBADF; // a descriptor opened without write access cannot transfer bytes
     }
+    if entry.kind() == DeviceKind::EventFd {
+        return host.eventfd_write(fd, bytes);
+    }
     if entry.kind() == DeviceKind::Framebuffer && sync_framebuffer_shares(machine, state).is_err() {
         return -EFAULT;
     }
@@ -1162,6 +1178,9 @@ fn device_read<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState,
     };
     if !entry.allows_read() {
         return -EBADF; // a descriptor opened without read access cannot receive bytes
+    }
+    if entry.kind() == DeviceKind::EventFd {
+        return host.eventfd_read(fd, buffer);
     }
     if entry.kind() == DeviceKind::Framebuffer && sync_framebuffer_shares(machine, state).is_err() {
         return -EFAULT;
@@ -1245,8 +1264,15 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
                 DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Binder => 0,
                 DeviceKind::Framebuffer => machine.devices.framebuffer.bytes().len() as u64,
                 DeviceKind::Ashmem => machine.devices.ashmem_region(entry.region().unwrap_or(0)).size(),
+                // The kernel builds an eventfd on an anonymous inode, so it reports a regular file with an empty size.
+                DeviceKind::EventFd => 0,
             };
-            (0o020620u32, size)
+            let mode = if entry.kind() == DeviceKind::EventFd {
+                0o100600u32
+            } else {
+                0o020620u32
+            };
+            (mode, size)
         }
         None => match host.fd_kind(fd) {
             FdKind::Missing => return (-EBADF) as u64,
@@ -1299,7 +1325,7 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u
         DeviceKind::Input => input_ioctl(machine, request, argument),
         DeviceKind::Ashmem => ashmem_ioctl(machine, state, entry, request, argument),
         DeviceKind::Binder => binder_ioctl(machine, request, argument),
-        DeviceKind::Console | DeviceKind::Properties => -ENOTTY,
+        DeviceKind::Console | DeviceKind::Properties | DeviceKind::EventFd => -ENOTTY,
     }
 }
 
@@ -2215,6 +2241,7 @@ fn read_file_mapping<H: Host>(
 pub struct StdHost {
     files: HashMap<u64, std::fs::File>,
     devices: HashMap<u64, DeviceEntry>,
+    eventfds: BTreeMap<u64, crate::emu::device::EventFdState>,
     fds: FdAllocator,
     next_ashmem_region: usize,
 }
@@ -2224,6 +2251,7 @@ impl StdHost {
         Self {
             files: HashMap::new(),
             devices: HashMap::new(),
+            eventfds: BTreeMap::new(),
             fds: FdAllocator::new(),
             next_ashmem_region: 0,
         }
@@ -2245,6 +2273,30 @@ fn io_result(result: std::io::Result<usize>) -> i64 {
 
 fn io_errno(error: &std::io::Error) -> i64 {
     -(error.raw_os_error().unwrap_or(5) as i64)
+}
+
+/// Allocates one `eventfd2` descriptor on a host. The request is validated once, the descriptor is bound to a
+/// read/write lease, and the counter starts at the requested initial value; an unknown flag word is `-EINVAL` and a
+/// blocking request is `-EOPNOTSUPP`, exactly as the kernel answers and refuses them respectively.
+fn open_eventfd(
+    devices: &mut HashMap<u64, DeviceEntry>,
+    eventfds: &mut BTreeMap<u64, crate::emu::device::EventFdState>,
+    fds: &mut FdAllocator,
+    initial: u64,
+    flags: u64,
+) -> i64 {
+    let parsed = match crate::emu::device::eventfd_request(flags) {
+        crate::emu::device::EventFdRequest::Accepted(parsed) => parsed,
+        crate::emu::device::EventFdRequest::UnknownFlags => return -EINVAL,
+        crate::emu::device::EventFdRequest::BlockingUnsupported => return -EOPNOTSUPP,
+    };
+    let fd = match fds.allocate() {
+        Ok(fd) => fd,
+        Err(_) => return -ENOMEM,
+    };
+    devices.insert(fd, DeviceEntry::new(DeviceKind::EventFd, DeviceAccess::ReadWrite));
+    eventfds.insert(fd, crate::emu::device::EventFdState::new(initial, parsed));
+    fd as i64
 }
 
 impl Host for StdHost {
@@ -2343,6 +2395,7 @@ impl Host for StdHost {
             return 0;
         }
         if self.devices.remove(&fd).is_some() {
+            self.eventfds.remove(&fd); // closing an eventfd descriptor drops its counter with the lease
             self.fds.release(fd); // closing a device lease drops it and frees the number
             return 0;
         }
@@ -2415,6 +2468,7 @@ impl Host for StdHost {
 /// An in-memory host for tests and embedding: files are byte vectors, writes are captured, stdin is scripted.
 #[derive(Default)]
 pub struct MemoryHost {
+    eventfds: BTreeMap<u64, crate::emu::device::EventFdState>,
     pub files: BTreeMap<String, Vec<u8>>,
     pub stdin: Vec<u8>,
     pub writes: Vec<(u64, Vec<u8>)>,
@@ -2440,6 +2494,23 @@ impl MemoryHost {
             .filter(|(fd, _)| *fd == 1)
             .flat_map(|(_, bytes)| bytes.clone())
             .collect()
+    }
+    fn create_eventfd(&mut self, initial: u64, flags: u64) -> i64 {
+        open_eventfd(&mut self.devices, &mut self.eventfds, &mut self.fds, initial, flags)
+    }
+
+    fn eventfd_read(&mut self, fd: u64, buffer: &mut [u8]) -> i64 {
+        match self.eventfds.get_mut(&fd) {
+            Some(state) => state.read(buffer),
+            None => -EBADF,
+        }
+    }
+
+    fn eventfd_write(&mut self, fd: u64, bytes: &[u8]) -> i64 {
+        match self.eventfds.get_mut(&fd) {
+            Some(state) => state.write(bytes),
+            None => -EBADF,
+        }
     }
 }
 
@@ -2541,6 +2612,7 @@ impl Host for MemoryHost {
             return 0;
         }
         if self.devices.remove(&fd).is_some() {
+            self.eventfds.remove(&fd); // closing an eventfd descriptor drops its counter with the lease
             self.fds.release(fd); // closing a device lease drops it and frees the number
             return 0;
         }
@@ -2610,6 +2682,24 @@ impl Host for MemoryHost {
         };
         *slot = cursor;
         position
+    }
+
+    fn create_eventfd(&mut self, initial: u64, flags: u64) -> i64 {
+        open_eventfd(&mut self.devices, &mut self.eventfds, &mut self.fds, initial, flags)
+    }
+
+    fn eventfd_read(&mut self, fd: u64, buffer: &mut [u8]) -> i64 {
+        match self.eventfds.get_mut(&fd) {
+            Some(state) => state.read(buffer),
+            None => -EBADF,
+        }
+    }
+
+    fn eventfd_write(&mut self, fd: u64, bytes: &[u8]) -> i64 {
+        match self.eventfds.get_mut(&fd) {
+            Some(state) => state.write(bytes),
+            None => -EBADF,
+        }
     }
 }
 
@@ -3301,6 +3391,154 @@ mod tests {
         machine.regs.set_x(1, 0xdead_0000);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!((-EFAULT) as u64, machine.regs.x(0));
+    }
+
+    #[test]
+    fn eventfd_creates_reads_writes_and_refuses_what_it_cannot_answer() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        let read_record = |machine: &mut Machine| {
+            let mut bytes = [0u8; 8];
+            machine.mem.read(0x3000, &mut bytes).unwrap();
+            u64::from_le_bytes(bytes)
+        };
+        let write_record = |machine: &mut Machine, value: u64| {
+            machine.mem.write_u64(0x3000, value).unwrap();
+        };
+        let call = |machine: &mut Machine,
+                    host: &mut MemoryHost,
+                    number: u64,
+                    arguments: [u64; 6]|
+         -> u64 {
+            machine.regs.set_x(8, number);
+            for (index, value) in arguments.into_iter().enumerate() {
+                machine.regs.set_x(index as u8, value);
+            }
+            handle_syscall(machine, host, &mut state).unwrap();
+            machine.regs.x(0)
+        };
+
+        // A non-blocking eventfd starts at the requested counter and reports the kernel's anonymous-inode shape.
+        let fd = call(&mut machine, &mut host, NR_EVENTFD2, [7, EFD_NONBLOCK, 0, 0, 0, 0]);
+        assert_eq!(3, fd, "the first descriptor of a fresh host is 3");
+        machine.mem.initialize(0x3000, &[0xFF; 8]).unwrap();
+        assert_eq!(8, call(&mut machine, &mut host, NR_READ, [fd, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(7, read_record(&mut machine), "a plain read drains the whole counter");
+        assert_eq!(
+            (-EAGAIN) as u64,
+            call(&mut machine, &mut host, NR_READ, [fd, 0x3000, 8, 0, 0, 0]),
+            "an empty non-blocking counter answers EAGAIN"
+        );
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, NR_READ, [fd, 0x3000, 4, 0, 0, 0]),
+            "a record shorter than eight bytes is EINVAL"
+        );
+        assert_eq!((-ENOTTY) as u64, call(&mut machine, &mut host, NR_IOCTL, [fd, 0, 0x3000, 0, 0, 0]));
+        assert_eq!(
+            0,
+            call(&mut machine, &mut host, NR_LSEEK, [fd, 0, 0, 0, 0, 0]),
+            "the kernel attaches noop_llseek to an eventfd"
+        );
+        machine.regs.set_x(0, fd);
+        machine.regs.set_x(1, 0x3000);
+        machine.regs.set_x(8, NR_FSTAT);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        assert_eq!(
+            0o100600,
+            machine.mem.read_u32(0x3000 + 16).unwrap(),
+            "an anonymous inode is a regular file"
+        );
+        assert_eq!(0, machine.mem.read_u64(0x3000 + 48).unwrap());
+
+        // A write of exactly eight bytes adds to the counter, and the sentinel value is refused.
+        write_record(&mut machine, 4);
+        assert_eq!(8, call(&mut machine, &mut host, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]));
+        machine.mem.initialize(0x3000, &[0xFF; 8]).unwrap();
+        assert_eq!(8, call(&mut machine, &mut host, NR_READ, [fd, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(4, read_record(&mut machine));
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, NR_WRITE, [fd, 0x3000, 4, 0, 0, 0]),
+            "a write must be exactly eight bytes"
+        );
+        write_record(&mut machine, u64::MAX);
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]),
+            "the u64::MAX sentinel is not a writable value"
+        );
+        write_record(&mut machine, u64::MAX - 1);
+        assert_eq!(8, call(&mut machine, &mut host, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]));
+        write_record(&mut machine, 2);
+        assert_eq!(
+            (-EAGAIN) as u64,
+            call(&mut machine, &mut host, NR_WRITE, [fd, 0x3000, 8, 0, 0, 0]),
+            "a sum past u64::MAX is refused instead of wrapped"
+        );
+        assert_eq!(0, call(&mut machine, &mut host, NR_CLOSE, [fd, 0, 0, 0, 0, 0]));
+        assert_eq!(
+            (-EBADF) as u64,
+            call(&mut machine, &mut host, NR_READ, [fd, 0x3000, 8, 0, 0, 0]),
+            "closing the descriptor drops its counter"
+        );
+        assert_eq!(0, host.eventfds.len(), "no counter survives a close");
+
+        // EFD_SEMAPHORE reads one unit at a time, and unknown flags are EINVAL while blocking is EOPNOTSUPP.
+        let semaphore = call(&mut machine, &mut host, NR_EVENTFD2, [3, EFD_NONBLOCK | EFD_SEMAPHORE, 0, 0, 0, 0]);
+        machine.mem.initialize(0x3000, &[0xFF; 8]).unwrap();
+        assert_eq!(8, call(&mut machine, &mut host, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(1, read_record(&mut machine), "semaphore mode hands out one unit per read");
+        assert_eq!(8, call(&mut machine, &mut host, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(1, read_record(&mut machine));
+        assert_eq!(8, call(&mut machine, &mut host, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0]));
+        assert_eq!(1, read_record(&mut machine));
+        assert_eq!(
+            (-EAGAIN) as u64,
+            call(&mut machine, &mut host, NR_READ, [semaphore, 0x3000, 8, 0, 0, 0])
+        );
+        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, NR_EVENTFD2, [0, 0x40, 0, 0, 0, 0]));
+        assert_eq!(
+            (-EOPNOTSUPP) as u64,
+            call(&mut machine, &mut host, NR_EVENTFD2, [0, 0, 0, 0, 0, 0]),
+            "a blocking eventfd cannot park a guest thread in the bounded surface"
+        );
+        assert_eq!(
+            (-EOPNOTSUPP) as u64,
+            call(&mut machine, &mut host, NR_EVENTFD2, [0, EFD_CLOEXEC, 0, 0, 0, 0])
+        );
+    }
+
+    #[test]
+    fn eventfd_state_round_trips_through_the_device_bus_free_counter_abi() {
+        // The counter is a pure device object, so the ABI is exercised directly without the host.
+        let flags = crate::emu::device::eventfd_request(EFD_NONBLOCK | EFD_SEMAPHORE);
+        let State = match flags {
+            crate::emu::device::EventFdRequest::Accepted(parsed) => parsed,
+            _ => unreachable!(),
+        };
+        let mut state = crate::emu::device::EventFdState::new(3, State);
+        let mut bytes = [0u8; 8];
+        for expected in [1u64, 1, 1] {
+            assert_eq!(8, state.read(&mut bytes));
+            assert_eq!(expected, u64::from_le_bytes(bytes), "semaphore mode hands out one unit per read");
+        }
+        assert_eq!(
+            (-EAGAIN) as i64,
+            state.read(&mut bytes),
+            "an empty semaphore counter answers EAGAIN"
+        );
+        assert_eq!((-EINVAL) as i64, state.read(&mut [0u8; 4]), "a short record is EINVAL");
+        assert_eq!((-EINVAL) as i64, state.write(&[0; 7]), "a write must be exactly eight bytes");
+        assert_eq!(8, state.write(&1u64.to_le_bytes()));
+        assert_eq!(8, state.read(&mut bytes));
+        assert_eq!(1, u64::from_le_bytes(bytes));
+        assert_eq!(8, state.write(&(u64::MAX - 1).to_le_bytes()));
+        assert_eq!((-EAGAIN) as i64, state.write(&2u64.to_le_bytes()), "a sum past u64::MAX is refused");
+        assert_eq!(8, state.write(&0u64.to_le_bytes()), "writing zero adds nothing but is accepted");
     }
 
     #[test]

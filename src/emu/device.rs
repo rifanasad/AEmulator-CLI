@@ -508,6 +508,12 @@ pub const PROPERTIES_PATH: &str = "/dev/__properties__";
 pub const INPUT_PATH: &str = "/dev/input/event0";
 /// The exact virtual ashmem node for bounded anonymous shared-memory descriptors.
 pub const ASHMEM_PATH: &str = "/dev/ashmem";
+
+/// Linux errno 11, the only errno the eventfd counter itself answers.
+const EAGAIN: i64 = 11;
+
+/// The `eventfd` node has no path: a guest creates it with the `eventfd2` syscall and reads or writes its 8-byte
+/// counter through the descriptor, exactly like the kernel anonymous inode named `[eventfd]`.
 /// The exact virtual binder node for bounded userspace binder IPC.
 pub const BINDER_PATH: &str = "/dev/binder";
 
@@ -572,6 +578,7 @@ pub enum DeviceKind {
     Input,
     Ashmem,
     Binder,
+    EventFd,
 }
 
 impl DeviceKind {
@@ -692,6 +699,91 @@ impl Transfer {
 
     pub const fn offset(&self) -> u64 {
         self.offset
+    }
+}
+
+/// `EFD_NONBLOCK` shares its value with `O_NONBLOCK`, `EFD_CLOEXEC` with `O_CLOEXEC`, and `EFD_SEMAPHORE` is the
+/// one flag the kernel defines on its own; the kernel rejects any other bit in the request.
+pub const EFD_NONBLOCK: u64 = 0x800;
+pub const EFD_CLOEXEC: u64 = 0x80000;
+pub const EFD_SEMAPHORE: u64 = 0x1;
+const EFD_FLAGS_SET: u64 = EFD_NONBLOCK | EFD_CLOEXEC | EFD_SEMAPHORE;
+
+/// The accepted `eventfd2` request after validation. A bounded eventfd is always non-blocking, and close-on-exec
+/// has no effect because the surface implements no `execve`, so only the semaphore bit reaches the counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventFdFlags {
+    semaphore: bool,
+}
+
+/// The outcome of validating an `eventfd2` request against the kernel's `do_eventfd`: accepted flags, the unknown
+/// bits Linux answers with `EINVAL`, or a blocking request this bounded surface refuses with `EOPNOTSUPP` because it
+/// cannot park a guest thread on an empty counter.
+pub enum EventFdRequest {
+    Accepted(EventFdFlags),
+    UnknownFlags,
+    BlockingUnsupported,
+}
+
+pub fn eventfd_request(flags: u64) -> EventFdRequest {
+    if flags & !EFD_FLAGS_SET != 0 {
+        return EventFdRequest::UnknownFlags;
+    }
+    if flags & EFD_NONBLOCK == 0 {
+        return EventFdRequest::BlockingUnsupported;
+    }
+    EventFdRequest::Accepted(EventFdFlags {
+        semaphore: flags & EFD_SEMAPHORE != 0,
+    })
+}
+
+/// One `eventfd` counter. Reads take the whole counter (or one unit in semaphore mode) and writes add to it, both
+/// bounded by `u64::MAX` the way the kernel's `eventfd_ctx_do_read` and `eventfd_write` are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventFdState {
+    counter: u64,
+    semaphore: bool,
+}
+
+impl EventFdState {
+    pub const fn new(initial: u64, flags: EventFdFlags) -> Self {
+        Self {
+            counter: initial,
+            semaphore: flags.semaphore,
+        }
+    }
+
+    /// Returns the bytes a guest may read, or a negative errno. A buffer too small for one record is `-EINVAL`, and
+    /// an empty counter is `-EAGAIN` because the bounded surface only creates non-blocking eventfds.
+    pub fn read(&mut self, output: &mut [u8]) -> i64 {
+        if output.len() < 8 {
+            return -EINVAL;
+        }
+        if self.counter == 0 {
+            return -EAGAIN;
+        }
+        let value = if self.semaphore { 1 } else { self.counter };
+        self.counter -= value;
+        output[..8].copy_from_slice(&value.to_le_bytes());
+        8
+    }
+
+    /// Adds one record and returns the accepted length, or a negative errno. A record other than exactly eight
+    /// bytes is `-EINVAL`, the `u64::MAX` sentinel value is `-EINVAL` like the kernel, and a sum that would pass
+    /// `u64::MAX` is `-EAGAIN`.
+    pub fn write(&mut self, input: &[u8]) -> i64 {
+        if input.len() != 8 {
+            return -EINVAL;
+        }
+        let value = u64::from_le_bytes(input[..8].try_into().unwrap_or([0; 8]));
+        if value == u64::MAX {
+            return -EINVAL;
+        }
+        if u64::MAX - self.counter <= value {
+            return -EAGAIN;
+        }
+        self.counter += value;
+        8
     }
 }
 
@@ -886,6 +978,7 @@ impl Devices {
             DeviceKind::Properties | DeviceKind::Input => bail("the device is read-only"),
             DeviceKind::Ashmem => bail("ashmem does not support a write data path"),
             DeviceKind::Binder => bail("binder device is ioctl-only in the bounded E7 surface"),
+            DeviceKind::EventFd => bail("an eventfd descriptor is served by its host counter, not the device bus"),
             DeviceKind::Console => {
                 self.console.write(bytes)?;
                 Ok(Transfer {
@@ -911,6 +1004,7 @@ impl Devices {
     pub fn read(&mut self, entry: &DeviceEntry, output: &mut [u8]) -> Result<Transfer> {
         match entry.kind {
             DeviceKind::Binder => bail("binder device is ioctl-only in the bounded E7 surface"),
+            DeviceKind::EventFd => bail("an eventfd descriptor is served by its host counter, not the device bus"),
             DeviceKind::Ashmem => {
                 let count = self.ashmem_region(entry.region().unwrap_or(0)).read_into(entry.offset, output)?;
                 let offset = Self::advanced_offset(entry.offset, count)?;
