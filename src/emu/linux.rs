@@ -2487,6 +2487,7 @@ pub struct StdHost {
     eventfds: BTreeMap<u64, crate::emu::device::EventFdState>,
     fds: FdAllocator,
     next_ashmem_region: usize,
+    next_epoll_region: usize,
 }
 
 impl StdHost {
