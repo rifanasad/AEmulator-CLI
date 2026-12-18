@@ -113,9 +113,6 @@ const MMAP_NONBLOCK: u64 = 0x10000;
 const MMAP_STACK: u64 = 0x20000;
 const MMAP_NORESERVE: u64 = 0x4000;
 const MMAP_FIXED_NOREPLACE: u64 = 0x100000;
-/// The flag group the interpreter refuses: `MAP_SYNC`, `MAP_SHARED_VALIDATE`, `MAP_UNINITIALIZED` and the
-/// remainder of the reserved flag word.
-const MMAP_SYNC: u64 = 0x800000;
 const MMAP_SUPPORTED: u64 = MMAP_SHARED
     | MMAP_PRIVATE
     | MMAP_FIXED
@@ -2495,10 +2492,12 @@ mod tests {
 
     #[test]
     fn mmap_validates_the_android_flag_set() {
+        // MAP_SYNC and its MAP_SHARED_VALIDATE/0x800000 flag group are refused by the surface, so the test names it.
+        const MMAP_SYNC: u64 = 0x800000;
         let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
         let mut host = MemoryHost::new();
         let mut state = LinuxState::new(0x5000);
-        let map = |machine: &mut Machine, state: &mut LinuxState, length: u64, flags: u64, address: u64| -> u64 {
+        let mut map = |machine: &mut Machine, state: &mut LinuxState, length: u64, flags: u64, address: u64| -> u64 {
             machine.regs.set_x(8, NR_MMAP);
             machine.regs.set_x(0, address);
             machine.regs.set_x(1, length);
