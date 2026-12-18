@@ -1430,13 +1430,12 @@ fn binder_write_death(machine: &mut Machine, notification: &crate::binder::Death
 /// so no handler ever runs on the recorded stack; the request exists only so a guest can observe its own setting.
 fn sigaltstack(machine: &mut Machine, state: &mut LinuxState, new: u64, old: u64) -> i64 {
     let mut alt_stack = state.threads.get(&state.current).map(|thread| thread.alt_stack).unwrap_or_default();
-    if old != 0 {
-        if machine.mem.write_u64(old, alt_stack.base).is_err()
+    if old != 0
+        && (machine.mem.write_u64(old, alt_stack.base).is_err()
             || machine.mem.write_u32(old + 8, alt_stack.flags as u32).is_err()
-            || machine.mem.write_u64(old + 16, alt_stack.size).is_err()
-        {
-            return -EFAULT;
-        }
+            || machine.mem.write_u64(old + 16, alt_stack.size).is_err())
+    {
+        return -EFAULT;
     }
     if new != 0 {
         let Ok(base) = machine.mem.read_u64(new) else {
