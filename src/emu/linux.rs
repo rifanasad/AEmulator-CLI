@@ -3539,11 +3539,11 @@ mod tests {
         let nonblock = crate::emu::device::EFD_NONBLOCK;
         let semaphore = crate::emu::device::EFD_SEMAPHORE;
         let flags = crate::emu::device::eventfd_request(nonblock | semaphore);
-        let State = match flags {
+        let flags = match flags {
             crate::emu::device::EventFdRequest::Accepted(parsed) => parsed,
             _ => unreachable!(),
         };
-        let mut state = crate::emu::device::EventFdState::new(3, State);
+        let mut state = crate::emu::device::EventFdState::new(3, flags);
         let mut bytes = [0u8; 8];
         for expected in [1u64, 1, 1] {
             assert_eq!(8, state.read(&mut bytes));
