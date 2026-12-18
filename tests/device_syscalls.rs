@@ -17,9 +17,8 @@ use aemu_cli::emu::device::{
 };
 use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
 use aemu_cli::emu::linux::{
-    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_EPOLL_CREATE1, NR_EPOLL_CTL, NR_EPOLL_PWAIT,
-    NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT,
-    NR_PREAD64, NR_READ, NR_READV, NR_WRITE, NR_WRITEV,
+    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_EPOLL_CREATE1, NR_EPOLL_CTL, NR_EPOLL_PWAIT, NR_FSTAT, NR_IOCTL,
+    NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV, NR_WRITE, NR_WRITEV,
 };
 use aemu_cli::emu::machine::Machine;
 use aemu_cli::emu::memory::{Memory, EXEC, READ, WRITE};
@@ -2044,7 +2043,11 @@ fn epoll_reports_device_readiness_the_guest_can_prove() {
     fixture.machine.devices.console.push_input(b"ready").unwrap();
     assert_eq!(1, poll(&mut fixture));
     assert_eq!(EPOLLIN, fixture.machine.mem.read_u32(STAT_PAGE).unwrap(), "EPOLLIN is reported");
-    assert_eq!(0x44, fixture.machine.mem.read_u64(STAT_PAGE + 8).unwrap(), "the data token round-trips");
+    assert_eq!(
+        0x44,
+        fixture.machine.mem.read_u64(STAT_PAGE + 8).unwrap(),
+        "the data token round-trips"
+    );
     let (_, drained) = fixture.guest_read(console, 16);
     assert_eq!(b"ready", drained.as_slice());
     assert_eq!(0, poll(&mut fixture), "the drained queue is quiet again");
