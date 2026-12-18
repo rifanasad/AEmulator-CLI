@@ -312,6 +312,12 @@ suite to 263 tests: the 390-byte six-field `utsname` struct is filled determinis
 `machine` `"aarch64"` describing the emulated guest exactly, the node name fixed at `localhost`, and the release and
 version fields naming this interpreter instead of pretending to be a Linux kernel build. A value that would not fit
 its 65-byte slot is an error sentence rather than a silent truncation, and an unwritable guest buffer is `EFAULT`.
+`getrusage` is green in run
+[50336160468](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50336160468) at commit `212c873`, bringing the
+suite to 264 tests: for the two targets Linux defines, `RUSAGE_SELF` reports the guest's own virtual time as `ru_utime`
+and `RUSAGE_CHILDREN` reports zeros because a bounded child that has not reported its usage has none, while the system
+time and the page, signal and context-switch counters are zero since the interpreter has no host scheduler to attribute
+them to. Any other target is `EINVAL` and an unwritable buffer is `EFAULT`.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

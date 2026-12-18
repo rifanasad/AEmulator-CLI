@@ -258,6 +258,12 @@ akan menjadi kernel yang benar.
   berpura-pura menjadi kernel Linux. Nilai yang tidak masuk ke slot adalah error sentence, bukan truncation senyap,
   dan buffer yang tidak dapat ditulis guest menjadi `EFAULT`; total test 263, binary 3.110.632 byte. Ini identitas
   guest yang jujur, bukan klaim kernel Linux sungguhan.
+  `getrusage` (165) hijau pada run **50336160468** (commit `212c873`): untuk dua target yang didefinisikan Linux,
+  `RUSAGE_SELF` melaporkan waktu virtual guest sebagai `ru_utime` dan `RUSAGE_CHILDREN` melaporkan nol karena anak
+  bounded yang belum melaporkan pemakaian tidak punya apa pun untuk dilaporkan. Waktu sistem serta seluruh counter
+  page, signal, dan context-switch adalah nol karena interpreter tidak memiliki scheduler host untuk diatribusikan;
+  target lain `-EINVAL` dan buffer yang tidak dapat ditulis `-EFAULT`; total test 264, binary 3.111.432 byte. Ini
+  pemakaian nyata dari counter waktu milik interpreter, bukan statistik host yang dipalsukan.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
