@@ -4102,7 +4102,7 @@ mod tests {
         machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
         assert_eq!(
             1,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0])
         );
         assert_eq!(
             crate::emu::device::EPOLLIN,
@@ -4114,48 +4114,72 @@ mod tests {
         // Draining the counter makes the level query quiet, which is what a level-triggered poll needs.
         assert_eq!(
             8,
-            call( &mut machine, &mut host, &mut state, NR_READ, [eventfd, 0x7000, 8, 0, 0, 0] )
+            call(&mut machine, &mut host, &mut state, NR_READ, [eventfd, 0x7000, 8, 0, 0, 0])
         );
         machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
         assert_eq!(
             0,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0])
         );
 
         // A blocking or timed wait cannot park a guest thread, and a wrong signal mask size is EINVAL.
         assert_eq!(
             (-EOPNOTSUPP) as u64,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, -1i64 as u64, 0, 0] )
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, -1i64 as u64, 0, 0]
+            )
         );
         assert_eq!(
             (-EOPNOTSUPP) as u64,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 5, 0, 0] )
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 5, 0, 0])
         );
         assert_eq!(
             (-EINVAL) as u64,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0x3000, 64] )
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, 0, 0x3000, 64]
+            )
         );
         // A zero or negative maxevents is EINVAL, and a short events buffer is EFAULT.
         assert_eq!(
             (-EINVAL) as u64,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 0, 0, 0, 0] )
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 0, 0, 0, 0])
         );
         assert_eq!(
             (-EINVAL) as u64,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, -1i64 as u64, 0, 0, 0] )
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, -1i64 as u64, 0, 0, 0]
+            )
         );
         assert_eq!(
             (-EFAULT) as u64,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x3000 + 0x1000 - 16, 1, 0, 0, 0] )
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x3000 + 0x1000 - 16, 1, 0, 0, 0]
+            )
         );
         // A non-epoll descriptor is EINVAL, and a dead one is EBADF.
         assert_eq!(
             (-EINVAL) as u64,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [eventfd, 0x6000, 4, 0, 0, 0] )
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [eventfd, 0x6000, 4, 0, 0, 0])
         );
         assert_eq!(
             (-EBADF) as u64,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [999, 0x6000, 4, 0, 0, 0] )
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [999, 0x6000, 4, 0, 0, 0])
         );
     }
 
@@ -4199,12 +4223,12 @@ mod tests {
         machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
         assert_eq!(
             1,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0])
             "a one-shot interest reports exactly once"
         );
         assert_eq!(
             0,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0])
             "the disarmed interest stays quiet while the counter is still non-empty"
         );
         // A MOD request re-arms it, so the same counter reports again.
@@ -4214,7 +4238,7 @@ mod tests {
         );
         assert_eq!(
             1,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0])
         );
     }
 
@@ -4249,7 +4273,13 @@ mod tests {
         machine.mem.write_u64(0x3000 + 8, 0x33).unwrap();
         assert_eq!(
             0,
-            call( &mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, crate::emu::device::EPOLL_CTL_ADD, eventfd, 0x3000, 0, 0] )
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_CTL,
+                [epfd, crate::emu::device::EPOLL_CTL_ADD, eventfd, 0x3000, 0, 0]
+            )
         );
 
         // A full core snapshot round-trips the interest list and the instance.
@@ -4284,7 +4314,13 @@ mod tests {
         let mut polled_state = LinuxState::new(0);
         assert_eq!(
             1,
-            call( &mut polled, &mut restored_host, &mut polled_state, NR_EPOLL_PWAIT, [epfd, 0x6000, 4, 0, 0, 0] )
+            call(
+                &mut polled,
+                &mut restored_host,
+                &mut polled_state,
+                NR_EPOLL_PWAIT,
+                [epfd, 0x6000, 4, 0, 0, 0]
+            )
             "the restored interest polls the re-bound counter"
         );
         assert_eq!(crate::emu::device::EPOLLIN, polled.mem.read_u32(0x6000).unwrap());
