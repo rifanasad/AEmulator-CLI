@@ -272,7 +272,18 @@ the suite to 241 tests. `BinderBroker` registers named services, resolves names,
 notifications, queues and replies transactions with bounded payload and outstanding state, and on process close
 removes dying services while delivering exactly one notice per linked client. It returns only the notices created by
 that close and cancels pending traffic involving the closed process. This is a broker-only gate, not a running
-Android userspace.
+Android userspace. The guest-facing adapter over that broker is green in run
+[50300090620](https://github.com/rifanasad/AEmulator-CLI/actions/runs/50300090620) at commit `0d66339`, bringing
+the suite to 252 tests: `/dev/binder` is a syscall-level device with a bounded ioctl ABI, every declared byte of the
+48-byte call and 16-byte drain structs is read before use so a truncated struct faults with `EFAULT` while a payload
+error propagates as its own errno, and the incoming/replies/deaths drains deliver one record per call with a
+peek-then-commit scheme that never consumes a record whose guest copy faulted. Two guest processes (service owner
+pid 10, clients 20 and 30) drive register, lookup, transact, reply, and death-link round trips in CI, alongside
+0–65-byte names, pid zero, unmapped payload pointers, the 64 KiB payload limit, and page-boundary call and drain
+structs; `lseek`, `fstat`, read, write, mmap, and unknown ioctls stay fail-closed. Snapshot files are `AUEMSNP`
+version 5 and round-trip the whole broker state with `state_bytes()` matching the written bytes exactly, while every
+other version is rejected. This is a bounded adapter over the userspace broker, not bionic compatibility and not a
+running Android userspace.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

@@ -214,6 +214,20 @@ akan menjadi kernel yang benar.
   notifikasi per client tertaut. Ia mengembalikan hanya notifikasi yang dibuat oleh close tersebut dan membatalkan
   lalu lintas pending yang melibatkan proses tertutup; total test 241, binary 3.058.024 byte. Ini gate broker-only,
   bukan klaim Android userspace berjalan.
+  Adapter binder guest di atas broker hijau pada run **50300090620** (commit `0d66339`): `/dev/binder` menjadi device
+  syscall-level dengan ioctl ABI bounded. Setiap byte struct call 48-byte (pid@0, handle@4, code@8, reserved@12,
+  id@16, payload_ptr@24, payload_len@32, tail u64@40) dan struct drain 16-byte (pid@0, max@4, out@8) dibaca sebelum
+  dipakai, sehingga struct terpotong menghasilkan `EFAULT` dan errno payload asli dipropagasi alih-alih
+  disamakan. Operasi register/lookup/link/transact/reply/close memakai broker bounded; drain `incoming`, `replies`,
+  dan `deaths` mengantre satu record per panggilan dengan skema peek-then-commit, sehingga copy guest yang gagal
+  tidak pernah mengonsumsi record. Snapshot file menjadi `AUEMSNP` versi 5, menyeimbangkan state broker lengkap
+  (tabel layanan, peta nama, tautan death, kedua antrean transaksi, antrean reply, dan notice) dengan `state_bytes()`
+  yang harus sama persis dengan byte yang ditulis; versi lain (0–4, 6, `u32::MAX`) ditolak fail-closed. Diuji: dua
+  proses guest (owner layanan pid 10, client 20/30) untuk register/lookup/transaksi/reply dan tautan death,
+  nama 0–65 byte dan pid nol, payload pointer unmapped serta batas 64 KiB, dan batas halaman memori untuk call
+  maupun drain; `lseek` `-ESPIPE`, `fstat` character device, read `-EIO`, write `-ENOSPC`, mmap `-ENXIO`, ioctl tak
+  dikenal `-ENOTTY` tetap fail-closed. Total test 252, binary 3.107.080 byte. Ini adapter bounded di atas broker
+  userspace, bukan kompatibilitas bionic penuh dan bukan Android userspace berjalan.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
