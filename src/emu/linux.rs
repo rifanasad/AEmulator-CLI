@@ -71,6 +71,8 @@ const ENOTTY: i64 = 25;
 const ENOSPC: i64 = 28;
 const ESPIPE: i64 = 29;
 const ENOSYS: i64 = 38;
+const EEXIST: i64 = 17;
+const EOPNOTSUPP: i64 = 95;
 const AT_FDCWD: i64 = -100;
 const MAX_IO: u64 = 16 * 1024 * 1024;
 const MMAP_BASE: u64 = 0x1000_0000;
@@ -97,6 +99,32 @@ const CLONE_SETTLS: u64 = 0x0008_0000;
 const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
 const CLONE_CHILD_CLEARTID: u64 = 0x0020_0000;
 const CLONE_CHILD_SETTID: u64 = 0x0100_0000;
+
+/// The `mmap` flags the bounded E7 surface accepts, with the Linux values. Android's linker and libc use
+/// `MAP_FIXED_NOREPLACE`, `MAP_STACK` and `MAP_NORESERVE` alongside the classic ones, while `MAP_SYNC`,
+/// `MAP_SHARED_VALIDATE` and `MAP_UNINITIALIZED` are refused rather than silently dropped: a guest must be able to
+/// tell a supported mapping from a guessed one.
+const MMAP_SHARED: u64 = 0x01;
+const MMAP_PRIVATE: u64 = 0x02;
+const MMAP_FIXED: u64 = 0x10;
+const MMAP_ANONYMOUS: u64 = 0x20;
+const MMAP_POPULATE: u64 = 0x8000;
+const MMAP_NONBLOCK: u64 = 0x10000;
+const MMAP_STACK: u64 = 0x20000;
+const MMAP_NORESERVE: u64 = 0x4000;
+const MMAP_FIXED_NOREPLACE: u64 = 0x100000;
+/// The flag group the interpreter refuses: `MAP_SYNC`, `MAP_SHARED_VALIDATE`, `MAP_UNINITIALIZED` and the
+/// remainder of the reserved flag word.
+const MMAP_SYNC: u64 = 0x800000;
+const MMAP_SUPPORTED: u64 = MMAP_SHARED
+    | MMAP_PRIVATE
+    | MMAP_FIXED
+    | MMAP_ANONYMOUS
+    | MMAP_POPULATE
+    | MMAP_NONBLOCK
+    | MMAP_STACK
+    | MMAP_NORESERVE
+    | MMAP_FIXED_NOREPLACE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThreadStatus {
@@ -1709,6 +1737,16 @@ fn write_variable_evdev(machine: &mut Machine, argument: u64, bytes: &[u8]) -> i
 
 fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, arguments: [u64; 6]) -> u64 {
     let [address, length, prot, flags, fd, offset] = arguments;
+    // A flag this surface does not implement is refused, and the mapping type must be exactly one of the two Linux
+    // kinds; Android's extra flags are accepted above but MAP_STACK-like hints do not change the mapping itself.
+    if flags & !MMAP_SUPPORTED != 0 {
+        return (-EOPNOTSUPP) as u64;
+    }
+    let mapping_type = flags & (MMAP_SHARED | MMAP_PRIVATE);
+    if mapping_type != MMAP_SHARED && mapping_type != MMAP_PRIVATE {
+        return (-EINVAL) as u64;
+    }
+    let no_replace = flags & MMAP_FIXED_NOREPLACE != 0;
     let device_kind = host.device_entry(fd).map(|entry| entry.kind());
     if let Some(kind) = device_kind {
         let region = if kind == DeviceKind::Ashmem {
@@ -1725,7 +1763,11 @@ fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, ar
         return (-EINVAL) as u64;
     };
     let permissions = (prot & 7) as u8; // PROT_READ/WRITE/EXEC share the memory module's bit values
-    let fixed = flags & 0x10 != 0; // MAP_FIXED
+    let fixed = flags & MMAP_FIXED != 0;
+    // MAP_FIXED_NOREPLACE keeps an existing range and reports EEXIST instead of replacing it, like the kernel.
+    if no_replace && address & 4095 == 0 && !machine.mem.is_range_free(address, rounded) {
+        return (-EEXIST) as u64;
+    }
     if fixed && address & 4095 != 0 {
         return (-EINVAL) as u64;
     }
@@ -2449,6 +2491,71 @@ mod tests {
         machine.regs.set_x(1, 8192);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert!(machine.mem.read_u64(base).is_err());
+    }
+
+    #[test]
+    fn mmap_validates_the_android_flag_set() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        let map = |machine: &mut Machine, state: &mut LinuxState, length: u64, flags: u64, address: u64| -> u64 {
+            machine.regs.set_x(8, NR_MMAP);
+            machine.regs.set_x(0, address);
+            machine.regs.set_x(1, length);
+            machine.regs.set_x(2, 3); // PROT_READ | PROT_WRITE
+            machine.regs.set_x(3, flags);
+            machine.regs.set_x(4, u64::MAX); // fd = -1
+            handle_syscall(machine, &mut host, state).unwrap();
+            machine.regs.x(0)
+        };
+
+        // Android's extra mapping flags map the same way the classic ones do.
+        for flags in [
+            MMAP_PRIVATE | MMAP_ANONYMOUS,
+            MMAP_SHARED | MMAP_ANONYMOUS,
+            MMAP_STACK | MMAP_PRIVATE | MMAP_ANONYMOUS,
+            MMAP_NORESERVE | MMAP_PRIVATE | MMAP_ANONYMOUS,
+            MMAP_POPULATE | MMAP_PRIVATE | MMAP_ANONYMOUS,
+        ] {
+            let base = map(&mut machine, &mut state, 4096, flags, 0);
+            assert_ne!((-EOPNOTSUPP) as u64, base, "flags {flags:#x} must map");
+            assert_ne!((-EINVAL) as u64, base, "flags {flags:#x} must map");
+        }
+
+        // A missing or doubled mapping type is EINVAL, and an unimplemented flag is EOPNOTSUPP.
+        assert_eq!((-EINVAL) as u64, map(&mut machine, &mut state, 4096, MMAP_ANONYMOUS, 0));
+        assert_eq!((-EINVAL) as u64, map(&mut machine, &mut state, 4096, MMAP_SHARED | MMAP_PRIVATE, 0));
+        assert_eq!(
+            (-EOPNOTSUPP) as u64,
+            map(&mut machine, &mut state, 4096, MMAP_PRIVATE | 0x40000, 0),
+            "MAP_GROWSDOWN is not implemented"
+        );
+        assert_eq!(
+            (-EOPNOTSUPP) as u64,
+            map(&mut machine, &mut state, 4096, MMAP_PRIVATE | MMAP_SYNC, 0),
+            "MAP_SYNC and MAP_SHARED_VALIDATE are not implemented"
+        );
+
+        // MAP_FIXED_NOREPLACE maps a free range but refuses a live one with EEXIST instead of replacing it.
+        let first = map(&mut machine, &mut state, 8192, MMAP_PRIVATE | MMAP_ANONYMOUS, 0);
+        let result = map(
+            &mut machine,
+            &mut state,
+            4096,
+            MMAP_FIXED_NOREPLACE | MMAP_PRIVATE | MMAP_ANONYMOUS,
+            first,
+        );
+        assert_eq!((-EEXIST) as u64, result);
+        assert_eq!(
+            0,
+            map(
+                &mut machine,
+                &mut state,
+                4096,
+                MMAP_FIXED_NOREPLACE | MMAP_PRIVATE | MMAP_ANONYMOUS,
+                first + 0x3000,
+            )
+        );
     }
 
     #[test]
