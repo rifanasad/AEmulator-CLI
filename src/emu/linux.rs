@@ -46,6 +46,7 @@ pub const NR_SCHED_YIELD: u64 = 124;
 pub const NR_RT_SIGACTION: u64 = 134;
 pub const NR_RT_SIGPROCMASK: u64 = 135;
 pub const NR_PRCTL: u64 = 167;
+pub const NR_SIGALTSTACK: u64 = 131;
 pub const NR_GETPID: u64 = 172;
 pub const NR_GETTID: u64 = 178;
 pub const NR_BRK: u64 = 214;
@@ -73,6 +74,13 @@ const ESPIPE: i64 = 29;
 const ENOSYS: i64 = 38;
 const EEXIST: i64 = 17;
 const EOPNOTSUPP: i64 = 95;
+/// The AArch64 minimum signal stack a guest must request, from `asm/signal.h`; below it the kernel answers ENOMEM.
+const MINSIGSTKSZ: u64 = 5120;
+
+/// The `sigaltstack` flags Linux accepts; `SS_ONSTACK` reports the running state and may not be set.
+const SS_ONSTACK: u64 = 2;
+const SS_DISABLE: u64 = 1;
+const SIGALTSTACK_KERNEL_SIZE: u64 = 24; // stack_t: pointer, int flags plus padding, size_t
 const AT_FDCWD: i64 = -100;
 const MAX_IO: u64 = 16 * 1024 * 1024;
 const MMAP_BASE: u64 = 0x1000_0000;
@@ -129,6 +137,15 @@ enum ThreadStatus {
     WaitingFutex { address: u64, bitset: u32 },
 }
 
+/// One thread's `sigaltstack` request. The stack is recorded and reported back, so a guest can observe its own
+/// request; this bounded surface does not deliver signals, so no handler ever runs on it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct AltStack {
+    base: u64,
+    size: u64,
+    flags: u64,
+}
+
 #[derive(Debug, Clone)]
 struct Thread {
     regs: Registers,
@@ -140,6 +157,8 @@ struct Thread {
     dumpable: bool,
     /// The one-way `PR_SET_NO_NEW_PRIVS` bit, never cleared once set.
     no_new_privs: bool,
+    /// The `sigaltstack` request recorded for this thread; a zero range with `SS_DISABLE` clears it.
+    alt_stack: AltStack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,6 +317,7 @@ impl LinuxState {
                     comm: [0; 16],
                     dumpable: true,
                     no_new_privs: false,
+                    alt_stack: AltStack::default(),
                 },
             );
             self.current = 1;
@@ -361,6 +381,9 @@ impl LinuxState {
             out.bytes(&thread.comm);
             out.boolean(thread.dumpable);
             out.boolean(thread.no_new_privs);
+            out.u64(thread.alt_stack.base);
+            out.u64(thread.alt_stack.size);
+            out.u64(thread.alt_stack.flags);
         }
         Ok(())
     }
@@ -459,6 +482,9 @@ impl LinuxState {
             comm.copy_from_slice(&encoded_comm);
             let dumpable = input.boolean()?;
             let no_new_privs = input.boolean()?;
+            let alt_base = input.u64()?;
+            let alt_size = input.u64()?;
+            let alt_flags = input.u64()?;
             threads.insert(
                 tid,
                 Thread {
@@ -468,6 +494,11 @@ impl LinuxState {
                     comm,
                     dumpable,
                     no_new_privs,
+                    alt_stack: AltStack {
+                        base: alt_base,
+                        size: alt_size,
+                        flags: alt_flags,
+                    },
                 },
             );
         }
@@ -720,6 +751,7 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
                                 comm: [0; 16],
                                 dumpable: true,
                                 no_new_privs: false,
+                                alt_stack: AltStack::default(),
                             },
                         );
                         tid as i64
@@ -993,6 +1025,10 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
         }
         NR_PRCTL => {
             let result = prctl(machine, state, arg(0), [arg(1), arg(2), arg(3), arg(4)]);
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_SIGALTSTACK => {
+            let result = sigaltstack(machine, state, arg(0), arg(1));
             machine.regs.set_x(0, result as u64);
         }
         _ => machine.regs.set_x(0, (-ENOSYS) as u64),
@@ -1387,6 +1423,64 @@ fn binder_write_death(machine: &mut Machine, notification: &crate::binder::Death
         machine.mem.write(out + 12, notification.service.as_bytes()).map_err(|_| -EFAULT)?;
     }
     Ok(())
+}
+
+/// The bounded AArch64 `sigaltstack` surface. The 24-byte `stack_t` is read and written field by field so a bad
+/// pointer is `EFAULT` rather than a zero-filled guess, the flag word is validated against the two flags Linux
+/// accepts, and the recorded range is reported back verbatim to the next caller. This surface delivers no signals,
+/// so no handler ever runs on the recorded stack; the request exists only so a guest can observe its own setting.
+fn sigaltstack(machine: &mut Machine, state: &mut LinuxState, new: u64, old: u64) -> i64 {
+    let mut alt_stack = state
+        .threads
+        .get(&state.current)
+        .map(|thread| thread.alt_stack)
+        .unwrap_or_default();
+    if old != 0 {
+        if machine.mem.write_u64(old, alt_stack.base).is_err()
+            || machine.mem.write_u32(old + 8, alt_stack.flags as u32).is_err()
+            || machine.mem.write_u64(old + 16, alt_stack.size).is_err()
+        {
+            return -EFAULT;
+        }
+    }
+    if new != 0 {
+        let Ok(base) = machine.mem.read_u64(new) else {
+            return -EFAULT;
+        };
+        let Ok(flags) = machine.mem.read_u32(new + 8) else {
+            return -EFAULT;
+        };
+        let Ok(size) = machine.mem.read_u64(new + 16) else {
+            return -EFAULT;
+        };
+        let flags = u64::from(flags);
+        if flags & !(SS_ONSTACK | SS_DISABLE) != 0 {
+            return -EINVAL;
+        }
+        if flags & SS_DISABLE != 0 {
+            // A disabled request is an all-zero struct; Linux treats a size or pointer as an inconsistency.
+            if base != 0 || size != 0 {
+                return -EINVAL;
+            }
+            alt_stack = AltStack {
+                base: 0,
+                size: 0,
+                flags: SS_DISABLE,
+            };
+        } else {
+            if flags & SS_ONSTACK != 0 {
+                return -EINVAL;
+            }
+            if size < MINSIGSTKSZ {
+                return -ENOMEM;
+            }
+            alt_stack = AltStack { base, size, flags: 0 };
+        }
+    }
+    if let Some(thread) = state.threads.get_mut(&state.current) {
+        thread.alt_stack = alt_stack;
+    }
+    0
 }
 
 /// The bounded AArch64 `prctl` surface. bionic needs three options in this build, and each is backed by state that a
@@ -2951,5 +3045,96 @@ mod tests {
         let mut comm = [0u8; 16];
         machine.mem.read(0x3000, &mut comm).unwrap();
         assert_eq!(b"audit\0\0\0\0\0\0\0\0\0\0\0", &comm[..16]);
+    }
+
+    #[test]
+    fn sigaltstack_records_and_reports_the_requested_signal_stack() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        machine.mem.map(0x6000, 0x2000, READ | WRITE).unwrap();
+        let call = |machine: &mut Machine,
+                    host: &mut MemoryHost,
+                    state: &mut LinuxState,
+                    new: u64,
+                    old: u64|
+         -> u64 {
+            machine.regs.set_x(8, NR_SIGALTSTACK);
+            machine.regs.set_x(0, new);
+            machine.regs.set_x(1, old);
+            handle_syscall(machine, host, state).unwrap();
+            machine.regs.x(0)
+        };
+        let write_stack = |machine: &mut Machine, address: u64, base: u64, flags: u32, size: u64| {
+            machine.mem.write_u64(address, base).unwrap();
+            machine.mem.write_u32(address + 8, flags).unwrap();
+            machine.mem.write_u32(address + 12, 0).unwrap();
+            machine.mem.write_u64(address + 16, size).unwrap();
+        };
+
+        // An untouched thread reports the zeroed stack, and the query needs no argument validation.
+        assert_eq!(0, call(&mut machine, &mut host, &mut state, 0, 0x3000));
+        assert_eq!(0, machine.mem.read_u64(0x3000).unwrap());
+        assert_eq!(0, machine.mem.read_u64(0x3000 + 16).unwrap());
+
+        // A request needs the AArch64 minimum size; below it the kernel answers ENOMEM.
+        write_stack(&mut machine, 0x3000, 0x6000, 0, MINSIGSTKSZ - 1);
+        assert_eq!((-ENOMEM) as u64, call(&mut machine, &mut host, &mut state, 0x3000, 0));
+        write_stack(&mut machine, 0x3000, 0x6000, SS_ONSTACK as u32, MINSIGSTKSZ);
+        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x3000, 0));
+        write_stack(&mut machine, 0x3000, 0x6000, 4, MINSIGSTKSZ);
+        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x3000, 0));
+
+        // A valid request is accepted, and the next query reports it back verbatim.
+        write_stack(&mut machine, 0x3000, 0x6000, 0, MINSIGSTKSZ);
+        assert_eq!(0, call(&mut machine, &mut host, &mut state, 0x3000, 0));
+        machine.mem.initialize(0x6000, &[0xFF; 24]).unwrap();
+        assert_eq!(0, call(&mut machine, &mut host, &mut state, 0, 0x6000));
+        assert_eq!(0x6000, machine.mem.read_u64(0x6000).unwrap());
+        assert_eq!(0, machine.mem.read_u32(0x6000 + 8).unwrap());
+        assert_eq!(MINSIGSTKSZ, machine.mem.read_u64(0x6000 + 16).unwrap());
+
+        // A disabled request must be an all-zero struct, and it clears the recorded range.
+        write_stack(&mut machine, 0x3000, 0x6000, SS_DISABLE as u32, 0);
+        assert_eq!(0, call(&mut machine, &mut host, &mut state, 0x3000, 0));
+        assert_eq!(0, call(&mut machine, &mut host, &mut state, 0, 0x6000));
+        assert_eq!(SS_DISABLE, machine.mem.read_u32(0x6000 + 8).unwrap());
+        assert_eq!(0, machine.mem.read_u64(0x6000 + 16).unwrap());
+        write_stack(&mut machine, 0x3000, 0x6000, SS_DISABLE as u32, 8);
+        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x3000, 0));
+
+        // A truncated struct is EFAULT, and the old value is still written first when it is readable.
+        assert_eq!((-EFAULT) as u64, call(&mut machine, &mut host, &mut state, 0xdead_0000, 0x6000));
+        assert_eq!(0, call(&mut machine, &mut host, &mut state, 0x3000, 0x7000));
+    }
+
+    #[test]
+    fn sigaltstack_state_survives_a_snapshot_round_trip() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        machine.mem.map(0x6000, 0x2000, READ | WRITE).unwrap();
+        machine.mem.write_u64(0x3000, 0x6000).unwrap();
+        machine.mem.write_u32(0x3000 + 8, 0).unwrap();
+        machine.mem.write_u64(0x3000 + 16, MINSIGSTKSZ).unwrap();
+        machine.regs.set_x(8, NR_SIGALTSTACK);
+        machine.regs.set_x(0, 0x3000);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+
+        let mut out = Writer::new();
+        state.encode(&mut out).unwrap();
+        let mut reader = Reader::new(out.as_bytes());
+        let mut restored = LinuxState::decode(&mut reader).unwrap();
+        reader.finish().unwrap();
+        machine.mem.initialize(0x6000, &[0xFF; 24]).unwrap();
+        machine.regs.set_x(8, NR_SIGALTSTACK);
+        machine.regs.set_x(0, 0);
+        machine.regs.set_x(1, 0x6000);
+        handle_syscall(&mut machine, &mut host, &mut restored).unwrap();
+        assert_eq!(0x6000, machine.mem.read_u64(0x6000).unwrap());
+        assert_eq!(MINSIGSTKSZ, machine.mem.read_u64(0x6000 + 16).unwrap());
     }
 }
