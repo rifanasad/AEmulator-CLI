@@ -136,6 +136,7 @@ pub struct LinuxState {
 struct AshmemShare {
     base: u64,
     length: usize,
+    region: usize,
 }
 
 /// One active `MAP_SHARED` framebuffer mapping. The share is copied in both directions across syscall boundaries:
@@ -196,13 +197,16 @@ impl LinuxState {
             .any(|share| share.base == base && share.length == length)
     }
 
-    /// Records one bounded active `MAP_SHARED` ashmem mapping. A second concurrent share is rejected; the bounded E6
-    /// surface models a single live shared window per process.
-    pub(crate) fn register_ashmem_share(&mut self, base: u64, length: usize) -> Result<()> {
+    /// Records one bounded active `MAP_SHARED` ashmem mapping. A region may only have one live window, and the total
+    /// number of live windows is bounded by the region limit.
+    pub(crate) fn register_ashmem_share(&mut self, base: u64, length: usize, region: usize) -> Result<()> {
         if self.ashmem_shares.len() >= MAX_ASHMEM_SHARES {
             return bail(format!(
                 "the bounded ashmem surface already has its {MAX_ASHMEM_SHARES} shared mapping"
             ));
+        }
+        if self.ashmem_shares.iter().any(|share| share.region == region) {
+            return bail(format!("ashmem region {region} already has a live shared mapping"));
         }
         if length == 0 {
             return bail("a shared ashmem mapping cannot be empty");
@@ -210,7 +214,7 @@ impl LinuxState {
         if base.checked_add(length as u64).is_none() {
             return bail("shared ashmem mapping range wraps around");
         }
-        self.ashmem_shares.push(AshmemShare { base, length });
+        self.ashmem_shares.push(AshmemShare { base, length, region });
         Ok(())
     }
 
@@ -226,9 +230,9 @@ impl LinuxState {
         self.ashmem_shares.iter().any(|share| share.base == base && share.length == length)
     }
 
-    /// Reports whether any live ashmem share exists; a size change is rejected once a region is mapped.
-    pub(crate) fn has_any_ashmem_share(&self) -> bool {
-        !self.ashmem_shares.is_empty()
+    /// Reports whether a particular ashmem region has a live mapping; a size change is rejected only for that region.
+    pub(crate) fn has_ashmem_share_for(&self, region: usize) -> bool {
+        self.ashmem_shares.iter().any(|share| share.region == region)
     }
 
     pub(crate) fn ensure_threads(&mut self, machine: &Machine) {
@@ -284,6 +288,7 @@ impl LinuxState {
         for share in &self.ashmem_shares {
             out.u64(share.base);
             out.u32(share.length as u32);
+            out.u32(share.region as u32);
         }
         out.u32(self.threads.len() as u32);
         for (tid, thread) in &self.threads {
@@ -344,13 +349,20 @@ impl LinuxState {
         for _ in 0..ashmem_share_count {
             let base = input.u64()?;
             let length = usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot ashmem share length exceeds the address space"))?;
+            let region = usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot ashmem share region exceeds the address space"))?;
             if length == 0 {
                 return bail("snapshot ashmem share length zero is not a mapping");
             }
             if base.checked_add(length as u64).is_none() {
                 return bail("snapshot ashmem share range wraps around");
             }
-            ashmem_shares.push(AshmemShare { base, length });
+            if region >= crate::emu::device::MAX_ASHMEM_REGIONS {
+                return bail(format!("snapshot ashmem share region {region} is outside the bounded region table"));
+            }
+            if ashmem_shares.iter().any(|share: &AshmemShare| share.region == region) {
+                return bail(format!("snapshot repeats a shared mapping for ashmem region {region}"));
+            }
+            ashmem_shares.push(AshmemShare { base, length, region });
         }
         let count = usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot thread count exceeds the address space"))?;
         if count > crate::emu::snapshot::MAX_SNAPSHOT_THREADS {
@@ -842,10 +854,22 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             }
         }
         NR_OPENAT => {
-            let result = match machine.mem.read_c_string(arg(1), 4096) {
+            let mut result = match machine.mem.read_c_string(arg(1), 4096) {
                 Ok(path) => host.openat(arg(0) as i64, &path, arg(2)),
                 Err(_) => -EFAULT,
             };
+            if result >= 0 {
+                if let Some(entry) = host.device_entry(result as u64) {
+                    if entry.kind() == DeviceKind::Ashmem {
+                        if let Some(region) = entry.region() {
+                            if machine.devices.ensure_ashmem_region(region).is_err() {
+                                let _ = host.close(result as u64);
+                                result = -ENOMEM;
+                            }
+                        }
+                    }
+                }
+            }
             machine.regs.set_x(0, result as u64);
         }
         NR_IOCTL => {
@@ -913,7 +937,7 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
     match entry.kind() {
         DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input => (-ESPIPE) as u64,
         DeviceKind::Ashmem => {
-            let length = match i64::try_from(machine.devices.ashmem.size()) {
+            let length = match i64::try_from(machine.devices.ashmem_region(entry.region().unwrap_or(0)).size()) {
                 Ok(length) => length,
                 Err(_) => return (-EINVAL) as u64,
             };
@@ -1077,7 +1101,7 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
             let size = match entry.kind() {
                 DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input => 0,
                 DeviceKind::Framebuffer => machine.devices.framebuffer.bytes().len() as u64,
-                DeviceKind::Ashmem => machine.devices.ashmem.size(),
+                DeviceKind::Ashmem => machine.devices.ashmem_region(entry.region().unwrap_or(0)).size(),
             };
             (0o020620u32, size)
         }
@@ -1101,8 +1125,8 @@ const MAP_PRIVATE: u64 = 2;
 const MAP_FIXED: u64 = 0x10;
 /// The bounded E6 framebuffer surface models one live shared window; overlapping concurrent windows are out of scope.
 const MAX_FRAMEBUFFER_SHARES: usize = 1;
-/// The bounded E6 ashmem surface models one live shared window; overlapping concurrent windows are out of scope.
-const MAX_ASHMEM_SHARES: usize = 1;
+/// The bounded E6 ashmem surface permits one live shared window per region, up to the region limit.
+const MAX_ASHMEM_SHARES: usize = crate::emu::device::MAX_ASHMEM_REGIONS;
 
 const IOC_SIZE_MASK: u64 = 0x3fff_0000;
 const IOC_READ: u64 = 2;
@@ -1130,7 +1154,7 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u
             framebuffer_ioctl(machine, request, argument)
         }
         DeviceKind::Input => input_ioctl(machine, request, argument),
-        DeviceKind::Ashmem => ashmem_ioctl(machine, state, request, argument),
+        DeviceKind::Ashmem => ashmem_ioctl(machine, state, entry, request, argument),
         DeviceKind::Console | DeviceKind::Properties => -ENOTTY,
     }
 }
@@ -1192,38 +1216,39 @@ fn framebuffer_pan_display(machine: &mut Machine, argument: u64) -> i64 {
 /// Handles the bounded ashmem metadata surface. Pin/unpin and the data path are deferred, so those requests and any
 /// unknown command fail closed with `ENOTTY`. `SET_SIZE`/`SET_PROT_MASK` take their values directly; name requests
 /// copy through guest memory with the usual `EFAULT` behavior.
-fn ashmem_ioctl(machine: &mut Machine, state: &LinuxState, request: u64, argument: u64) -> i64 {
+fn ashmem_ioctl(machine: &mut Machine, state: &LinuxState, entry: DeviceEntry, request: u64, argument: u64) -> i64 {
+    let region = entry.region().unwrap_or(0);
     match request {
-        ASHMEM_SET_NAME => ashmem_set_name(machine, argument),
+        ASHMEM_SET_NAME => ashmem_set_name(machine, argument, region),
         ASHMEM_GET_NAME => {
-            let bytes = machine.devices.ashmem.name_bytes();
+            let bytes = machine.devices.ashmem_region(region).name_bytes();
             match machine.mem.write(argument, &bytes) {
                 Ok(()) => 0,
                 Err(_) => -EFAULT,
             }
         }
         ASHMEM_SET_SIZE => {
-            if state.has_any_ashmem_share() {
+            if state.has_ashmem_share_for(region) {
                 return -EINVAL; // the kernel rejects a size change once the region is mapped
             }
-            match machine.devices.ashmem.set_size(argument) {
+            match machine.devices.ashmem_region_mut(region).set_size(argument) {
                 Ok(()) => 0,
                 Err(_) => -EINVAL,
             }
         }
-        ASHMEM_GET_SIZE => machine.devices.ashmem.size() as i64,
-        ASHMEM_SET_PROT_MASK => match machine.devices.ashmem.set_prot_mask(argument) {
+        ASHMEM_GET_SIZE => machine.devices.ashmem_region(region).size() as i64,
+        ASHMEM_SET_PROT_MASK => match machine.devices.ashmem_region_mut(region).set_prot_mask(argument) {
             Ok(()) => 0,
             Err(_) => -EINVAL,
         },
-        ASHMEM_GET_PROT_MASK => machine.devices.ashmem.prot_mask() as i64,
+        ASHMEM_GET_PROT_MASK => machine.devices.ashmem_region(region).prot_mask() as i64,
         _ => -ENOTTY,
     }
 }
 
 /// Copies a bounded ashmem name from the guest. A missing NUL within `ASHMEM_NAME_LEN` is truncated to 255 bytes,
 /// matching the kernel's `strscpy` destination bound; an unmapped byte faults instead of being replaced.
-fn ashmem_set_name(machine: &mut Machine, argument: u64) -> i64 {
+fn ashmem_set_name(machine: &mut Machine, argument: u64, region: usize) -> i64 {
     let mut name = Vec::new();
     for offset in 0..ASHMEM_NAME_LEN {
         let Some(address) = argument.checked_add(offset as u64) else {
@@ -1241,7 +1266,7 @@ fn ashmem_set_name(machine: &mut Machine, argument: u64) -> i64 {
     if name.len() == ASHMEM_NAME_LEN {
         name.truncate(ASHMEM_NAME_LEN - 1);
     }
-    match machine.devices.ashmem.set_name(&name) {
+    match machine.devices.ashmem_region_mut(region).set_name(&name) {
         Ok(()) => 0,
         Err(_) => -EINVAL,
     }
@@ -1305,7 +1330,12 @@ fn mmap<H: Host>(machine: &mut Machine, host: &mut H, state: &mut LinuxState, ar
     let [address, length, prot, flags, fd, offset] = arguments;
     let device_kind = host.device_entry(fd).map(|entry| entry.kind());
     if let Some(kind) = device_kind {
-        return device_mmap(machine, state, kind, arguments);
+        let region = if kind == DeviceKind::Ashmem {
+            host.device_entry(fd).and_then(|entry| entry.region()).unwrap_or(0)
+        } else {
+            0
+        };
+        return device_mmap(machine, state, kind, region, arguments);
     }
     if length == 0 || (fd != u64::MAX && offset & 4095 != 0) {
         return (-EINVAL) as u64;
@@ -1373,7 +1403,7 @@ fn sync_framebuffer_shares(machine: &mut Machine, state: &LinuxState) -> Result<
 /// Copies the live ashmem shared window into the bounded region before an ashmem read, so guest stores through the
 /// mapping are visible to the descriptor path and to snapshots.
 fn sync_ashmem_shares(machine: &mut Machine, state: &LinuxState) -> Result<()> {
-    let region_length = machine.devices.ashmem.data().len();
+    let region_length = machine.devices.ashmem_region(share.region).data().len();
     for share in &state.ashmem_shares {
         if share.length > region_length {
             let share_length = share.length;
@@ -1383,7 +1413,7 @@ fn sync_ashmem_shares(machine: &mut Machine, state: &LinuxState) -> Result<()> {
         }
         let mut buffer = vec![0; share.length];
         machine.mem.read(share.base, &mut buffer)?;
-        machine.devices.ashmem.write_region(0, &buffer)?;
+        machine.devices.ashmem_region_mut(share.region).write_region(0, &buffer)?;
     }
     Ok(())
 }
@@ -1408,7 +1438,7 @@ fn push_framebuffer_shares(machine: &mut Machine, state: &LinuxState) -> Result<
 /// Maps a bounded shared ashmem window. The region must be sized, the requested length must fit in the region, and
 /// the requested protections must be a subset of the region mask. Guest stores are copied back into the region on
 /// ashmem read, exact munmap, and process exit.
-fn ashmem_mmap(machine: &mut Machine, state: &mut LinuxState, arguments: [u64; 6]) -> u64 {
+fn ashmem_mmap(machine: &mut Machine, state: &mut LinuxState, region: usize, arguments: [u64; 6]) -> u64 {
     let [address, length, prot, flags, _fd, offset] = arguments;
     if flags & MAP_SHARED == 0 {
         return (-EINVAL) as u64; // bounded E6 surface does not emulate anonymous MAP_PRIVATE ashmem
@@ -1422,18 +1452,18 @@ fn ashmem_mmap(machine: &mut Machine, state: &mut LinuxState, arguments: [u64; 6
     if prot & !(READ | WRITE | EXEC) as u64 != 0 {
         return (-EACCES) as u64;
     }
-    let region_size = machine.devices.ashmem.size();
+    let region_size = machine.devices.ashmem_region(region).size();
     if region_size == 0 {
         return (-EINVAL) as u64; // the kernel rejects a mapping before ASHMEM_SET_SIZE
     }
     if length > region_size {
         return (-EINVAL) as u64;
     }
-    let prot_mask = machine.devices.ashmem.prot_mask();
+    let prot_mask = machine.devices.ashmem_region(region).prot_mask();
     if prot & !prot_mask != 0 {
         return (-EACCES) as u64; // requested protections exceed the region mask
     }
-    let region_data = machine.devices.ashmem.data().to_vec();
+    let region_data = machine.devices.ashmem_region(region).data().to_vec();
     let copy_length = usize::try_from(length).unwrap_or(0);
     let Some(rounded) = length.checked_add(4095).map(|value| value & !4095) else {
         return (-EINVAL) as u64;
@@ -1464,7 +1494,7 @@ fn ashmem_mmap(machine: &mut Machine, state: &mut LinuxState, arguments: [u64; 6
         let _ = machine.mem.unmap(base, rounded);
         return (-EINVAL) as u64;
     }
-    if state.register_ashmem_share(base, copy_length).is_err() {
+    if state.register_ashmem_share(base, copy_length, region).is_err() {
         let _ = machine.mem.unmap(base, rounded);
         return (-ENOMEM) as u64;
     }
@@ -1478,10 +1508,10 @@ fn ashmem_mmap(machine: &mut Machine, state: &mut LinuxState, arguments: [u64; 6
 /// live window copied both ways across framebuffer read/ioctl/exit. Ashmem supports a bounded `MAP_SHARED` live
 /// window whose guest stores reach the region on ashmem read, exact munmap, and exit. Other devices remain outside
 /// the mapping surface.
-fn device_mmap(machine: &mut Machine, state: &mut LinuxState, kind: DeviceKind, arguments: [u64; 6]) -> u64 {
+fn device_mmap(machine: &mut Machine, state: &mut LinuxState, kind: DeviceKind, ashmem_region: usize, arguments: [u64; 6]) -> u64 {
     let [address, length, prot, flags, _fd, offset] = arguments;
     if kind == DeviceKind::Ashmem {
-        return ashmem_mmap(machine, state, arguments);
+        return ashmem_mmap(machine, state, ashmem_region, arguments);
     }
     if kind != DeviceKind::Framebuffer {
         return (-ENXIO) as u64;
@@ -1591,6 +1621,7 @@ pub struct StdHost {
     files: HashMap<u64, std::fs::File>,
     devices: HashMap<u64, DeviceEntry>,
     fds: FdAllocator,
+    next_ashmem_region: usize,
 }
 
 impl StdHost {
@@ -1599,6 +1630,7 @@ impl StdHost {
             files: HashMap::new(),
             devices: HashMap::new(),
             fds: FdAllocator::new(),
+            next_ashmem_region: 0,
         }
     }
 }
@@ -1671,7 +1703,18 @@ impl Host for StdHost {
                 Ok(fd) => fd,
                 Err(_) => return -ENOMEM,
             };
-            self.devices.insert(fd, DeviceEntry::new(kind, access));
+            let entry = if kind == DeviceKind::Ashmem {
+                if self.next_ashmem_region >= crate::emu::device::MAX_ASHMEM_REGIONS {
+                    self.fds.release(fd);
+                    return -ENOMEM;
+                }
+                let region = self.next_ashmem_region;
+                self.next_ashmem_region += 1;
+                DeviceEntry::with_region(kind, access, region)
+            } else {
+                DeviceEntry::new(kind, access)
+            };
+            self.devices.insert(fd, entry);
             return fd as i64;
         }
         if dirfd != AT_FDCWD {
@@ -1784,6 +1827,7 @@ pub struct MemoryHost {
     open: HashMap<u64, (String, usize)>,
     devices: HashMap<u64, DeviceEntry>,
     fds: FdAllocator,
+    next_ashmem_region: usize,
 }
 
 impl MemoryHost {
@@ -1869,7 +1913,18 @@ impl Host for MemoryHost {
                 Ok(fd) => fd,
                 Err(_) => return -ENOMEM,
             };
-            self.devices.insert(fd, DeviceEntry::new(kind, access));
+            let entry = if kind == DeviceKind::Ashmem {
+                if self.next_ashmem_region >= crate::emu::device::MAX_ASHMEM_REGIONS {
+                    self.fds.release(fd);
+                    return -ENOMEM;
+                }
+                let region = self.next_ashmem_region;
+                self.next_ashmem_region += 1;
+                DeviceEntry::with_region(kind, access, region)
+            } else {
+                DeviceEntry::new(kind, access)
+            };
+            self.devices.insert(fd, entry);
             return fd as i64;
         }
         if dirfd != AT_FDCWD {

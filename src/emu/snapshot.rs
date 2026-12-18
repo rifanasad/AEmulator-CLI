@@ -24,7 +24,7 @@ pub const MAX_SNAPSHOT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SNAPSHOT_THREADS: usize = 1024;
 /// Snapshot file magic and format version; any other prefix is rejected before parsing state.
 pub const SNAPSHOT_FILE_MAGIC: [u8; 8] = *b"AUEMSNP1";
-pub const SNAPSHOT_FILE_VERSION: u32 = 3;
+pub const SNAPSHOT_FILE_VERSION: u32 = 4;
 /// A snapshot file carries the same bounded core bytes plus a small fixed header and length prefixes.
 pub const MAX_SNAPSHOT_FILE_BYTES: usize = MAX_SNAPSHOT_TOTAL_BYTES + 1024 * 1024;
 pub const MAX_SNAPSHOT_NAME_BYTES: usize = 64;
@@ -49,8 +49,12 @@ impl CoreSnapshot {
             + machine.devices.console.pending_input().len()
             + machine.devices.framebuffer.bytes().len()
             + machine.devices.properties.snapshot_len()
-            + machine.devices.ashmem.name_bytes().len()
-            + machine.devices.ashmem.data().len()
+            + machine
+                .devices
+                .ashmem_regions
+                .values()
+                .map(|region| region.name_bytes().len() + region.data().len())
+                .sum::<usize>()
             + machine.devices.input.len() * crate::emu::device::INPUT_EVENT_SIZE;
         let total_bytes = pages
             .checked_mul(crate::emu::memory::PAGE_SIZE as usize)
@@ -154,16 +158,20 @@ fn encode_devices(devices: &crate::emu::device::Devices, out: &mut Writer) -> Re
     }
     out.bytes(&events);
 
-    match devices.ashmem.name() {
-        Some(name) => {
-            out.boolean(true);
-            out.bytes(name);
+    out.u32(devices.ashmem_regions.len() as u32);
+    for (region_id, region) in &devices.ashmem_regions {
+        out.u64(*region_id as u64);
+        match region.name() {
+            Some(name) => {
+                out.boolean(true);
+                out.bytes(name);
+            }
+            None => out.boolean(false),
         }
-        None => out.boolean(false),
+        out.u64(region.size());
+        out.u64(region.prot_mask());
+        out.bytes(region.data());
     }
-    out.u64(devices.ashmem.size());
-    out.u64(devices.ashmem.prot_mask());
-    out.bytes(devices.ashmem.data());
     Ok(())
 }
 
@@ -231,15 +239,34 @@ fn decode_devices(input: &mut Reader<'_>) -> Result<crate::emu::device::Devices>
             .push_event(InputEvent::new(seconds, microseconds, event_type, code, value)?)?;
     }
 
-    if input.boolean()? {
-        let name = input.bytes()?;
-        devices.ashmem.set_name(&name)?;
+    let region_count = usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot ashmem region count exceeds the address space"))?;
+    if region_count > crate::emu::device::MAX_ASHMEM_REGIONS {
+        return bail(format!(
+            "snapshot ashmem region count {region_count} exceeds the {}-region limit",
+            crate::emu::device::MAX_ASHMEM_REGIONS
+        ));
     }
-    let ashmem_size = input.u64()?;
-    devices.ashmem.set_size(ashmem_size)?;
-    devices.ashmem.set_prot_mask(input.u64()?)?;
-    let ashmem_data = input.bytes()?;
-    devices.ashmem.replace_data(&ashmem_data)?;
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..region_count {
+        let region_id = usize::try_from(input.u64()?)
+            .map_err(|_| Error::new("snapshot ashmem region id exceeds the address space"))?;
+        if region_id >= crate::emu::device::MAX_ASHMEM_REGIONS {
+            return bail(format!("snapshot ashmem region id {region_id} is outside the bounded region table"));
+        }
+        if !seen.insert(region_id) {
+            return bail(format!("snapshot repeats ashmem region id {region_id}"));
+        }
+        devices.ensure_ashmem_region(region_id)?;
+        if input.boolean()? {
+            let name = input.bytes()?;
+            devices.ashmem_region_mut(region_id).set_name(&name)?;
+        }
+        let ashmem_size = input.u64()?;
+        devices.ashmem_region_mut(region_id).set_size(ashmem_size)?;
+        devices.ashmem_region_mut(region_id).set_prot_mask(input.u64()?)?;
+        let ashmem_data = input.bytes()?;
+        devices.ashmem_region_mut(region_id).replace_data(&ashmem_data)?;
+    }
     Ok(devices)
 }
 
@@ -440,14 +467,23 @@ mod tests {
             .input
             .push_event(InputEvent::new(5, 6, EV_KEY, 116, 1).unwrap())
             .unwrap();
-        machine.devices.ashmem.set_name(b"persisted").unwrap();
-        machine.devices.ashmem.set_size(8192).unwrap();
-        machine.devices.ashmem.set_prot_mask(3).unwrap();
+        machine.devices.ashmem_region_mut(0).set_name(b"persisted").unwrap();
+        machine.devices.ashmem_region_mut(0).set_size(8192).unwrap();
+        machine.devices.ashmem_region_mut(0).set_prot_mask(3).unwrap();
         let mut ashmem_bytes = vec![0u8; 8192];
         for (index, byte) in ashmem_bytes.iter_mut().enumerate() {
             *byte = (index % 253) as u8;
         }
-        machine.devices.ashmem.write_region(0, &ashmem_bytes).unwrap();
+        machine.devices.ashmem_region_mut(0).write_region(0, &ashmem_bytes).unwrap();
+        machine.devices.ensure_ashmem_region(1).unwrap();
+        machine.devices.ashmem_region_mut(1).set_name(b"second").unwrap();
+        machine.devices.ashmem_region_mut(1).set_size(4096).unwrap();
+        machine.devices.ashmem_region_mut(1).set_prot_mask(7).unwrap();
+        let mut second_region = vec![0u8; 4096];
+        for (index, byte) in second_region.iter_mut().enumerate() {
+            *byte = (index % 251) as u8;
+        }
+        machine.devices.ashmem_region_mut(1).write_region(0, &second_region).unwrap();
         machine.regs.pc = 0x1080;
         machine.regs.nzcv.negative = true;
         machine.regs.nzcv.carry = true;
@@ -474,10 +510,12 @@ mod tests {
         machine.devices.input.read(&mut record);
         let expected = InputEvent::new(5, 6, EV_KEY, 116, 1).unwrap().to_bytes();
         assert_eq!(&expected[..], &record[..]);
-        assert_eq!(Some(&b"persisted"[..]), machine.devices.ashmem.name());
-        assert_eq!(8192, machine.devices.ashmem.size());
-        assert_eq!(3, machine.devices.ashmem.prot_mask());
-        assert_eq!(ashmem_bytes.as_slice(), machine.devices.ashmem.data());
+        assert_eq!(Some(&b"persisted"[..]), machine.devices.ashmem_region(0).name());
+        assert_eq!(8192, machine.devices.ashmem_region(0).size());
+        assert_eq!(3, machine.devices.ashmem_region(0).prot_mask());
+        assert_eq!(ashmem_bytes.as_slice(), machine.devices.ashmem_region(0).data());
+        assert_eq!(second_region.as_slice(), machine.devices.ashmem_region(1).data());
+        assert_eq!(Some(&b"second"[..]), machine.devices.ashmem_region(1).name());
         assert_eq!(0x4800, state.brk);
         assert_eq!(0x2000_0000, state.next_mmap);
     }
@@ -497,7 +535,7 @@ mod tests {
     #[test]
     fn snapshot_file_round_trips_a_shared_ashmem_mapping() {
         let (machine, mut state) = machine_with_state(0xAB);
-        state.register_ashmem_share(0x1000, 4).unwrap();
+        state.register_ashmem_share(0x1000, 4, 0).unwrap();
         let file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
         let restored = CoreSnapshot::from_bytes(&file).unwrap();
         assert!(
@@ -511,9 +549,9 @@ mod tests {
         let (machine, state) = machine_with_state(1);
         let file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
         let restored = CoreSnapshot::from_bytes(&file).unwrap();
-        assert_eq!(None, restored.machine().devices.ashmem.name());
-        assert_eq!(&b"dev/ashmem\0"[..], restored.machine().devices.ashmem.name_bytes().as_slice());
-        assert_eq!(0, restored.machine().devices.ashmem.size());
+        assert_eq!(None, restored.machine().devices.ashmem_region(0).name());
+        assert_eq!(&b"dev/ashmem\0"[..], restored.machine().devices.ashmem_region(0).name_bytes().as_slice());
+        assert_eq!(0, restored.machine().devices.ashmem_region(0).size());
     }
 
     #[test]
@@ -534,7 +572,7 @@ mod tests {
         file[4] ^= 0xFF;
         assert!(CoreSnapshot::from_bytes(&file).is_err(), "a foreign magic must not decode");
         file[4] ^= 0xFF;
-        file[8..12].copy_from_slice(&4u32.to_le_bytes());
+        file[8..12].copy_from_slice(&5u32.to_le_bytes());
         assert!(CoreSnapshot::from_bytes(&file).is_err(), "an unknown version must not decode");
     }
 

@@ -1373,3 +1373,69 @@ fn ashmem_shared_mmap_rejects_bad_requests_and_bounded_exclusivity() {
     let remapped_base = i64::try_from(remapped).unwrap();
     assert!(remapped_base > 0, "releasing the exact share allows a new mapping: {remapped:#x}");
 }
+
+#[test]
+fn ashmem_descriptors_have_independent_regions_and_live_windows() {
+    let mut fixture = Fixture::new();
+    let first = fixture.guest_open(ASHMEM_PATH, AT_FDCWD, O_RDWR);
+    let second = fixture.guest_open(ASHMEM_PATH, AT_FDCWD, O_RDWR);
+    assert_ne!(first, second, "each open creates a new independent ashmem region");
+    assert_eq!(Some(0), fixture.host.device_entry(first).unwrap().region());
+    assert_eq!(Some(1), fixture.host.device_entry(second).unwrap().region());
+
+    fixture.machine.mem.initialize(PATH_PAGE, b"first\0").unwrap();
+    assert_eq!(0, fixture.guest_ioctl(first, ASHMEM_SET_NAME, PATH_PAGE));
+    fixture.machine.mem.initialize(PATH_PAGE + 16, b"second\0").unwrap();
+    assert_eq!(0, fixture.guest_ioctl(second, ASHMEM_SET_NAME, PATH_PAGE + 16));
+    assert_eq!(0, fixture.guest_ioctl(first, ASHMEM_SET_SIZE, 4096));
+    assert_eq!(0, fixture.guest_ioctl(second, ASHMEM_SET_SIZE, 4096));
+
+    let first_base = i64::try_from(fixture.syscall(NR_MMAP, [0, 4096, (READ | WRITE) as u64, MAP_SHARED, first, 0])).unwrap();
+    assert!(first_base > 0, "the first ashmem mapping failed");
+    let first_base = first_base as u64;
+    let second_base = i64::try_from(fixture.syscall(NR_MMAP, [0, 4096, (READ | WRITE) as u64, MAP_SHARED, second, 0])).unwrap();
+    assert!(second_base > 0, "the second ashmem mapping failed");
+    let second_base = second_base as u64;
+    assert_ne!(first_base, second_base, "independent live windows have different guest ranges");
+
+    let mut first_pattern = [0u8; 4096];
+    let mut second_pattern = [0u8; 4096];
+    for index in 0..4096 {
+        first_pattern[index] = (index % 251) as u8;
+        second_pattern[index] = (index % 253) as u8;
+    }
+    fixture.machine.mem.write(first_base, &first_pattern).unwrap();
+    fixture.machine.mem.write(second_base, &second_pattern).unwrap();
+
+    let (first_count, first_bytes) = fixture.guest_read(first, 4096);
+    assert_eq!(4096, first_count);
+    assert_eq!(first_pattern.as_slice(), first_bytes.as_slice());
+    let (second_count, second_bytes) = fixture.guest_read(second, 4096);
+    assert_eq!(4096, second_count);
+    assert_eq!(second_pattern.as_slice(), second_bytes.as_slice());
+    assert_eq!(first_pattern.as_slice(), fixture.machine.devices.ashmem_region(0).data());
+    assert_eq!(second_pattern.as_slice(), fixture.machine.devices.ashmem_region(1).data());
+}
+
+#[test]
+fn ashmem_size_changes_are_rejected_only_for_the_mapped_region() {
+    let mut fixture = Fixture::new();
+    let first = fixture.guest_open(ASHMEM_PATH, AT_FDCWD, O_RDWR);
+    let second = fixture.guest_open(ASHMEM_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(0, fixture.guest_ioctl(first, ASHMEM_SET_SIZE, 4096));
+    assert_eq!(0, fixture.guest_ioctl(second, ASHMEM_SET_SIZE, 4096));
+
+    let returned = fixture.syscall(NR_MMAP, [0, 4096, (READ | WRITE) as u64, MAP_SHARED, first, 0]);
+    let base = i64::try_from(returned).unwrap();
+    assert!(base > 0, "the first ashmem mapping failed: {returned:#x}");
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.guest_ioctl(first, ASHMEM_SET_SIZE, 8192),
+        "the mapped first region rejects a size change"
+    );
+    assert_eq!(0, fixture.guest_ioctl(second, ASHMEM_SET_SIZE, 8192), "the unmapped second region accepts a new size");
+    assert_eq!(8192, fixture.guest_ioctl(second, ASHMEM_GET_SIZE, 0));
+
+    assert_eq!(0, fixture.syscall(NR_MUNMAP, [base as u64, 4096, 0, 0, 0, 0]));
+    assert_eq!(0, fixture.guest_ioctl(first, ASHMEM_SET_SIZE, 8192), "the unmapped first region now accepts a size");
+}

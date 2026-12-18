@@ -539,6 +539,8 @@ pub const ASHMEM_NOT_PURGED: i64 = 0;
 pub const ASHMEM_NAME_DEF: &str = "dev/ashmem";
 /// Linux default protection bits for an ashmem region: `PROT_READ|PROT_WRITE|PROT_EXEC`.
 pub const ASHMEM_PROT_MASK: u64 = 0x7;
+/// The bounded number of independent ashmem regions one process can open.
+pub const MAX_ASHMEM_REGIONS: usize = 4;
 
 /// Which virtual device a descriptor was opened on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -600,11 +602,17 @@ pub struct DeviceEntry {
     kind: DeviceKind,
     access: DeviceAccess,
     offset: u64,
+    region: Option<usize>,
 }
 
 impl DeviceEntry {
     pub fn new(kind: DeviceKind, access: DeviceAccess) -> Self {
-        Self { kind, access, offset: 0 }
+        Self { kind, access, offset: 0, region: None }
+    }
+
+    /// Creates an ashmem lease bound to one independent anonymous region; other device kinds keep no region.
+    pub fn with_region(kind: DeviceKind, access: DeviceAccess, region: usize) -> Self {
+        Self { kind, access, offset: 0, region: Some(region) }
     }
 
     pub const fn kind(&self) -> DeviceKind {
@@ -625,6 +633,11 @@ impl DeviceEntry {
 
     pub const fn offset(&self) -> u64 {
         self.offset
+    }
+
+    /// The independent ashmem region bound to this descriptor, if any.
+    pub const fn region(&self) -> Option<usize> {
+        self.region
     }
 
     pub fn set_offset(&mut self, offset: u64) {
@@ -783,18 +796,46 @@ pub struct Devices {
     pub framebuffer: FrameBuffer,
     pub properties: PropertyStore,
     pub input: InputDevice,
-    pub ashmem: AshmemRegion,
+    /// Independent ashmem regions keyed by the descriptor region id; id zero is always allocated.
+    pub ashmem_regions: std::collections::BTreeMap<usize, AshmemRegion>,
 }
 
 impl Devices {
     pub fn new() -> Self {
+        let mut ashmem_regions = std::collections::BTreeMap::new();
+        ashmem_regions.insert(0, AshmemRegion::new());
         Self {
             console: SerialConsole::new(),
             framebuffer: Self::default_framebuffer(),
             properties: PropertyStore::new(),
             input: InputDevice::new(),
-            ashmem: AshmemRegion::new(),
+            ashmem_regions,
         }
+    }
+
+    /// Creates an independent ashmem region on first use. Region ids are bounded so descriptor allocation and
+    /// snapshot parsing cannot grow without limit.
+    pub fn ensure_ashmem_region(&mut self, region: usize) -> Result<()> {
+        if self.ashmem_regions.contains_key(&region) {
+            return Ok(());
+        }
+        if self.ashmem_regions.len() >= MAX_ASHMEM_REGIONS {
+            return bail(format!("ashmem has reached its {MAX_ASHMEM_REGIONS}-region limit"));
+        }
+        self.ashmem_regions.insert(region, AshmemRegion::new());
+        Ok(())
+    }
+
+    pub fn ashmem_region(&self, region: usize) -> &AshmemRegion {
+        self.ashmem_regions
+            .get(&region)
+            .expect("an ashmem descriptor must refer to an allocated region")
+    }
+
+    pub fn ashmem_region_mut(&mut self, region: usize) -> &mut AshmemRegion {
+        self.ashmem_regions
+            .get_mut(&region)
+            .expect("an ashmem descriptor must refer to an allocated region")
     }
 
     /// A 1x1 RGB565 surface always clears the nonzero-dimension and byte-length bounds, so this construction
@@ -834,7 +875,7 @@ impl Devices {
     pub fn read(&mut self, entry: &DeviceEntry, output: &mut [u8]) -> Result<Transfer> {
         match entry.kind {
             DeviceKind::Ashmem => {
-                let count = self.ashmem.read_into(entry.offset, output)?;
+                let count = self.ashmem_region(entry.region().unwrap_or(0)).read_into(entry.offset, output)?;
                 let offset = Self::advanced_offset(entry.offset, count)?;
                 Ok(Transfer { count, offset })
             }
