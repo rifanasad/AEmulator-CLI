@@ -2726,7 +2726,7 @@ mod tests {
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!((-EINVAL) as u64, machine.regs.x(0), "an unterminated 16-byte name is not a comm");
 
-        machine.mem.initialize(0x3000, b"surfaceflinger\0").unwrap();
+        machine.mem.initialize(0x3000, b"surfaceflinger\0\0").unwrap();
         machine.regs.set_x(0, PR_SET_NAME);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
@@ -2748,7 +2748,7 @@ mod tests {
             machine.regs.set_x(8, NR_PRCTL);
             machine.regs.set_x(0, option);
             for (index, value) in arguments.into_iter().enumerate() {
-                machine.regs.set_x(index as u8, value);
+                machine.regs.set_x(index as u8 + 1, value);
             }
             handle_syscall(machine, host, state).unwrap();
             machine.regs.x(0)
@@ -2822,7 +2822,7 @@ mod tests {
             machine.regs.set_x(8, NR_PRCTL);
             machine.regs.set_x(0, option);
             for (index, value) in arguments.into_iter().enumerate() {
-                machine.regs.set_x(index as u8, value);
+                machine.regs.set_x(index as u8 + 1, value);
             }
             handle_syscall(machine, host, state).unwrap();
             machine.regs.x(0)
