@@ -2706,12 +2706,12 @@ mod tests {
         // A 16-byte name needs a NUL inside those 16 bytes or Linux refuses it.
         machine.mem.initialize(0x3000, b"render_thread\0").unwrap();
         machine.regs.set_x(8, NR_PRCTL);
-        machine.regs.set_x(0, PR_SET_NAME as u64);
+        machine.regs.set_x(0, PR_SET_NAME);
         machine.regs.set_x(1, 0x3000);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
         machine.mem.initialize(0x3000, &[0xFF; 16]).unwrap();
-        machine.regs.set_x(0, PR_GET_NAME as u64);
+        machine.regs.set_x(0, PR_GET_NAME);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
         assert_eq!(b"render_thread\0", &name(&mut machine)[..14]);
@@ -2724,7 +2724,7 @@ mod tests {
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
         machine.mem.initialize(0x3000, &[0xFF; 16]).unwrap();
-        machine.regs.set_x(0, PR_GET_NAME as u64);
+        machine.regs.set_x(0, PR_GET_NAME);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
         assert_eq!(b"surfaceflinger\0\0", &name(&mut machine)[..16]);
@@ -2738,66 +2738,66 @@ mod tests {
 
         // Linux starts every task dumpable, and a value outside {0, 1} is refused.
         machine.regs.set_x(8, NR_PRCTL);
-        machine.regs.set_x(0, PR_GET_DUMPABLE as u64);
+        machine.regs.set_x(0, PR_GET_DUMPABLE);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(1, machine.regs.x(0));
-        machine.regs.set_x(0, PR_SET_DUMPABLE as u64);
+        machine.regs.set_x(0, PR_SET_DUMPABLE);
         machine.regs.set_x(1, 0);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
-        machine.regs.set_x(0, PR_GET_DUMPABLE as u64);
+        machine.regs.set_x(0, PR_GET_DUMPABLE);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
         machine.regs.set_x(1, 2);
-        machine.regs.set_x(0, PR_SET_DUMPABLE as u64);
+        machine.regs.set_x(0, PR_SET_DUMPABLE);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!((-EINVAL) as u64, machine.regs.x(0));
         machine.regs.set_x(1, 1);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
-        machine.regs.set_x(0, PR_GET_DUMPABLE as u64);
+        machine.regs.set_x(0, PR_GET_DUMPABLE);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(1, machine.regs.x(0));
 
         // An unreadable name pointer is EFAULT, not EINVAL.
-        machine.regs.set_x(0, PR_SET_NAME as u64);
+        machine.regs.set_x(0, PR_SET_NAME);
         machine.regs.set_x(1, 0xdead_0000);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!((-EFAULT) as u64, machine.regs.x(0));
 
         // no_new_privs is one-way and takes exactly one auxiliary argument set to 1.
-        machine.regs.set_x(0, PR_GET_NO_NEW_PRIVS as u64);
+        machine.regs.set_x(0, PR_GET_NO_NEW_PRIVS);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
-        machine.regs.set_x(0, PR_SET_NO_NEW_PRIVS as u64);
+        machine.regs.set_x(0, PR_SET_NO_NEW_PRIVS);
         machine.regs.set_x(1, 1);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
-        machine.regs.set_x(0, PR_GET_NO_NEW_PRIVS as u64);
+        machine.regs.set_x(0, PR_GET_NO_NEW_PRIVS);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(1, machine.regs.x(0));
         machine.regs.set_x(1, 1);
         machine.regs.set_x(2, 3);
-        machine.regs.set_x(0, PR_SET_NO_NEW_PRIVS as u64);
+        machine.regs.set_x(0, PR_SET_NO_NEW_PRIVS);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!((-EINVAL) as u64, machine.regs.x(0), "only the five-argument request is accepted");
 
         // AArch64 pointer-authentication and tagged-address controls the interpreter can answer.
-        machine.regs.set_x(0, PR_PAC_RESET_KEYS as u64);
+        machine.regs.set_x(0, PR_PAC_RESET_KEYS);
         machine.regs.set_x(1, 0xF);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
         machine.regs.set_x(1, 0x10);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!((-EINVAL) as u64, machine.regs.x(0));
-        machine.regs.set_x(0, PR_SET_TAGGED_ADDR_CTRL as u64);
+        machine.regs.set_x(0, PR_SET_TAGGED_ADDR_CTRL);
         machine.regs.set_x(1, 0);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
         machine.regs.set_x(1, 1);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!((-EINVAL) as u64, machine.regs.x(0));
-        machine.regs.set_x(0, PR_GET_TAGGED_ADDR_CTRL as u64);
+        machine.regs.set_x(0, PR_GET_TAGGED_ADDR_CTRL);
         machine.regs.set_x(1, 0);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(0, machine.regs.x(0));
@@ -2818,10 +2818,10 @@ mod tests {
         machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
         machine.mem.initialize(0x3000, b"audit\0").unwrap();
         machine.regs.set_x(8, NR_PRCTL);
-        machine.regs.set_x(0, PR_SET_NAME as u64);
+        machine.regs.set_x(0, PR_SET_NAME);
         machine.regs.set_x(1, 0x3000);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
-        machine.regs.set_x(0, PR_SET_NO_NEW_PRIVS as u64);
+        machine.regs.set_x(0, PR_SET_NO_NEW_PRIVS);
         machine.regs.set_x(1, 1);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
 
@@ -2830,11 +2830,11 @@ mod tests {
         let mut reader = Reader::new(out.as_bytes());
         let mut restored = LinuxState::decode(&mut reader).unwrap();
         reader.finish().unwrap();
-        machine.regs.set_x(0, PR_GET_NO_NEW_PRIVS as u64);
+        machine.regs.set_x(0, PR_GET_NO_NEW_PRIVS);
         handle_syscall(&mut machine, &mut host, &mut restored).unwrap();
         assert_eq!(1, machine.regs.x(0));
         machine.mem.initialize(0x3000, &[0xFF; 16]).unwrap();
-        machine.regs.set_x(0, PR_GET_NAME as u64);
+        machine.regs.set_x(0, PR_GET_NAME);
         machine.regs.set_x(1, 0x3000);
         handle_syscall(&mut machine, &mut host, &mut restored).unwrap();
         assert_eq!(0, machine.regs.x(0));
