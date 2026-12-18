@@ -12,6 +12,10 @@ use aemu_cli::emu::device::{ASHMEM_GET_NAME, ASHMEM_GET_SIZE, ASHMEM_NAME_LEN, A
 use aemu_cli::emu::device::{ASHMEM_GET_PIN_STATUS, ASHMEM_PIN, ASHMEM_UNPIN};
 use aemu_cli::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_NAME, ASHMEM_SET_PROT_MASK, ASHMEM_SET_SIZE};
 use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
+use aemu_cli::emu::device::{
+    BINDER_CLOSE, BINDER_DRAIN_DEATHS, BINDER_DRAIN_INCOMING, BINDER_DRAIN_REPLIES, BINDER_LINK_TO_DEATH, BINDER_LOOKUP, BINDER_PATH,
+    BINDER_REGISTER, BINDER_REPLY, BINDER_TRANSACT,
+};
 use aemu_cli::emu::linux::{
     handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_FSTAT, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT,
     NR_PREAD64, NR_READ, NR_READV, NR_WRITE, NR_WRITEV,
@@ -25,6 +29,7 @@ const EBADF: i64 = 9;
 const EACCES: i64 = 13;
 const ENOSPC: i64 = 28;
 const EFAULT: i64 = 14;
+const EIO: i64 = 5;
 const ENXIO: i64 = 6;
 const EINVAL: i64 = 22;
 const ENOENT: i64 = 2;
@@ -1446,4 +1451,442 @@ fn ashmem_size_changes_are_rejected_only_for_the_mapped_region() {
         fixture.guest_ioctl(first, ASHMEM_SET_SIZE, 8192),
         "the unmapped first region now accepts a size"
     );
+}
+
+/// One guest binder call argument: the 48-byte ioctl payload written field by field.
+struct BinderCall {
+    pid: u32,
+    handle: u32,
+    code: u32,
+    id: u64,
+    payload_ptr: u64,
+    payload_len: u64,
+}
+
+impl BinderCall {
+    fn new(pid: u32, handle: u32, code: u32, id: u64, payload_ptr: u64, payload_len: u64) -> Self {
+        Self {
+            pid,
+            handle,
+            code,
+            id,
+            payload_ptr,
+            payload_len,
+        }
+    }
+
+    /// A registration or lookup request: only the pid and the name pointer carry meaning.
+    fn name(pid: u32, pointer: u64, length: u64) -> Self {
+        Self::new(pid, 0, 0, 0, pointer, length)
+    }
+
+    /// A death link: only the pid and the service handle carry meaning.
+    fn link(pid: u32, handle: u32) -> Self {
+        Self::new(pid, handle, 0, 0, 0, 0)
+    }
+
+    fn transact(pid: u32, handle: u32, code: u32, pointer: u64, length: u64) -> Self {
+        Self::new(pid, handle, code, 0, pointer, length)
+    }
+
+    fn reply(pid: u32, id: u64, pointer: u64, length: u64) -> Self {
+        Self::new(pid, 0, 0, id, pointer, length)
+    }
+
+    /// A process close: only the pid carries meaning.
+    fn close(pid: u32) -> Self {
+        Self::new(pid, 0, 0, 0, 0, 0)
+    }
+}
+
+fn write_binder_call(fixture: &mut Fixture, address: u64, call: BinderCall) {
+    fixture.machine.mem.write_u32(address, call.pid).unwrap();
+    fixture.machine.mem.write_u32(address + 4, call.handle).unwrap();
+    fixture.machine.mem.write_u32(address + 8, call.code).unwrap();
+    fixture.machine.mem.write_u32(address + 12, 0).unwrap();
+    fixture.machine.mem.write_u64(address + 16, call.id).unwrap();
+    fixture.machine.mem.write_u64(address + 24, call.payload_ptr).unwrap();
+    fixture.machine.mem.write_u64(address + 32, call.payload_len).unwrap();
+    fixture.machine.mem.write_u64(address + 40, 0).unwrap();
+}
+
+fn write_binder_drain(fixture: &mut Fixture, address: u64, pid: u32, max: u32, out: u64) {
+    fixture.machine.mem.write_u32(address, pid).unwrap();
+    fixture.machine.mem.write_u32(address + 4, max).unwrap();
+    fixture.machine.mem.write_u64(address + 8, out).unwrap();
+}
+
+#[test]
+fn binder_ioctl_encodings_match_the_aarch64_lp64_abi() {
+    assert_eq!(0xC030_4201, BINDER_REGISTER);
+    assert_eq!(0xC030_4202, BINDER_LOOKUP);
+    assert_eq!(0xC030_4203, BINDER_TRANSACT);
+    assert_eq!(0xC030_4204, BINDER_LINK_TO_DEATH);
+    assert_eq!(0xC030_4205, BINDER_REPLY);
+    assert_eq!(0xC030_4206, BINDER_CLOSE);
+    assert_eq!(0xC010_4207, BINDER_DRAIN_INCOMING);
+    assert_eq!(0xC010_4208, BINDER_DRAIN_REPLIES);
+    assert_eq!(0xC010_4209, BINDER_DRAIN_DEATHS);
+}
+
+#[test]
+fn binder_register_lookup_transact_reply_and_death_roundtrip() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(BINDER_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(Some(DeviceKind::Binder), fixture.device_kind(fd));
+
+    fixture.machine.mem.initialize(PATH_PAGE, b"svc").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, PATH_PAGE, 3));
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(20, PATH_PAGE, 3));
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_LOOKUP, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::link(20, 1));
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_LINK_TO_DEATH, INFO_PAGE));
+
+    fixture.machine.mem.initialize(DATA_PAGE, b"ping").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(20, 1, 7, DATA_PAGE, 4));
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+
+    write_binder_drain(&mut fixture, STAT_PAGE, 10, 1, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+    assert_eq!(1, fixture.machine.mem.read_u64(STAT_PAGE + 64).unwrap());
+    assert_eq!(20, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 8).unwrap());
+    assert_eq!(10, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 12).unwrap());
+    assert_eq!(1, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 16).unwrap());
+    assert_eq!(7, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 20).unwrap());
+    assert_eq!(4, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 24).unwrap());
+    let mut ping = [0u8; 4];
+    fixture.machine.mem.read(STAT_PAGE + 64 + 28, &mut ping).unwrap();
+    assert_eq!(&b"ping"[..], &ping[..]);
+
+    fixture.machine.mem.initialize(DATA_PAGE, b"pong").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::reply(10, 1, DATA_PAGE, 4));
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_REPLY, INFO_PAGE));
+    write_binder_drain(&mut fixture, STAT_PAGE, 20, 1, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_REPLIES, STAT_PAGE));
+    assert_eq!(1, fixture.machine.mem.read_u64(STAT_PAGE + 64).unwrap());
+    assert_eq!(10, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 8).unwrap());
+    assert_eq!(20, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 12).unwrap());
+    assert_eq!(7, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 16).unwrap());
+    assert_eq!(4, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 20).unwrap());
+    let mut pong = [0u8; 4];
+    fixture.machine.mem.read(STAT_PAGE + 64 + 24, &mut pong).unwrap();
+    assert_eq!(&b"pong"[..], &pong[..]);
+
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::close(10));
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_CLOSE, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(20, PATH_PAGE, 3));
+    assert_eq!((-ENOENT) as u64, fixture.guest_ioctl(fd, BINDER_LOOKUP, INFO_PAGE));
+    write_binder_drain(&mut fixture, STAT_PAGE, 20, 1, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_DEATHS, STAT_PAGE));
+    assert_eq!(20, fixture.machine.mem.read_u32(STAT_PAGE + 64).unwrap());
+    assert_eq!(1, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 4).unwrap());
+    assert_eq!(3, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 8).unwrap());
+    let mut name = [0u8; 3];
+    fixture.machine.mem.read(STAT_PAGE + 64 + 12, &mut name).unwrap();
+    assert_eq!(&b"svc"[..], &name[..]);
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_DEATHS, STAT_PAGE));
+}
+
+#[test]
+fn binder_rejects_unknown_and_invalid_requests() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(BINDER_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!((-ENOTTY) as u64, fixture.guest_ioctl(fd, 0, INFO_PAGE));
+    assert_eq!((-ENOTTY) as u64, fixture.guest_ioctl(fd, 0xC030_420A, INFO_PAGE));
+    fixture.machine.mem.initialize(PATH_PAGE, b"missing").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(20, PATH_PAGE, 7));
+    assert_eq!((-ENOENT) as u64, fixture.guest_ioctl(fd, BINDER_LOOKUP, INFO_PAGE));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_LINK_TO_DEATH, INFO_PAGE));
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, BINDER_TRANSACT, 0xdead_0000));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REPLY, INFO_PAGE));
+
+    fixture.machine.mem.initialize(PATH_PAGE, b"svc").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, PATH_PAGE, 3));
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+
+    fixture.machine.mem.initialize(DATA_PAGE, b"ping").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(20, 1, 7, DATA_PAGE, 4));
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+    // A client has no incoming queue: a bad output pointer is never touched and nothing is consumed.
+    write_binder_drain(&mut fixture, STAT_PAGE, 20, 1, 0xdead_0000);
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+    // A zero cap never consumes; a bad output pointer under a live cap faults without consuming.
+    write_binder_drain(&mut fixture, STAT_PAGE, 10, 0, STAT_PAGE + 64);
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+    write_binder_drain(&mut fixture, STAT_PAGE, 10, 1, 0xdead_0000);
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+    // The record stayed queued and the next valid drain delivers it exactly once.
+    write_binder_drain(&mut fixture, STAT_PAGE, 10, 1, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+    assert_eq!(1, fixture.machine.mem.read_u64(STAT_PAGE + 64).unwrap());
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+
+    let over_limit = aemu_cli::binder::MAX_BINDER_PAYLOAD_BYTES as u64 + 1;
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(20, 1, 7, DATA_PAGE, over_limit));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+}
+
+#[test]
+fn binder_ioctl_reads_the_whole_declared_argument_struct() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(BINDER_PATH, AT_FDCWD, O_RDWR);
+    fixture.machine.mem.initialize(PATH_PAGE, b"svc").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, PATH_PAGE, 3));
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    fixture.machine.mem.initialize(DATA_PAGE, b"ping").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(20, 1, 7, DATA_PAGE, 4));
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+
+    // 40 of the 48 call bytes fit in the last mapped page; the reserved tail faults the whole call, so the name
+    // request is never attempted.
+    fixture.machine.mem.initialize(PATH_PAGE, b"other").unwrap();
+    let truncated_call = INFO_PAGE + 0x1000 - 40;
+    fixture.machine.mem.write_u32(truncated_call, 30).unwrap();
+    fixture.machine.mem.write_u32(truncated_call + 4, 0).unwrap();
+    fixture.machine.mem.write_u32(truncated_call + 8, 0).unwrap();
+    fixture.machine.mem.write_u32(truncated_call + 12, 0).unwrap();
+    fixture.machine.mem.write_u64(truncated_call + 16, 0).unwrap();
+    fixture.machine.mem.write_u64(truncated_call + 24, PATH_PAGE).unwrap();
+    fixture.machine.mem.write_u64(truncated_call + 32, 5).unwrap();
+    let result = fixture.guest_ioctl(fd, BINDER_REGISTER, truncated_call);
+    assert_eq!((-EFAULT) as u64, result);
+    let lookup = fixture.machine.devices.binder.lookup(30, "other").unwrap();
+    assert_eq!(None, lookup);
+
+    // All 48 bytes ending exactly at the page boundary decode and register the next service.
+    let full_call = INFO_PAGE + 0x1000 - 48;
+    write_binder_call(&mut fixture, full_call, BinderCall::name(30, PATH_PAGE, 5));
+    assert_eq!(2, fixture.guest_ioctl(fd, BINDER_REGISTER, full_call));
+    let lookup = fixture.machine.devices.binder.lookup(30, "other").unwrap();
+    assert_eq!(Some(2), lookup);
+
+    // A zero-cap drain still reads the output pointer field, which here lies past the mapped page.
+    let truncated_drain = INFO_PAGE + 0x1000 - 8;
+    fixture.machine.mem.write_u32(truncated_drain, 10).unwrap();
+    fixture.machine.mem.write_u32(truncated_drain + 4, 0).unwrap();
+    let result = fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, truncated_drain);
+    assert_eq!((-EFAULT) as u64, result);
+
+    // The full 16-byte drain struct fits at the page boundary and leaves the queued record intact after the fault.
+    let full_drain = INFO_PAGE + 0x1000 - 16;
+    write_binder_drain(&mut fixture, full_drain, 10, 1, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, full_drain));
+    assert_eq!(1, fixture.machine.mem.read_u64(STAT_PAGE + 64).unwrap());
+    assert_eq!(20, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 8).unwrap());
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, full_drain));
+}
+
+#[test]
+fn binder_ioctl_validates_names_pids_and_payload_limits() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(BINDER_PATH, AT_FDCWD, O_RDWR);
+
+    fixture.machine.mem.initialize(PATH_PAGE, &[0xFF, 0xFE]).unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, PATH_PAGE, 2));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_LOOKUP, INFO_PAGE));
+
+    fixture.machine.mem.initialize(PATH_PAGE, b"a\0b").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, PATH_PAGE, 3));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+
+    // An empty name fails validation without dereferencing the payload pointer.
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, 0xdead_0000, 0));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_LOOKUP, INFO_PAGE));
+
+    // Unreadable and page-crossing name payloads fault without registering anything.
+    fixture.machine.mem.initialize(PATH_PAGE, b"svc").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, 0xdead_0000, 3));
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, BINDER_LOOKUP, INFO_PAGE));
+    let crossing = INFO_PAGE + 0x1000 - 2;
+    fixture.machine.mem.initialize(crossing, &[b'x', b'y']).unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, crossing, 4));
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    let missing = fixture.machine.devices.binder.lookup(10, "svc").unwrap();
+    assert_eq!(None, missing);
+
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, PATH_PAGE, 3));
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+
+    // The name limit is inclusive at 64 bytes; 65 bytes is rejected before any registration.
+    let max_name = vec![b'x'; aemu_cli::binder::MAX_BINDER_NAME_BYTES];
+    fixture.machine.mem.initialize(PATH_PAGE, &max_name).unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(20, PATH_PAGE, 64));
+    assert_eq!(2, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    let overlong = vec![b'y'; aemu_cli::binder::MAX_BINDER_NAME_BYTES + 1];
+    fixture.machine.mem.initialize(PATH_PAGE, &overlong).unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(20, PATH_PAGE, 65));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+
+    // Pid zero is not a process for any broker operation.
+    fixture.machine.mem.initialize(PATH_PAGE, b"zero").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(0, PATH_PAGE, 4));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_LOOKUP, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::link(0, 1));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_LINK_TO_DEATH, INFO_PAGE));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REPLY, INFO_PAGE));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_CLOSE, INFO_PAGE));
+
+    // Payload pointer faults propagate as EFAULT; the size limit is checked at exactly 64 KiB.
+    fixture.machine.mem.initialize(DATA_PAGE, b"data").unwrap();
+    let limit = aemu_cli::binder::MAX_BINDER_PAYLOAD_BYTES as u64;
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(20, 1, 1, 0xdead_0000, 4));
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::reply(10, 1, 0xdead_0000, 4));
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, BINDER_REPLY, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(20, 1, 1, DATA_PAGE, limit + 1));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::reply(10, 1, DATA_PAGE, limit + 1));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REPLY, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(20, 1, 1, 0xdead_0000, limit));
+    assert_eq!((-EFAULT) as u64, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(20, 99, 1, DATA_PAGE, 4));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::link(20, 1));
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_LINK_TO_DEATH, INFO_PAGE));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_LINK_TO_DEATH, INFO_PAGE));
+}
+
+#[test]
+fn binder_drains_records_one_at_a_time_with_owner_isolation() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(BINDER_PATH, AT_FDCWD, O_RDWR);
+    fixture.machine.mem.initialize(PATH_PAGE, b"svc").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::name(10, PATH_PAGE, 3));
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_REGISTER, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::link(20, 1));
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_LINK_TO_DEATH, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::link(30, 1));
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_LINK_TO_DEATH, INFO_PAGE));
+
+    fixture.machine.mem.initialize(DATA_PAGE, b"one").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(20, 1, 7, DATA_PAGE, 3));
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+    fixture.machine.mem.initialize(DATA_PAGE, b"two").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::transact(30, 1, 8, DATA_PAGE, 3));
+    assert_eq!(2, fixture.guest_ioctl(fd, BINDER_TRANSACT, INFO_PAGE));
+
+    write_binder_drain(&mut fixture, STAT_PAGE, 20, 1, STAT_PAGE + 64);
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+    write_binder_drain(&mut fixture, STAT_PAGE, 10, 0, STAT_PAGE + 64);
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+    write_binder_drain(&mut fixture, STAT_PAGE, 10, 4, 0xdead_0000);
+    let faulted = fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE);
+    assert_eq!((-EFAULT) as u64, faulted);
+
+    // One record per call even when the cap is larger, in queue order, with every payload intact.
+    write_binder_drain(&mut fixture, STAT_PAGE, 10, 2, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+    assert_eq!(1, fixture.machine.mem.read_u64(STAT_PAGE + 64).unwrap());
+    assert_eq!(20, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 8).unwrap());
+    assert_eq!(10, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 12).unwrap());
+    assert_eq!(1, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 16).unwrap());
+    assert_eq!(7, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 20).unwrap());
+    assert_eq!(3, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 24).unwrap());
+    let mut payload = [0u8; 3];
+    fixture.machine.mem.read(STAT_PAGE + 64 + 28, &mut payload).unwrap();
+    assert_eq!(&b"one"[..], &payload[..]);
+    write_binder_drain(&mut fixture, STAT_PAGE, 10, 1, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+    assert_eq!(2, fixture.machine.mem.read_u64(STAT_PAGE + 64).unwrap());
+    assert_eq!(30, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 8).unwrap());
+    assert_eq!(8, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 20).unwrap());
+    fixture.machine.mem.read(STAT_PAGE + 64 + 28, &mut payload).unwrap();
+    assert_eq!(&b"two"[..], &payload[..]);
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_INCOMING, STAT_PAGE));
+
+    // Only the addressed owner may reply; a client attempt neither succeeds nor consumes the in-flight record.
+    fixture.machine.mem.initialize(DATA_PAGE, b"r1").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::reply(20, 1, DATA_PAGE, 2));
+    assert_eq!((-EINVAL) as u64, fixture.guest_ioctl(fd, BINDER_REPLY, INFO_PAGE));
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::reply(10, 1, DATA_PAGE, 2));
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_REPLY, INFO_PAGE));
+    fixture.machine.mem.initialize(DATA_PAGE, b"r2").unwrap();
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::reply(10, 2, DATA_PAGE, 2));
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_REPLY, INFO_PAGE));
+
+    // Replies are isolated per client and survive a bad output pointer.
+    write_binder_drain(&mut fixture, STAT_PAGE, 20, 1, 0xdead_0000);
+    let faulted = fixture.guest_ioctl(fd, BINDER_DRAIN_REPLIES, STAT_PAGE);
+    assert_eq!((-EFAULT) as u64, faulted);
+    write_binder_drain(&mut fixture, STAT_PAGE, 20, 3, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_REPLIES, STAT_PAGE));
+    assert_eq!(1, fixture.machine.mem.read_u64(STAT_PAGE + 64).unwrap());
+    assert_eq!(10, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 8).unwrap());
+    assert_eq!(20, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 12).unwrap());
+    assert_eq!(7, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 16).unwrap());
+    assert_eq!(2, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 20).unwrap());
+    let mut response = [0u8; 2];
+    fixture.machine.mem.read(STAT_PAGE + 64 + 24, &mut response).unwrap();
+    assert_eq!(&b"r1"[..], &response[..]);
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_REPLIES, STAT_PAGE));
+    write_binder_drain(&mut fixture, STAT_PAGE, 30, 1, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_REPLIES, STAT_PAGE));
+    assert_eq!(2, fixture.machine.mem.read_u64(STAT_PAGE + 64).unwrap());
+    assert_eq!(10, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 8).unwrap());
+    assert_eq!(30, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 12).unwrap());
+    assert_eq!(8, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 16).unwrap());
+    fixture.machine.mem.read(STAT_PAGE + 64 + 24, &mut response).unwrap();
+    assert_eq!(&b"r2"[..], &response[..]);
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_REPLIES, STAT_PAGE));
+
+    // Closing the owner queues one death notice per linked client; faults leave both notices queued.
+    write_binder_call(&mut fixture, INFO_PAGE, BinderCall::close(10));
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_CLOSE, INFO_PAGE));
+    write_binder_drain(&mut fixture, STAT_PAGE, 20, 1, 0xdead_0000);
+    let faulted = fixture.guest_ioctl(fd, BINDER_DRAIN_DEATHS, STAT_PAGE);
+    assert_eq!((-EFAULT) as u64, faulted);
+    write_binder_drain(&mut fixture, STAT_PAGE, 20, 2, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_DEATHS, STAT_PAGE));
+    assert_eq!(20, fixture.machine.mem.read_u32(STAT_PAGE + 64).unwrap());
+    assert_eq!(1, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 4).unwrap());
+    assert_eq!(3, fixture.machine.mem.read_u32(STAT_PAGE + 64 + 8).unwrap());
+    let mut name = [0u8; 3];
+    fixture.machine.mem.read(STAT_PAGE + 64 + 12, &mut name).unwrap();
+    assert_eq!(&b"svc"[..], &name[..]);
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_DEATHS, STAT_PAGE));
+    write_binder_drain(&mut fixture, STAT_PAGE, 30, 1, STAT_PAGE + 64);
+    assert_eq!(1, fixture.guest_ioctl(fd, BINDER_DRAIN_DEATHS, STAT_PAGE));
+    assert_eq!(30, fixture.machine.mem.read_u32(STAT_PAGE + 64).unwrap());
+    assert_eq!(0, fixture.guest_ioctl(fd, BINDER_DRAIN_DEATHS, STAT_PAGE));
+}
+
+#[test]
+fn binder_descriptor_is_ioctl_only_and_fail_closed() {
+    let mut fixture = Fixture::new();
+    let fd = fixture.guest_open(BINDER_PATH, AT_FDCWD, O_RDWR);
+    assert_eq!(Some(DeviceKind::Binder), fixture.device_kind(fd));
+    let (mode, size) = fixture.guest_fstat(fd);
+    assert_eq!(CHAR_DEVICE_MODE, mode);
+    assert_eq!(0, size);
+    assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 0, 0));
+    assert_eq!((-ESPIPE) as u64, fixture.guest_lseek(fd, 4, 1));
+    assert_eq!(Some(0), fixture.device_offset(fd));
+    assert_eq!((-EIO) as u64, fixture.guest_read(fd, 4).0);
+    assert_eq!((-ENOSPC) as u64, fixture.guest_write(fd, b"x"));
+    assert_eq!((-ESPIPE) as u64, fixture.guest_pread(fd, 1, 0));
+    let private = fixture.syscall(NR_MMAP, [0, 2, READ as u64, MAP_PRIVATE, fd, 0]);
+    assert_eq!((-ENXIO) as u64, private);
+    let shared = fixture.syscall(NR_MMAP, [0, 2, READ as u64, MAP_SHARED, fd, 0]);
+    assert_eq!((-ENXIO) as u64, shared);
+
+    let read_only = fixture.guest_open(BINDER_PATH, AT_FDCWD, O_RDONLY);
+    assert_eq!((-EBADF) as u64, fixture.guest_write(read_only, b"x"));
+    assert_eq!((-EIO) as u64, fixture.guest_read(read_only, 1).0);
+    let write_only = fixture.guest_open(BINDER_PATH, AT_FDCWD, O_WRONLY);
+    assert_eq!((-EBADF) as u64, fixture.guest_read(write_only, 1).0);
+    assert_eq!((-ENOSPC) as u64, fixture.guest_write(write_only, b"x"));
+    assert_eq!(Some(0), fixture.device_offset(write_only));
+
+    assert_eq!(0, fixture.guest_close(fd));
+    assert_eq!((-EBADF) as u64, fixture.guest_ioctl(fd, BINDER_LOOKUP, INFO_PAGE));
 }

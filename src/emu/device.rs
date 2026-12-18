@@ -508,6 +508,27 @@ pub const PROPERTIES_PATH: &str = "/dev/__properties__";
 pub const INPUT_PATH: &str = "/dev/input/event0";
 /// The exact virtual ashmem node for bounded anonymous shared-memory descriptors.
 pub const ASHMEM_PATH: &str = "/dev/ashmem";
+/// The exact virtual binder node for bounded userspace binder IPC.
+pub const BINDER_PATH: &str = "/dev/binder";
+
+/// `BINDER_REGISTER` = `_IOWR('B', 1, 48)` on the AArch64 LP64 ABI.
+pub const BINDER_REGISTER: u64 = 0xC030_4201;
+/// `BINDER_LOOKUP` = `_IOWR('B', 2, 48)`.
+pub const BINDER_LOOKUP: u64 = 0xC030_4202;
+/// `BINDER_TRANSACT` = `_IOWR('B', 3, 48)`.
+pub const BINDER_TRANSACT: u64 = 0xC030_4203;
+/// `BINDER_LINK_TO_DEATH` = `_IOWR('B', 4, 48)`.
+pub const BINDER_LINK_TO_DEATH: u64 = 0xC030_4204;
+/// `BINDER_REPLY` = `_IOWR('B', 5, 48)`.
+pub const BINDER_REPLY: u64 = 0xC030_4205;
+/// `BINDER_CLOSE` = `_IOWR('B', 6, 48)`.
+pub const BINDER_CLOSE: u64 = 0xC030_4206;
+/// `BINDER_DRAIN_INCOMING` = `_IOWR('B', 7, 16)`.
+pub const BINDER_DRAIN_INCOMING: u64 = 0xC010_4207;
+/// `BINDER_DRAIN_REPLIES` = `_IOWR('B', 8, 16)`.
+pub const BINDER_DRAIN_REPLIES: u64 = 0xC010_4208;
+/// `BINDER_DRAIN_DEATHS` = `_IOWR('B', 9, 16)`.
+pub const BINDER_DRAIN_DEATHS: u64 = 0xC010_4209;
 
 /// Linux `ASHMEM_NAME_LEN`.
 pub const ASHMEM_NAME_LEN: usize = 256;
@@ -550,6 +571,7 @@ pub enum DeviceKind {
     Properties,
     Input,
     Ashmem,
+    Binder,
 }
 
 impl DeviceKind {
@@ -561,6 +583,7 @@ impl DeviceKind {
             PROPERTIES_PATH => Some(Self::Properties),
             INPUT_PATH => Some(Self::Input),
             ASHMEM_PATH => Some(Self::Ashmem),
+            BINDER_PATH => Some(Self::Binder),
             _ => None,
         }
     }
@@ -808,6 +831,7 @@ pub struct Devices {
     pub input: InputDevice,
     /// Independent ashmem regions keyed by the descriptor region id; id zero is always allocated.
     pub ashmem_regions: std::collections::BTreeMap<usize, AshmemRegion>,
+    pub binder: crate::binder::BinderBroker,
 }
 
 impl Devices {
@@ -820,6 +844,7 @@ impl Devices {
             properties: PropertyStore::new(),
             input: InputDevice::new(),
             ashmem_regions,
+            binder: crate::binder::BinderBroker::new(),
         }
     }
 
@@ -860,6 +885,7 @@ impl Devices {
         match entry.kind {
             DeviceKind::Properties | DeviceKind::Input => bail("the device is read-only"),
             DeviceKind::Ashmem => bail("ashmem does not support a write data path"),
+            DeviceKind::Binder => bail("binder device is ioctl-only in the bounded E7 surface"),
             DeviceKind::Console => {
                 self.console.write(bytes)?;
                 Ok(Transfer {
@@ -884,6 +910,7 @@ impl Devices {
     /// offset and advances it, returning a short count at its end.
     pub fn read(&mut self, entry: &DeviceEntry, output: &mut [u8]) -> Result<Transfer> {
         match entry.kind {
+            DeviceKind::Binder => bail("binder device is ioctl-only in the bounded E7 surface"),
             DeviceKind::Ashmem => {
                 let count = self.ashmem_region(entry.region().unwrap_or(0)).read_into(entry.offset, output)?;
                 let offset = Self::advanced_offset(entry.offset, count)?;

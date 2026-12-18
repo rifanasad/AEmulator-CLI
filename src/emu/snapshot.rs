@@ -24,7 +24,7 @@ pub const MAX_SNAPSHOT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SNAPSHOT_THREADS: usize = 1024;
 /// Snapshot file magic and format version; any other prefix is rejected before parsing state.
 pub const SNAPSHOT_FILE_MAGIC: [u8; 8] = *b"AUEMSNP1";
-pub const SNAPSHOT_FILE_VERSION: u32 = 4;
+pub const SNAPSHOT_FILE_VERSION: u32 = 5;
 /// A snapshot file carries the same bounded core bytes plus a small fixed header and length prefixes.
 pub const MAX_SNAPSHOT_FILE_BYTES: usize = MAX_SNAPSHOT_TOTAL_BYTES + 1024 * 1024;
 pub const MAX_SNAPSHOT_NAME_BYTES: usize = 64;
@@ -55,6 +55,7 @@ impl CoreSnapshot {
                 .values()
                 .map(|region| region.name_bytes().len() + region.data().len())
                 .sum::<usize>()
+            + machine.devices.binder.state_bytes()
             + machine.devices.input.len() * crate::emu::device::INPUT_EVENT_SIZE;
         let total_bytes = pages
             .checked_mul(crate::emu::memory::PAGE_SIZE as usize)
@@ -172,6 +173,7 @@ fn encode_devices(devices: &crate::emu::device::Devices, out: &mut Writer) -> Re
         out.u64(region.prot_mask());
         out.bytes(region.data());
     }
+    devices.binder.encode(out)?;
     Ok(())
 }
 
@@ -266,6 +268,7 @@ fn decode_devices(input: &mut Reader<'_>) -> Result<crate::emu::device::Devices>
         let ashmem_data = input.bytes()?;
         devices.ashmem_region_mut(region_id).replace_data(&ashmem_data)?;
     }
+    devices.binder = crate::binder::BinderBroker::decode(input)?;
     Ok(devices)
 }
 
@@ -483,6 +486,18 @@ mod tests {
             *byte = (index % 251) as u8;
         }
         machine.devices.ashmem_region_mut(1).write_region(0, &second_region).unwrap();
+        let service = machine.devices.binder.register(10, "svc").unwrap();
+        let dying = machine.devices.binder.register(30, "dying").unwrap();
+        machine.devices.binder.link_to_death(20, service).unwrap();
+        machine.devices.binder.link_to_death(20, dying).unwrap();
+        let in_flight = machine.devices.binder.transact(20, service, 7, b"ping").unwrap();
+        assert!(machine.devices.binder.accept_incoming(10, in_flight));
+        let replied = machine.devices.binder.transact(20, service, 8, b"pong").unwrap();
+        assert!(machine.devices.binder.accept_incoming(10, replied));
+        machine.devices.binder.reply(10, replied, b"pong").unwrap();
+        let incoming = machine.devices.binder.transact(20, service, 9, b"queued").unwrap();
+        machine.devices.binder.close_process(30).unwrap();
+        let expected_binder = machine.devices.binder.clone();
         machine.regs.pc = 0x1080;
         machine.regs.nzcv.negative = true;
         machine.regs.nzcv.carry = true;
@@ -515,6 +530,38 @@ mod tests {
         assert_eq!(ashmem_bytes.as_slice(), machine.devices.ashmem_region(0).data());
         assert_eq!(second_region.as_slice(), machine.devices.ashmem_region(1).data());
         assert_eq!(Some(&b"second"[..]), machine.devices.ashmem_region(1).name());
+        assert_eq!(
+            expected_binder,
+            machine.devices.binder,
+            "every binder queue must survive the snapshot"
+        );
+        assert_eq!(Some(service), machine.devices.binder.lookup(20, "svc").unwrap());
+        assert_eq!(None, machine.devices.binder.lookup(20, "dying").unwrap());
+        assert_eq!(
+            Some(incoming),
+            machine.devices.binder.first_incoming(10).map(|transaction| transaction.id)
+        );
+        assert_eq!(Some(replied), machine.devices.binder.first_reply(20).map(|reply| reply.id));
+        assert_eq!(
+            Some(dying),
+            machine.devices.binder.first_death(20).map(|notification| notification.handle)
+        );
+        assert!(
+            machine.devices.binder.reply(10, in_flight, b"third").is_ok(),
+            "the in-flight transaction must survive"
+        );
+        let queued = machine.devices.binder.take_incoming(10);
+        assert_eq!(1, queued.len());
+        assert_eq!(incoming, queued[0].id);
+        assert_eq!(20, queued[0].from);
+        assert_eq!(b"queued", queued[0].payload.as_slice());
+        let deaths = machine.devices.binder.close_process(10).unwrap();
+        assert_eq!(1, deaths.len());
+        assert_eq!(service, deaths[0].handle);
+        let queued_deaths = machine.devices.binder.take_deaths(20);
+        assert_eq!(2, queued_deaths.len());
+        assert_eq!(dying, queued_deaths[0].handle);
+        assert_eq!(service, queued_deaths[1].handle);
         assert_eq!(0x4800, state.brk);
         assert_eq!(0x2000_0000, state.next_mmap);
     }
@@ -574,8 +621,10 @@ mod tests {
         file[4] ^= 0xFF;
         assert!(CoreSnapshot::from_bytes(&file).is_err(), "a foreign magic must not decode");
         file[4] ^= 0xFF;
-        file[8..12].copy_from_slice(&5u32.to_le_bytes());
-        assert!(CoreSnapshot::from_bytes(&file).is_err(), "an unknown version must not decode");
+        for version in [0u32, 1, 2, 3, 4, 6, u32::MAX] {
+            file[8..12].copy_from_slice(&version.to_le_bytes());
+            assert!(CoreSnapshot::from_bytes(&file).is_err(), "version {version} must not decode");
+        }
     }
 
     #[test]

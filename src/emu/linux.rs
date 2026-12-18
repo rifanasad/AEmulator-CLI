@@ -13,6 +13,10 @@ use crate::emu::device::{
 use crate::emu::device::{InputDevice, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME};
 use crate::emu::device::{ASHMEM_GET_NAME, ASHMEM_GET_SIZE, ASHMEM_NAME_LEN, ASHMEM_SET_NAME, ASHMEM_SET_SIZE};
 use crate::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_PROT_MASK};
+use crate::emu::device::{
+    BINDER_CLOSE, BINDER_DRAIN_DEATHS, BINDER_DRAIN_INCOMING, BINDER_DRAIN_REPLIES, BINDER_LINK_TO_DEATH, BINDER_LOOKUP, BINDER_REGISTER,
+    BINDER_REPLY, BINDER_TRANSACT,
+};
 use crate::emu::fd::FdAllocator;
 use crate::emu::machine::{Machine, Stop};
 use crate::emu::memory::{EXEC, READ, WRITE};
@@ -935,7 +939,7 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
         };
     };
     match entry.kind() {
-        DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input => (-ESPIPE) as u64,
+        DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Binder => (-ESPIPE) as u64,
         DeviceKind::Ashmem => {
             let length = match i64::try_from(machine.devices.ashmem_region(entry.region().unwrap_or(0)).size()) {
                 Ok(length) => length,
@@ -1099,7 +1103,7 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
         // Every virtual device is a character device; the console has no size, the framebuffer reports its byte length.
         Some(entry) => {
             let size = match entry.kind() {
-                DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input => 0,
+                DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Binder => 0,
                 DeviceKind::Framebuffer => machine.devices.framebuffer.bytes().len() as u64,
                 DeviceKind::Ashmem => machine.devices.ashmem_region(entry.region().unwrap_or(0)).size(),
             };
@@ -1155,6 +1159,7 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u
         }
         DeviceKind::Input => input_ioctl(machine, request, argument),
         DeviceKind::Ashmem => ashmem_ioctl(machine, state, entry, request, argument),
+        DeviceKind::Binder => binder_ioctl(machine, request, argument),
         DeviceKind::Console | DeviceKind::Properties => -ENOTTY,
     }
 }
@@ -1211,6 +1216,252 @@ fn framebuffer_pan_display(machine: &mut Machine, argument: u64) -> i64 {
         return -EFAULT;
     }
     -EINVAL
+}
+
+/// One binder call argument: 48 bytes of pid, handle, code, reserved, transaction id, payload pointer, payload
+/// length, and a reserved tail. Every byte of the declared ABI is read so a truncated struct faults with EFAULT.
+struct BinderCall {
+    pid: u32,
+    handle: u32,
+    code: u32,
+    id: u64,
+    payload_ptr: u64,
+    payload_len: u64,
+}
+
+fn read_binder_call(machine: &Machine, argument: u64) -> std::result::Result<BinderCall, i64> {
+    let pid = machine.mem.read_u32(argument).map_err(|_| -EFAULT)?;
+    let handle = machine.mem.read_u32(argument + 4).map_err(|_| -EFAULT)?;
+    let code = machine.mem.read_u32(argument + 8).map_err(|_| -EFAULT)?;
+    let _reserved = machine.mem.read_u32(argument + 12).map_err(|_| -EFAULT)?;
+    let id = machine.mem.read_u64(argument + 16).map_err(|_| -EFAULT)?;
+    let payload_ptr = machine.mem.read_u64(argument + 24).map_err(|_| -EFAULT)?;
+    let payload_len = machine.mem.read_u64(argument + 32).map_err(|_| -EFAULT)?;
+    let _tail = machine.mem.read_u64(argument + 40).map_err(|_| -EFAULT)?;
+    Ok(BinderCall {
+        pid,
+        handle,
+        code,
+        id,
+        payload_ptr,
+        payload_len,
+    })
+}
+
+/// One binder drain argument: 16 bytes of pid, record cap, and output pointer. The whole struct is read before the
+/// cap is inspected, so an unreadable output pointer field faults even when no record is requested.
+fn read_binder_drain(machine: &Machine, argument: u64) -> std::result::Result<(u32, u32, u64), i64> {
+    let pid = machine.mem.read_u32(argument).map_err(|_| -EFAULT)?;
+    let max = machine.mem.read_u32(argument + 4).map_err(|_| -EFAULT)?;
+    let out = machine.mem.read_u64(argument + 8).map_err(|_| -EFAULT)?;
+    Ok((pid, max, out))
+}
+
+fn read_binder_payload(machine: &Machine, pointer: u64, length: u64, limit: usize) -> std::result::Result<Vec<u8>, i64> {
+    if length > limit as u64 {
+        return Err(-EINVAL);
+    }
+    let length = usize::try_from(length).map_err(|_| -EINVAL)?;
+    let mut payload = vec![0u8; length];
+    if length != 0 {
+        machine.mem.read(pointer, &mut payload).map_err(|_| -EFAULT)?;
+    }
+    Ok(payload)
+}
+
+fn binder_write_transaction(
+    machine: &mut Machine,
+    transaction: &crate::binder::BinderTransaction,
+    out: u64,
+) -> std::result::Result<(), i64> {
+    machine.mem.write_u64(out, transaction.id).map_err(|_| -EFAULT)?;
+    machine.mem.write_u32(out + 8, transaction.from).map_err(|_| -EFAULT)?;
+    machine.mem.write_u32(out + 12, transaction.to).map_err(|_| -EFAULT)?;
+    machine.mem.write_u32(out + 16, transaction.handle).map_err(|_| -EFAULT)?;
+    machine.mem.write_u32(out + 20, transaction.code).map_err(|_| -EFAULT)?;
+    machine
+        .mem
+        .write_u32(out + 24, transaction.payload.len() as u32)
+        .map_err(|_| -EFAULT)?;
+    if !transaction.payload.is_empty() {
+        machine.mem.write(out + 28, &transaction.payload).map_err(|_| -EFAULT)?;
+    }
+    Ok(())
+}
+
+fn binder_write_reply(machine: &mut Machine, reply: &crate::binder::BinderReply, out: u64) -> std::result::Result<(), i64> {
+    machine.mem.write_u64(out, reply.id).map_err(|_| -EFAULT)?;
+    machine.mem.write_u32(out + 8, reply.from).map_err(|_| -EFAULT)?;
+    machine.mem.write_u32(out + 12, reply.to).map_err(|_| -EFAULT)?;
+    machine.mem.write_u32(out + 16, reply.code).map_err(|_| -EFAULT)?;
+    machine.mem.write_u32(out + 20, reply.payload.len() as u32).map_err(|_| -EFAULT)?;
+    if !reply.payload.is_empty() {
+        machine.mem.write(out + 24, &reply.payload).map_err(|_| -EFAULT)?;
+    }
+    Ok(())
+}
+
+fn binder_write_death(machine: &mut Machine, notification: &crate::binder::DeathNotification, out: u64) -> std::result::Result<(), i64> {
+    machine.mem.write_u32(out, notification.to).map_err(|_| -EFAULT)?;
+    machine.mem.write_u32(out + 4, notification.handle).map_err(|_| -EFAULT)?;
+    machine
+        .mem
+        .write_u32(out + 8, notification.service.len() as u32)
+        .map_err(|_| -EFAULT)?;
+    if !notification.service.is_empty() {
+        machine.mem.write(out + 12, notification.service.as_bytes()).map_err(|_| -EFAULT)?;
+    }
+    Ok(())
+}
+
+/// Bounded guest binder adapter over [`crate::binder::BinderBroker`]. The adapter has its own small ioctl ABI rather
+/// than claiming the complete kernel binder protocol: registration, lookup, transactions/replies, death links, and
+/// one-record drain operations for two guest processes.
+fn binder_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
+    match request {
+        BINDER_REGISTER => {
+            let Ok(call) = read_binder_call(machine, argument) else {
+                return -EFAULT;
+            };
+            let name = match read_binder_payload(machine, call.payload_ptr, call.payload_len, crate::binder::MAX_BINDER_NAME_BYTES) {
+                Ok(name) => name,
+                Err(errno) => return errno,
+            };
+            let Ok(name) = String::from_utf8(name) else {
+                return -EINVAL;
+            };
+            match machine.devices.binder.register(call.pid, &name) {
+                Ok(handle) => handle as i64,
+                Err(_) => -EINVAL,
+            }
+        }
+        BINDER_LOOKUP => {
+            let Ok(call) = read_binder_call(machine, argument) else {
+                return -EFAULT;
+            };
+            let name = match read_binder_payload(machine, call.payload_ptr, call.payload_len, crate::binder::MAX_BINDER_NAME_BYTES) {
+                Ok(name) => name,
+                Err(errno) => return errno,
+            };
+            let Ok(name) = String::from_utf8(name) else {
+                return -EINVAL;
+            };
+            match machine.devices.binder.lookup(call.pid, &name) {
+                Ok(Some(handle)) => handle as i64,
+                Ok(None) => -ENOENT,
+                Err(_) => -EINVAL,
+            }
+        }
+        BINDER_LINK_TO_DEATH => {
+            let Ok(call) = read_binder_call(machine, argument) else {
+                return -EFAULT;
+            };
+            match machine.devices.binder.link_to_death(call.pid, call.handle) {
+                Ok(()) => 0,
+                Err(_) => -EINVAL,
+            }
+        }
+        BINDER_TRANSACT => {
+            let Ok(call) = read_binder_call(machine, argument) else {
+                return -EFAULT;
+            };
+            let payload = match read_binder_payload(
+                machine,
+                call.payload_ptr,
+                call.payload_len,
+                crate::binder::MAX_BINDER_PAYLOAD_BYTES,
+            ) {
+                Ok(payload) => payload,
+                Err(errno) => return errno,
+            };
+            match machine.devices.binder.transact(call.pid, call.handle, call.code, &payload) {
+                Ok(id) => id as i64,
+                Err(_) => -EINVAL,
+            }
+        }
+        BINDER_REPLY => {
+            let Ok(call) = read_binder_call(machine, argument) else {
+                return -EFAULT;
+            };
+            let payload = match read_binder_payload(
+                machine,
+                call.payload_ptr,
+                call.payload_len,
+                crate::binder::MAX_BINDER_PAYLOAD_BYTES,
+            ) {
+                Ok(payload) => payload,
+                Err(errno) => return errno,
+            };
+            match machine.devices.binder.reply(call.pid, call.id, &payload) {
+                Ok(()) => 0,
+                Err(_) => -EINVAL,
+            }
+        }
+        BINDER_CLOSE => {
+            let Ok(call) = read_binder_call(machine, argument) else {
+                return -EFAULT;
+            };
+            match machine.devices.binder.close_process(call.pid) {
+                Ok(_) => 0,
+                Err(_) => -EINVAL,
+            }
+        }
+        BINDER_DRAIN_INCOMING => binder_drain_incoming(machine, argument),
+        BINDER_DRAIN_REPLIES => binder_drain_replies(machine, argument),
+        BINDER_DRAIN_DEATHS => binder_drain_deaths(machine, argument),
+        _ => -ENOTTY,
+    }
+}
+
+fn binder_drain_incoming(machine: &mut Machine, argument: u64) -> i64 {
+    let Ok((pid, max, out)) = read_binder_drain(machine, argument) else {
+        return -EFAULT;
+    };
+    if max == 0 {
+        return 0;
+    }
+    let Some(transaction) = machine.devices.binder.first_incoming(pid).cloned() else {
+        return 0;
+    };
+    if let Err(errno) = binder_write_transaction(machine, &transaction, out) {
+        return errno;
+    }
+    machine.devices.binder.accept_incoming(pid, transaction.id);
+    1
+}
+
+fn binder_drain_replies(machine: &mut Machine, argument: u64) -> i64 {
+    let Ok((pid, max, out)) = read_binder_drain(machine, argument) else {
+        return -EFAULT;
+    };
+    if max == 0 {
+        return 0;
+    }
+    let Some(reply) = machine.devices.binder.first_reply(pid).cloned() else {
+        return 0;
+    };
+    if let Err(errno) = binder_write_reply(machine, &reply, out) {
+        return errno;
+    }
+    machine.devices.binder.consume_reply(pid, reply.id);
+    1
+}
+
+fn binder_drain_deaths(machine: &mut Machine, argument: u64) -> i64 {
+    let Ok((pid, max, out)) = read_binder_drain(machine, argument) else {
+        return -EFAULT;
+    };
+    if max == 0 {
+        return 0;
+    }
+    let Some(notification) = machine.devices.binder.first_death(pid).cloned() else {
+        return 0;
+    };
+    if let Err(errno) = binder_write_death(machine, &notification, out) {
+        return errno;
+    }
+    machine.devices.binder.consume_death(pid, notification.handle);
+    1
 }
 
 /// Handles the bounded ashmem metadata surface. Pin/unpin and the data path are deferred, so those requests and any
