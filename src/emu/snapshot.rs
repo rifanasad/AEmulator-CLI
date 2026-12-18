@@ -248,8 +248,7 @@ fn decode_devices(input: &mut Reader<'_>) -> Result<crate::emu::device::Devices>
     }
     let mut seen = std::collections::BTreeSet::new();
     for _ in 0..region_count {
-        let region_id = usize::try_from(input.u64()?)
-            .map_err(|_| Error::new("snapshot ashmem region id exceeds the address space"))?;
+        let region_id = usize::try_from(input.u64()?).map_err(|_| Error::new("snapshot ashmem region id exceeds the address space"))?;
         if region_id >= crate::emu::device::MAX_ASHMEM_REGIONS {
             return bail(format!("snapshot ashmem region id {region_id} is outside the bounded region table"));
         }
@@ -550,7 +549,10 @@ mod tests {
         let file = CoreSnapshot::new(&machine, &state).unwrap().to_bytes().unwrap();
         let restored = CoreSnapshot::from_bytes(&file).unwrap();
         assert_eq!(None, restored.machine().devices.ashmem_region(0).name());
-        assert_eq!(&b"dev/ashmem\0"[..], restored.machine().devices.ashmem_region(0).name_bytes().as_slice());
+        assert_eq!(
+            &b"dev/ashmem\0"[..],
+            restored.machine().devices.ashmem_region(0).name_bytes().as_slice()
+        );
         assert_eq!(0, restored.machine().devices.ashmem_region(0).size());
     }
 

@@ -607,12 +607,22 @@ pub struct DeviceEntry {
 
 impl DeviceEntry {
     pub fn new(kind: DeviceKind, access: DeviceAccess) -> Self {
-        Self { kind, access, offset: 0, region: None }
+        Self {
+            kind,
+            access,
+            offset: 0,
+            region: None,
+        }
     }
 
     /// Creates an ashmem lease bound to one independent anonymous region; other device kinds keep no region.
     pub fn with_region(kind: DeviceKind, access: DeviceAccess, region: usize) -> Self {
-        Self { kind, access, offset: 0, region: Some(region) }
+        Self {
+            kind,
+            access,
+            offset: 0,
+            region: Some(region),
+        }
     }
 
     pub const fn kind(&self) -> DeviceKind {

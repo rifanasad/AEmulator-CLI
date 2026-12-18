@@ -1433,9 +1433,17 @@ fn ashmem_size_changes_are_rejected_only_for_the_mapped_region() {
         fixture.guest_ioctl(first, ASHMEM_SET_SIZE, 8192),
         "the mapped first region rejects a size change"
     );
-    assert_eq!(0, fixture.guest_ioctl(second, ASHMEM_SET_SIZE, 8192), "the unmapped second region accepts a new size");
+    assert_eq!(
+        0,
+        fixture.guest_ioctl(second, ASHMEM_SET_SIZE, 8192),
+        "the unmapped second region accepts a new size"
+    );
     assert_eq!(8192, fixture.guest_ioctl(second, ASHMEM_GET_SIZE, 0));
 
     assert_eq!(0, fixture.syscall(NR_MUNMAP, [base as u64, 4096, 0, 0, 0, 0]));
-    assert_eq!(0, fixture.guest_ioctl(first, ASHMEM_SET_SIZE, 8192), "the unmapped first region now accepts a size");
+    assert_eq!(
+        0,
+        fixture.guest_ioctl(first, ASHMEM_SET_SIZE, 8192),
+        "the unmapped first region now accepts a size"
+    );
 }
