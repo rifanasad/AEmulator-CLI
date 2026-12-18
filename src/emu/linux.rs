@@ -55,6 +55,7 @@ pub const NR_CLONE: u64 = 220;
 pub const NR_MMAP: u64 = 222;
 pub const NR_MPROTECT: u64 = 226;
 pub const NR_UNAME: u64 = 160;
+pub const NR_GETRUSAGE: u64 = 165;
 pub const NR_MADVISE: u64 = 233;
 pub const NR_PRLIMIT64: u64 = 261;
 pub const NR_GETRANDOM: u64 = 278;
@@ -82,6 +83,13 @@ const MINSIGSTKSZ: u64 = 5120;
 const SS_ONSTACK: u64 = 2;
 const SS_DISABLE: u64 = 1;
 const AT_FDCWD: i64 = -100;
+/// `getrusage` requests; Linux refuses any other target with EINVAL.
+const RUSAGE_SELF: u64 = 0;
+const RUSAGE_CHILDREN: u64 = u64::MAX;
+/// The `rusage` ABI: two `timeval` pairs then fourteen counters.
+const RUSAGE_TIMEVAL_BYTES: usize = 16;
+const RUSAGE_COUNTERS: usize = 14;
+const RUSAGE_TOTAL_BYTES: usize = 2 * RUSAGE_TIMEVAL_BYTES + RUSAGE_COUNTERS * 8;
 /// The `uname` ABI: six NUL-padded fields of 64 bytes plus a terminator, as in `include/uapi/linux/utsname.h`.
 const UTSNAME_FIELD_BYTES: usize = 65;
 const UTSNAME_FIELD_COUNT: usize = 6;
@@ -1047,6 +1055,10 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             let result = uname(machine, arg(0))?;
             machine.regs.set_x(0, result as u64);
         }
+        NR_GETRUSAGE => {
+            let result = getrusage(machine, state, arg(0), arg(1))?;
+            machine.regs.set_x(0, result as u64);
+        }
         _ => machine.regs.set_x(0, (-ENOSYS) as u64),
     }
     Ok(None)
@@ -1505,6 +1517,27 @@ fn write_utsname_field(field: &mut [u8], value: &str) -> Result<()> {
     field[..bytes.len()].copy_from_slice(bytes);
     field[bytes.len()] = 0;
     Ok(())
+}
+
+/// The bounded `getrusage` surface. The user time is the guest's own virtual time counter, so it measures the work
+/// the interpreter performed for this guest; the system time and the page, signal, and context-switch counters are
+/// zero because the interpreter has no host scheduler to attribute them to. `RUSAGE_CHILDREN` answers the same zeros,
+/// since a bounded child that has not reported its usage has none to report.
+fn getrusage(machine: &mut Machine, state: &LinuxState, who: u64, output: u64) -> Result<i64> {
+    if who != RUSAGE_SELF && who != RUSAGE_CHILDREN {
+        return Ok(-EINVAL);
+    }
+    let user_ns = if who == RUSAGE_SELF { state.vtime_ns } else { 0 };
+    let mut buffer = [0u8; RUSAGE_TOTAL_BYTES];
+    for (index, nanos) in [user_ns, 0].iter().enumerate() {
+        let start = index * RUSAGE_TIMEVAL_BYTES;
+        buffer[start..start + 8].copy_from_slice(&(nanos / 1_000_000_000).to_le_bytes());
+        buffer[start + 8..start + 16].copy_from_slice(&(nanos % 1_000_000_000 / 1_000).to_le_bytes());
+    }
+    if machine.mem.write(output, &buffer).is_err() {
+        return Ok(-EFAULT);
+    }
+    Ok(0)
 }
 
 /// The bounded `uname` surface. All six fields are produced deterministically, so a guest sees the same answer twice
@@ -3224,6 +3257,48 @@ mod tests {
 
         // A buffer the guest cannot write is EFAULT, not a zero-filled guess.
         machine.regs.set_x(0, 0xdead_0000);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-EFAULT) as u64, machine.regs.x(0));
+    }
+
+    #[test]
+    fn getrusage_reports_the_guest_virtual_time_and_refuses_other_targets() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        let read_value = |machine: &Machine, offset: u64| machine.mem.read_u64(0x3000 + offset).unwrap();
+        // The virtual clock advances one millisecond per clock_gettime, so hold it at a known value.
+        state.vtime_ns = 2 * 1_000_000_000 + 500 * 1_000_000 + 250 * 1_000;
+
+        machine.regs.set_x(8, NR_GETRUSAGE);
+        machine.regs.set_x(0, RUSAGE_SELF);
+        machine.regs.set_x(1, 0x3000);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        assert_eq!(2, read_value(&machine, 0), "ru_utime seconds");
+        assert_eq!(500_250, read_value(&machine, 8), "ru_utime microseconds");
+        assert_eq!(0, read_value(&machine, 16), "ru_stime has no host scheduler");
+        assert_eq!(0, read_value(&machine, 24));
+        for index in 0..RUSAGE_COUNTERS {
+            assert_eq!(0, read_value(&machine, 32 + 8 * index as u64), "counter {index} is bounded to zero");
+        }
+
+        // RUSAGE_CHILDREN uses the kernel's -1 request value and reports zeros.
+        machine.mem.initialize(0x3000, &[0xAA; RUSAGE_TOTAL_BYTES]).unwrap();
+        machine.regs.set_x(0, RUSAGE_CHILDREN);
+        machine.regs.set_x(1, 0x3000);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(0, machine.regs.x(0));
+        assert_eq!(0, read_value(&machine, 0));
+        assert_eq!(0, read_value(&machine, 8));
+
+        // An unknown target is EINVAL and an unwritable buffer is EFAULT.
+        machine.regs.set_x(0, 3);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-EINVAL) as u64, machine.regs.x(0));
+        machine.regs.set_x(0, RUSAGE_SELF);
+        machine.regs.set_x(1, 0xdead_0000);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!((-EFAULT) as u64, machine.regs.x(0));
     }
