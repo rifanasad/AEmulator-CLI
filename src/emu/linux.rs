@@ -2478,6 +2478,7 @@ mod tests {
         machine.regs.set_x(8, NR_MMAP);
         machine.regs.set_x(1, 8192);
         machine.regs.set_x(2, 3); // PROT_READ | PROT_WRITE
+        machine.regs.set_x(3, 2); // MAP_PRIVATE
         machine.regs.set_x(4, u64::MAX); // fd = -1
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         let base = machine.regs.x(0);
@@ -2546,7 +2547,7 @@ mod tests {
         );
         assert_eq!((-EEXIST) as u64, result);
         assert_eq!(
-            0,
+            first + 0x3000,
             map(
                 &mut machine,
                 &mut state,
