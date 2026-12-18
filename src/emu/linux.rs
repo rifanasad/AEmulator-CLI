@@ -3982,26 +3982,26 @@ mod tests {
         write_event(&mut machine, 0x3000, crate::emu::device::EPOLLIN, 0x51);
         assert_eq!(
             (-EFAULT) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3ff0])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3ff0, 0, 0])
         );
         // An unknown opcode is EINVAL only after the descriptor checks pass.
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 7, eventfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 7, eventfd, 0x3000, 0, 0])
         );
         // A dead descriptor is EBADF, and a non-epoll epfd is EINVAL.
         assert_eq!(
             (-EBADF) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, 999, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, 999, 0x3000, 0, 0])
         );
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [eventfd, 1, epfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [eventfd, 1, epfd, 0x3000, 0, 0])
         );
         // Registering an epoll inside an epoll is refused: nested dispatch is out of scope.
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, epfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, epfd, 0x3000, 0, 0])
         );
         // EPOLLEXCLUSIVE needs an exclusive wakeup queue the surface does not implement.
         write_event(
@@ -4012,45 +4012,45 @@ mod tests {
         );
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000, 0, 0])
         );
 
         // A plain add, a duplicate add, a missing del, and a successful del follow the kernel table.
         write_event(&mut machine, 0x3000, crate::emu::device::EPOLLIN, 0x51);
         assert_eq!(
             0,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000, 0, 0])
         );
         assert_eq!(
             (-EEXIST) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000, 0, 0])
         );
         assert_eq!(
             (-ENOENT) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd + 9, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd + 9, 0x3000, 0, 0])
         );
         assert_eq!(
             (-ENOENT) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [3, 2, eventfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [3, 2, eventfd, 0x3000, 0, 0])
         );
         assert_eq!(
             0,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0x3000, 0, 0])
         );
         assert_eq!(
             (-ENOENT) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0x3000, 0, 0])
         );
 
         // A DEL request ignores the event pointer entirely, so a dead one is fine.
         write_event(&mut machine, 0x3000, crate::emu::device::EPOLLIN, 0x51);
         assert_eq!(
             0,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000, 0, 0])
         );
         assert_eq!(
             0,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0xdead_0000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0xdead_0000, 0, 0])
         );
 
         // The interest list is bounded, and the 257th add is refused with ENOSPC.
@@ -4060,7 +4060,7 @@ mod tests {
                 .insert(fd, DeviceEntry::new(DeviceKind::Console, DeviceAccess::ReadOnly));
             assert_eq!(
                 0,
-                call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, fd, 0x3000]),
+                call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, fd, 0x3000, 0, 0]),
                 "interest {index} is inside the bound"
             );
         }
@@ -4068,7 +4068,7 @@ mod tests {
             .insert(9999, DeviceEntry::new(DeviceKind::Console, DeviceAccess::ReadOnly));
         assert_eq!(
             (-ENOSPC) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, 9999, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, 9999, 0x3000, 0, 0])
         );
     }
 
@@ -4102,7 +4102,7 @@ mod tests {
         write_event(&mut machine, 0x3000, crate::emu::device::EPOLLIN, 0x71);
         assert_eq!(
             0,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000, 0, 0])
         );
 
         // An immediate poll reports one record: the 16-byte layout with the mask at 0 and the data token at 8.
@@ -4222,7 +4222,7 @@ mod tests {
         );
         assert_eq!(
             0,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000, 0, 0])
         );
         machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
         assert_eq!(
@@ -4238,7 +4238,7 @@ mod tests {
         // A MOD request re-arms it, so the same counter reports again.
         assert_eq!(
             0,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 3, eventfd, 0x3000])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 3, eventfd, 0x3000, 0, 0])
         );
         assert_eq!(
             1,

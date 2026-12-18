@@ -26,6 +26,7 @@ use aemu_cli::emu::memory::{Memory, EXEC, READ, WRITE};
 /// The syscall module keeps `AT_FDCWD` private, so the tests restate the AArch64 ABI value.
 const AT_FDCWD: i64 = -100;
 const EBADF: i64 = 9;
+const EEXIST: i64 = 17;
 const EACCES: i64 = 13;
 const ENOSPC: i64 = 28;
 const EFAULT: i64 = 14;
