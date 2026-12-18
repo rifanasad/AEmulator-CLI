@@ -80,7 +80,6 @@ const MINSIGSTKSZ: u64 = 5120;
 /// The `sigaltstack` flags Linux accepts; `SS_ONSTACK` reports the running state and may not be set.
 const SS_ONSTACK: u64 = 2;
 const SS_DISABLE: u64 = 1;
-const SIGALTSTACK_KERNEL_SIZE: u64 = 24; // stack_t: pointer, int flags plus padding, size_t
 const AT_FDCWD: i64 = -100;
 const MAX_IO: u64 = 16 * 1024 * 1024;
 const MMAP_BASE: u64 = 0x1000_0000;
@@ -3090,7 +3089,7 @@ mod tests {
         write_stack(&mut machine, 0x3000, 0x6000, SS_DISABLE as u32, 0);
         assert_eq!(0, call(&mut machine, &mut host, &mut state, 0x3000, 0));
         assert_eq!(0, call(&mut machine, &mut host, &mut state, 0, 0x6000));
-        assert_eq!(SS_DISABLE, machine.mem.read_u32(0x6000 + 8).unwrap());
+        assert_eq!(SS_DISABLE as u32, machine.mem.read_u32(0x6000 + 8).unwrap());
         assert_eq!(0, machine.mem.read_u64(0x6000 + 16).unwrap());
         write_stack(&mut machine, 0x3000, 0x6000, SS_DISABLE as u32, 8);
         assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x3000, 0));
