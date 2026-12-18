@@ -218,7 +218,7 @@ pub trait Host {
     fn create_epfd(&mut self) -> i64;
     /// The readiness this host can prove for one descriptor it owns, or `-EOPNOTSUPP` for a stream only a real poll
     /// could measure. Eventfd counters and in-memory files are answerable; a host stdio stream is not.
-    fn poll_ready(&mut self, fd: u64) -> Result<u32, i64>;
+    fn poll_ready(&mut self, fd: u64) -> std::result::Result<u32, i64>;
 }
 
 /// Mutable syscall-side state: program break, anonymous-mapping bump allocator, and the cooperative thread table.
@@ -2754,7 +2754,7 @@ impl Host for StdHost {
         open_epfd(&mut self.devices, &mut self.fds, &mut self.next_epoll_region)
     }
 
-    fn poll_ready(&mut self, fd: u64) -> Result<u32, i64> {
+    fn poll_ready(&mut self, fd: u64) -> std::result::Result<u32, i64> {
         // An eventfd counter answers both sides of the readiness question exactly like the kernel's eventfd_poll.
         if let Some(state) = self.eventfds.get(&fd) {
             let mut mask = 0;
@@ -2997,7 +2997,7 @@ impl Host for MemoryHost {
         open_epfd(&mut self.devices, &mut self.fds, &mut self.next_epoll_region)
     }
 
-    fn poll_ready(&mut self, fd: u64) -> Result<u32, i64> {
+    fn poll_ready(&mut self, fd: u64) -> std::result::Result<u32, i64> {
         if let Some(state) = self.eventfds.get(&fd) {
             let mut mask = 0;
             if state.counter() > 0 {

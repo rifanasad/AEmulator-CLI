@@ -581,6 +581,7 @@ pub enum DeviceKind {
     Ashmem,
     Binder,
     EventFd,
+    Epoll,
 }
 
 impl DeviceKind {
@@ -1072,6 +1073,7 @@ impl Devices {
             input: InputDevice::new(),
             ashmem_regions,
             binder: crate::binder::BinderBroker::new(),
+            epolls: std::collections::BTreeMap::new(),
         }
     }
 
