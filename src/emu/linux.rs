@@ -3408,8 +3408,7 @@ mod tests {
         let write_record = |machine: &mut Machine, value: u64| {
             machine.mem.write_u64(0x3000, value).unwrap();
         };
-        let mut call =
-            |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
+        let mut call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
             machine.regs.set_x(8, number);
             for (index, value) in arguments.into_iter().enumerate() {
                 machine.regs.set_x(index as u8, value);
@@ -3492,7 +3491,13 @@ mod tests {
         assert_eq!(0, host.eventfds.len(), "no counter survives a close");
 
         // EFD_SEMAPHORE reads one unit at a time, and unknown flags are EINVAL while blocking is EOPNOTSUPP.
-        let semaphore = call(&mut machine, &mut host, &mut state, NR_EVENTFD2, [3, nonblock | semaphore, 0, 0, 0, 0]);
+        let semaphore = call(
+            &mut machine,
+            &mut host,
+            &mut state,
+            NR_EVENTFD2,
+            [3, nonblock | semaphore, 0, 0, 0, 0],
+        );
         machine.mem.initialize(0x3000, &[0xFF; 8]).unwrap();
         assert_eq!(
             8,
