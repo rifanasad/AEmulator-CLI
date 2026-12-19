@@ -4320,7 +4320,11 @@ mod tests {
         // The restored instance is live: binding the same descriptor numbers on a fresh host and polling reports
         // the non-empty counter, which proves the interest survived rather than being re-invented.
         let mut restored_host = MemoryHost::new();
-        assert_eq!(eventfd, restored_host.create_eventfd(1, crate::emu::device::EFD_NONBLOCK));
+        assert_eq!(
+            eventfd,
+            restored_host.create_eventfd(1, crate::emu::device::EFD_NONBLOCK) as u64,
+            "the restored instance re-opens the same descriptor number"
+        );
         restored_host.devices.insert(
             epfd,
             DeviceEntry::with_region(DeviceKind::Epoll, DeviceAccess::ReadWrite, region as usize),
