@@ -3978,11 +3978,21 @@ mod tests {
         let epfd = call(&mut machine, &mut host, &mut state, NR_EPOLL_CREATE1, [0, 0, 0, 0, 0, 0]);
         let eventfd = open_eventfd(&mut machine, &mut host, &mut state, 0);
 
-        // A truncated event record is EFAULT before any descriptor is inspected, like the kernel's copy_from_user.
+        // A record that crosses the page end is EFAULT before any descriptor is inspected, like the kernel's
+        // copy_from_user; a record that ends exactly at the page boundary is fully readable.
+        write_event(&mut machine, 0x3000, crate::emu::device::EPOLLIN, 0x51);
+        assert_eq!(
+            0,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3ff0, 0, 0])
+        );
+        assert_eq!(
+            0,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0x3000, 0, 0])
+        );
         write_event(&mut machine, 0x3000, crate::emu::device::EPOLLIN, 0x51);
         assert_eq!(
             (-EFAULT) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3ff0, 0, 0])
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3ff1, 0, 0])
         );
         // An unknown opcode is EINVAL only after the descriptor checks pass.
         assert_eq!(
@@ -4090,6 +4100,7 @@ mod tests {
         let mut host = MemoryHost::new();
         let mut state = LinuxState::new(0x5000);
         machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        machine.mem.map(0x6000, 0x1000, READ | WRITE).unwrap();
         let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
             machine.regs.set_x(8, number);
             for (index, value) in arguments.into_iter().enumerate() {
@@ -4205,6 +4216,7 @@ mod tests {
         let mut host = MemoryHost::new();
         let mut state = LinuxState::new(0x5000);
         machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        machine.mem.map(0x6000, 0x1000, READ | WRITE).unwrap();
         let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, number: u64, arguments: [u64; 6]| -> u64 {
             machine.regs.set_x(8, number);
             for (index, value) in arguments.into_iter().enumerate() {
@@ -4317,34 +4329,38 @@ mod tests {
         assert_eq!(eventfd, restored.devices.epoll(region).interests()[0].fd());
         assert_eq!(0x33, restored.devices.epoll(region).interests()[0].data());
 
-        // The restored instance is live: binding the same descriptor numbers on a fresh host and polling reports
-        // the non-empty counter, which proves the interest survived rather than being re-invented.
+        // The interest list lives in the restored device bus; the host re-binds the same descriptor numbers. The
+        // eventfd counter is host state a snapshot does not carry, so the test re-creates it at the recorded number.
         let mut restored_host = MemoryHost::new();
         assert_eq!(
-            eventfd,
-            restored_host.create_eventfd(1, crate::emu::device::EFD_NONBLOCK) as u64,
-            "the restored instance re-opens the same descriptor number"
+            eventfd as i64,
+            restored_host.create_eventfd(1, crate::emu::device::EFD_NONBLOCK),
+            "the re-created eventfd takes the recorded descriptor number"
         );
         restored_host.devices.insert(
             epfd,
             DeviceEntry::with_region(DeviceKind::Epoll, DeviceAccess::ReadWrite, region as usize),
         );
-        let mut polled = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
-        polled.mem.map(0x6000, 0x1000, READ | WRITE).unwrap();
-        let mut polled_state = LinuxState::new(0);
+        // The restored memory already maps the events buffer the snapshot captured.
+        let wait = EpollWait {
+            epfd,
+            events: 0x6000,
+            maxevents: 4,
+            timeout: 0,
+            sigmask: 0,
+            sigsetsize: 0,
+        };
         assert_eq!(
             1,
-            call(
-                &mut polled,
-                &mut restored_host,
-                &mut polled_state,
-                NR_EPOLL_PWAIT,
-                [epfd, 0x6000, 4, 0, 0, 0]
-            ),
-            "the restored interest polls the re-bound counter"
+            epoll_pwait(&mut restored, &mut restored_host, &wait).expect("the restored instance polls"),
+            "the restored interest reports the re-created counter"
         );
-        assert_eq!(crate::emu::device::EPOLLIN, polled.mem.read_u32(0x6000).unwrap());
-        assert_eq!(0x33, polled.mem.read_u64(0x6000 + 8).unwrap(), "the data token survived");
+        assert_eq!(
+            crate::emu::device::EPOLLIN,
+            restored.mem.read_u32(0x6000).unwrap(),
+            "the reported mask is the registered one"
+        );
+        assert_eq!(0x33, restored.mem.read_u64(0x6000 + 8).unwrap(), "the data token survived");
     }
 
     #[test]
