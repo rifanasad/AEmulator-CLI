@@ -4035,8 +4035,9 @@ mod tests {
             (-EEXIST) as u64,
             call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 1, eventfd, 0x3000, 0, 0])
         );
+        // A closed target descriptor is EBADF before the epoll instance is even consulted.
         assert_eq!(
-            (-ENOENT) as u64,
+            (-EBADF) as u64,
             call(
                 &mut machine,
                 &mut host,
@@ -4142,7 +4143,7 @@ mod tests {
         assert_eq!(0x71, machine.mem.read_u64(0x6000 + 8).unwrap(), "the data token round-trips");
 
         // Draining the counter makes the level query quiet, which is what a level-triggered poll needs.
-        assert_eq!(8, call(&mut machine, &mut host, &mut state, NR_READ, [eventfd, 0x7000, 8, 0, 0, 0]));
+        assert_eq!(8, call(&mut machine, &mut host, &mut state, NR_READ, [eventfd, 0x6100, 8, 0, 0, 0]));
         machine.mem.initialize(0x6000, &[0xFF; 64]).unwrap();
         assert_eq!(
             0,
