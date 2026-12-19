@@ -4027,7 +4027,13 @@ mod tests {
         );
         assert_eq!(
             (-ENOENT) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd + 9, 0x3000, 0, 0])
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_CTL,
+                [epfd, 2, eventfd + 9, 0x3000, 0, 0]
+            )
         );
         assert_eq!(
             (-ENOENT) as u64,
@@ -4050,7 +4056,13 @@ mod tests {
         );
         assert_eq!(
             0,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0xdead_0000, 0, 0])
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                NR_EPOLL_CTL,
+                [epfd, 2, eventfd, 0xdead_0000, 0, 0]
+            )
         );
 
         // The interest list is bounded, and the 257th add is refused with ENOSPC.
