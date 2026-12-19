@@ -4047,11 +4047,12 @@ mod tests {
             )
         );
         assert_eq!(
-            (-ENOENT) as u64,
-            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [3, 2, eventfd, 0x3000, 0, 0])
-        );
-        assert_eq!(
             0,
+            call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0x3000, 0, 0])
+        );
+        // A del of the now-unregistered descriptor is ENOENT.
+        assert_eq!(
+            (-ENOENT) as u64,
             call(&mut machine, &mut host, &mut state, NR_EPOLL_CTL, [epfd, 2, eventfd, 0x3000, 0, 0])
         );
         assert_eq!(
@@ -4197,7 +4198,7 @@ mod tests {
                 &mut host,
                 &mut state,
                 NR_EPOLL_PWAIT,
-                [epfd, 0x3000 + 0x1000 - 16, 1, 0, 0, 0]
+                [epfd, 0x3ff1, 1, 0, 0, 0]
             )
         );
         // A non-epoll descriptor is EINVAL, and a dead one is EBADF.
