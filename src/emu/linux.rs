@@ -5007,10 +5007,7 @@ mod tests {
             crate::emu::device::IN_IGNORED,
             u32::from_le_bytes(queue[20..24].try_into().unwrap())
         );
-        assert_eq!(
-            (-EINVAL),
-            remove_inotify_watch(&host.devices, &mut host.inotifys, fd as u64, 1)
-        );
+        assert_eq!((-EINVAL), remove_inotify_watch(&host.devices, &mut host.inotifys, fd as u64, 1));
     }
 
     #[test]
