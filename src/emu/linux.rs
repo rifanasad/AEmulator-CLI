@@ -4811,10 +4811,10 @@ mod tests {
 
         // An empty queue is EAGAIN, and the descriptor is a non-blocking read-only stream.
         let mut buffer = [0u8; 16];
-        assert_eq!((-EAGAIN) as i64, host.inotify_read(fd, &mut buffer));
+        assert_eq!((-EAGAIN), host.inotify_read(fd, &mut buffer));
         assert_eq!(0, host.poll_ready(fd).expect("the queue answers readiness"));
         assert_eq!(0, host.close(fd));
-        assert_eq!((-EBADF) as i64, host.inotify_read(fd, &mut buffer));
+        assert_eq!((-EBADF), host.inotify_read(fd, &mut buffer));
     }
 
     #[test]
@@ -4836,7 +4836,7 @@ mod tests {
 
         // A seek reports the unchanged position and an ioctl has no command for this descriptor.
         assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, 4, 0));
-        assert_eq!((-ENOTTY) as i64, ioctl(&mut machine, &mut host, &state, fd as u64, 0x5424, 0x4000));
+        assert_eq!((-ENOTTY), ioctl(&mut machine, &mut host, &state, fd as u64, 0x5424, 0x4000));
 
         // Writing an inotify descriptor is EINVAL because the kernel gives it no write operation.
         machine.regs.set_x(8, NR_WRITE);
@@ -4947,7 +4947,6 @@ mod tests {
     fn inotify_reports_the_events_the_guest_operations_can_prove() {
         let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
         let mut host = MemoryHost::new();
-        let mut state = LinuxState::new(0x5000);
         machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
         host.files.insert("witness".to_string(), b"abcd".to_vec());
         let fd = host.create_inotify(crate::emu::device::IN_NONBLOCK);
@@ -4996,7 +4995,7 @@ mod tests {
         // A buffer too small for the first record is EINVAL, exactly as the kernel's get_one_event answers.
         host.openat(-100, "witness", 0);
         let mut small = [0u8; 8];
-        assert_eq!((-EINVAL) as i64, host.inotify_read(fd as u64, &mut small));
+        assert_eq!((-EINVAL), host.inotify_read(fd as u64, &mut small));
 
         // Removing a watch queues its IN_IGNORED event behind the still-unread open event, and a second
         // removal is EINVAL.
@@ -5009,7 +5008,7 @@ mod tests {
             u32::from_le_bytes(queue[20..24].try_into().unwrap())
         );
         assert_eq!(
-            (-EINVAL) as i64,
+            (-EINVAL),
             remove_inotify_watch(&host.devices, &mut host.inotifys, fd as u64, 1)
         );
     }
@@ -5023,7 +5022,7 @@ mod tests {
 
         assert_eq!(1, add(&mut host, crate::emu::device::IN_OPEN));
         assert_eq!(
-            (-EEXIST) as i64,
+            (-EEXIST),
             add(&mut host, crate::emu::device::IN_MASK_CREATE | crate::emu::device::IN_OPEN)
         );
         // IN_MASK_ADD extends the mask of the same descriptor instead of creating a second watch.
@@ -5065,7 +5064,7 @@ mod tests {
             host.inotify_add_watch(fd as u64, "witness", crate::emu::device::IN_CLOSE_NOWRITE)
         );
         let mut buffer = [0u8; 16];
-        assert_eq!((-EAGAIN) as i64, host.inotify_read(fd as u64, &mut buffer));
+        assert_eq!((-EAGAIN), host.inotify_read(fd as u64, &mut buffer));
     }
 
     #[test]

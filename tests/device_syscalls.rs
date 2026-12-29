@@ -2120,7 +2120,7 @@ fn inotify_reports_guest_file_events_through_the_syscall_abi() {
     assert_eq!(0, fixture.guest_write(file, b"xy"));
     assert_eq!(0, fixture.syscall(NR_CLOSE, [file, 0, 0, 0, 0, 0]));
 
-    let (returned, events) = fixture.guest_read(inotify, 4 * INOTIFY_EVENT_BYTES as usize);
+    let (returned, events) = fixture.guest_read(inotify, 4 * INOTIFY_EVENT_BYTES);
     assert_eq!(4 * INOTIFY_EVENT_BYTES as u64, returned, "four records of sixteen bytes");
     let expected = [IN_OPEN, IN_ACCESS, IN_MODIFY, IN_CLOSE_NOWRITE];
     for (index, mask) in expected.into_iter().enumerate() {
