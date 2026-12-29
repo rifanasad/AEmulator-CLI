@@ -4920,14 +4920,12 @@ mod tests {
         // IN_MASK_CREATE refuses a watch that already exists.
         assert_eq!(
             (-EEXIST) as u64,
-            call(&mut machine, &mut host, &mut state, [
-                fd as u64,
-                0x3000,
-                (crate::emu::device::IN_MASK_CREATE | 1) as u64,
-                0,
-                0,
-                0
-            ])
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [fd as u64, 0x3000, (crate::emu::device::IN_MASK_CREATE | 1) as u64, 0, 0, 0]
+            )
         );
         // The watch table is bounded: one watch is already registered, so 255 more fill it and the next is ENOSPC.
         for index in 0..crate::emu::device::MAX_INOTIFY_WATCHES - 1 {
