@@ -15,10 +15,14 @@ use aemu_cli::emu::device::{
     BINDER_CLOSE, BINDER_DRAIN_DEATHS, BINDER_DRAIN_INCOMING, BINDER_DRAIN_REPLIES, BINDER_LINK_TO_DEATH, BINDER_LOOKUP, BINDER_PATH,
     BINDER_REGISTER, BINDER_REPLY, BINDER_TRANSACT,
 };
+use aemu_cli::emu::device::{
+    IN_ACCESS, IN_CLOSE_NOWRITE, IN_IGNORED, IN_MODIFY, IN_NONBLOCK, IN_OPEN, IN_CLOEXEC, INOTIFY_EVENT_BYTES,
+};
 use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
 use aemu_cli::emu::linux::{
     handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_EPOLL_CREATE1, NR_EPOLL_CTL, NR_EPOLL_PWAIT, NR_FSTAT, NR_IOCTL,
-    NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV, NR_WRITE, NR_WRITEV,
+    NR_INOTIFY_ADD_WATCH, NR_INOTIFY_INIT1, NR_INOTIFY_RM_WATCH, NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV,
+    NR_WRITE, NR_WRITEV,
 };
 use aemu_cli::emu::machine::Machine;
 use aemu_cli::emu::memory::{Memory, EXEC, READ, WRITE};
@@ -37,6 +41,7 @@ const ENOENT: i64 = 2;
 const ENOMEM: i64 = 12;
 const ESPIPE: i64 = 29;
 const ENOTTY: i64 = 25;
+const EOPNOTSUPP: i64 = 95;
 
 const O_RDONLY: u64 = 0;
 const O_WRONLY: u64 = 1;
@@ -2080,4 +2085,66 @@ fn epoll_reports_device_readiness_the_guest_can_prove() {
         "a host file registers like any descriptor"
     );
     assert_eq!(1, poll(&mut fixture), "a file with bytes left is readable");
+}
+
+#[test]
+fn inotify_reports_guest_file_events_through_the_syscall_abi() {
+    let mut fixture = Fixture::new();
+    fixture.host.files.insert("witness.bin".to_string(), b"abcd".to_vec());
+
+    // A blocking instance is refused and an unknown flag word is EINVAL, before any descriptor exists.
+    assert_eq!((-EOPNOTSUPP) as u64, fixture.syscall(NR_INOTIFY_INIT1, [0, 0, 0, 0, 0, 0]));
+    assert_eq!((-EINVAL) as u64, fixture.syscall(NR_INOTIFY_INIT1, [0x1, 0, 0, 0, 0, 0]));
+    let inotify = fixture.syscall(NR_INOTIFY_INIT1, [IN_NONBLOCK | IN_CLOEXEC, 0, 0, 0, 0, 0]);
+    assert!(inotify > 2, "the inotify instance takes a free descriptor");
+
+    // The watch is registered on the guest path and reports descriptor 1.
+    let mask = (IN_OPEN | IN_ACCESS | IN_MODIFY | IN_CLOSE_NOWRITE) as u64;
+    fixture.machine.mem.initialize(PATH_PAGE, b"witness.bin").unwrap();
+    fixture.machine.mem.write_u8(PATH_PAGE + 11, 0).unwrap();
+    assert_eq!(
+        1,
+        fixture.syscall(NR_INOTIFY_ADD_WATCH, [inotify, PATH_PAGE, mask, 0, 0, 0]),
+        "the first watch descriptor is 1"
+    );
+    fixture.machine.mem.initialize(PATH_PAGE, b"missing.bin").unwrap();
+    fixture.machine.mem.write_u8(PATH_PAGE + 11, 0).unwrap();
+    assert_eq!(
+        (-ENOENT) as u64,
+        fixture.syscall(NR_INOTIFY_ADD_WATCH, [inotify, PATH_PAGE, 1, 0, 0, 0]),
+        "an unknown path is ENOENT"
+    );
+
+    // The guest opens, reads, writes, and closes the watched file, then drains the four records.
+    let file = fixture.guest_open("witness.bin", AT_FDCWD, O_RDONLY);
+    let (_, contents) = fixture.guest_read(file, 4);
+    assert_eq!(b"abcd", contents.as_slice());
+    assert_eq!(0, fixture.guest_write(file, b"xy"));
+    assert_eq!(0, fixture.syscall(NR_CLOSE, [file, 0, 0, 0, 0, 0]));
+
+    let (returned, events) = fixture.guest_read(inotify, 4 * INOTIFY_EVENT_BYTES as usize);
+    assert_eq!(4 * INOTIFY_EVENT_BYTES as u64, returned, "four records of sixteen bytes");
+    let expected = [IN_OPEN, IN_ACCESS, IN_MODIFY, IN_CLOSE_NOWRITE];
+    for (index, mask) in expected.into_iter().enumerate() {
+        let offset = index * INOTIFY_EVENT_BYTES;
+        assert_eq!(1, i32::from_le_bytes(events[offset..offset + 4].try_into().unwrap()), "record {index} descriptor");
+        assert_eq!(mask, u32::from_le_bytes(events[offset + 4..offset + 8].try_into().unwrap()), "record {index} mask");
+        assert_eq!(0, u32::from_le_bytes(events[offset + 8..offset + 12].try_into().unwrap()), "record {index} cookie");
+        assert_eq!(0, u32::from_le_bytes(events[offset + 12..offset + 16].try_into().unwrap()), "record {index} length");
+    }
+
+    // Removing the watch queues its IN_IGNORED record, and a second removal is EINVAL.
+    assert_eq!(0, fixture.syscall(NR_INOTIFY_RM_WATCH, [inotify, 1, 0, 0, 0, 0]));
+    let (returned, events) = fixture.guest_read(inotify, INOTIFY_EVENT_BYTES);
+    assert_eq!(INOTIFY_EVENT_BYTES as u64, returned);
+    assert_eq!(
+        IN_IGNORED,
+        u32::from_le_bytes(events[4..8].try_into().unwrap()),
+        "the removed watch reports IN_IGNORED"
+    );
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(NR_INOTIFY_RM_WATCH, [inotify, 1, 0, 0, 0, 0]),
+        "a watch that is gone is EINVAL"
+    );
 }

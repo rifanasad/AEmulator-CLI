@@ -21,12 +21,15 @@ use crate::emu::fd::FdAllocator;
 use crate::emu::machine::{Machine, Stop};
 use crate::emu::memory::{EXEC, READ, WRITE};
 use crate::error::{bail, Error, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const NR_EVENTFD2: u64 = 19;
 pub const NR_EPOLL_CREATE1: u64 = 20;
 pub const NR_EPOLL_CTL: u64 = 21;
 pub const NR_EPOLL_PWAIT: u64 = 22;
+pub const NR_INOTIFY_INIT1: u64 = 26;
+pub const NR_INOTIFY_ADD_WATCH: u64 = 27;
+pub const NR_INOTIFY_RM_WATCH: u64 = 28;
 pub const NR_IOCTL: u64 = 29;
 pub const NR_OPENAT: u64 = 56;
 pub const NR_CLOSE: u64 = 57;
@@ -79,6 +82,8 @@ const ENOSPC: i64 = 28;
 const ESPIPE: i64 = 29;
 const ENOSYS: i64 = 38;
 const EEXIST: i64 = 17;
+const ENOTDIR: i64 = 20;
+const ELOOP: i64 = 40;
 const EOPNOTSUPP: i64 = 95;
 /// The AArch64 minimum signal stack a guest must request, from `asm/signal.h`; below it the kernel answers ENOMEM.
 const MINSIGSTKSZ: u64 = 5120;
@@ -216,6 +221,16 @@ pub trait Host {
     fn eventfd_write(&mut self, fd: u64, bytes: &[u8]) -> i64;
     /// Allocates one `epoll_create1` descriptor whose interest list lives in the device bus.
     fn create_epfd(&mut self) -> i64;
+    /// Creates one `inotify_init1` descriptor, refusing an unknown flag word with `EINVAL` and a blocking request
+    /// with `EOPNOTSUPP` because the bounded surface cannot park a guest thread.
+    fn create_inotify(&mut self, flags: u64) -> i64;
+    /// Adds one watch on a guest path, resolving the path the way this host can and reporting only the errno it can
+    /// prove. The mask bits are validated by the caller before the path is read.
+    fn inotify_add_watch(&mut self, fd: u64, path: &str, mask: u32) -> i64;
+    /// Removes one watch and queues its `IN_IGNORED` event behind it.
+    fn inotify_rm_watch(&mut self, fd: u64, wd: u64) -> i64;
+    /// Copies queued inotify events into the guest buffer, returning the byte count or a negative errno.
+    fn inotify_read(&mut self, fd: u64, buffer: &mut [u8]) -> i64;
     /// The readiness this host can prove for one descriptor it owns, or `-EOPNOTSUPP` for a stream only a real poll
     /// could measure. Eventfd counters and in-memory files are answerable; a host stdio stream is not.
     fn poll_ready(&mut self, fd: u64) -> std::result::Result<u32, i64>;
@@ -1056,6 +1071,22 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             )?;
             machine.regs.set_x(0, result as u64);
         }
+        NR_INOTIFY_INIT1 => {
+            let result = host.create_inotify(arg(0));
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_INOTIFY_ADD_WATCH => {
+            let result = add_watch_request(machine, host, arg(0), arg(1), arg(2) as u32);
+            machine.regs.set_x(0, result as u64);
+        }
+        NR_INOTIFY_RM_WATCH => {
+            let result = if host.fd_kind(arg(0)) == FdKind::Missing {
+                -EBADF
+            } else {
+                host.inotify_rm_watch(arg(0), arg(1))
+            };
+            machine.regs.set_x(0, result as u64);
+        }
         NR_IOCTL => {
             let result = ioctl(machine, host, state, arg(0), arg(1), arg(2));
             machine.regs.set_x(0, result as u64);
@@ -1139,6 +1170,8 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
         DeviceKind::EventFd => 0,
         // An epoll instance has no llseek at all, so the kernel answers ESPIPE for a seek on it.
         DeviceKind::Epoll => (-ESPIPE) as u64,
+        // An inotify instance carries events, and the kernel attaches noop_llseek to it.
+        DeviceKind::Inotify => 0,
         DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Binder => (-ESPIPE) as u64,
         DeviceKind::Ashmem => {
             let length = match i64::try_from(machine.devices.ashmem_region(entry.region().unwrap_or(0)).size()) {
@@ -1197,6 +1230,9 @@ fn device_write<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState
     let Some(entry) = host.device_entry(fd) else {
         return host.write(fd, bytes);
     };
+    if entry.kind() == DeviceKind::Inotify {
+        return -EINVAL; // the kernel gives an inotify file no write operation at all
+    }
     if !entry.allows_write() {
         return -EBADF; // a descriptor opened without write access cannot transfer bytes
     }
@@ -1227,6 +1263,9 @@ fn device_read<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState,
     let Some(entry) = host.device_entry(fd) else {
         return host.read(fd, buffer);
     };
+    if entry.kind() == DeviceKind::Inotify {
+        return host.inotify_read(fd, buffer);
+    }
     if !entry.allows_read() {
         return -EBADF; // a descriptor opened without read access cannot receive bytes
     }
@@ -1319,10 +1358,9 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
                 DeviceKind::Framebuffer => machine.devices.framebuffer.bytes().len() as u64,
                 DeviceKind::Ashmem => machine.devices.ashmem_region(entry.region().unwrap_or(0)).size(),
                 // The kernel builds an eventfd on an anonymous inode, so it reports a regular file with an empty size.
-                DeviceKind::EventFd => 0,
-                DeviceKind::Epoll => 0,
+                DeviceKind::EventFd | DeviceKind::Epoll | DeviceKind::Inotify => 0,
             };
-            let mode = if matches!(entry.kind(), DeviceKind::EventFd | DeviceKind::Epoll) {
+            let mode = if matches!(entry.kind(), DeviceKind::EventFd | DeviceKind::Epoll | DeviceKind::Inotify) {
                 0o100600u32
             } else {
                 0o020620u32
@@ -1380,7 +1418,7 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u
         DeviceKind::Input => input_ioctl(machine, request, argument),
         DeviceKind::Ashmem => ashmem_ioctl(machine, state, entry, request, argument),
         DeviceKind::Binder => binder_ioctl(machine, request, argument),
-        DeviceKind::Console | DeviceKind::Properties | DeviceKind::EventFd | DeviceKind::Epoll => -ENOTTY,
+        DeviceKind::Console | DeviceKind::Properties | DeviceKind::EventFd | DeviceKind::Epoll | DeviceKind::Inotify => -ENOTTY,
     }
 }
 
@@ -1909,7 +1947,7 @@ fn epoll_pwait<H: Host>(machine: &mut Machine, host: &mut H, wait: &EpollWait) -
         }
         let ready = match host.device_entry(interest.fd()) {
             Some(entry) => match entry.kind() {
-                DeviceKind::EventFd => host.poll_ready(interest.fd()).unwrap_or(0),
+                DeviceKind::EventFd | DeviceKind::Inotify => host.poll_ready(interest.fd()).unwrap_or(0),
                 _ => machine.devices.ready_mask(&entry),
             },
             None => host.poll_ready(interest.fd()).unwrap_or(0),
@@ -1936,6 +1974,24 @@ fn epoll_pwait<H: Host>(machine: &mut Machine, host: &mut H, wait: &EpollWait) -
         }
     }
     Ok(reported as i64)
+}
+
+/// Adds one watch, following the kernel's ordering: the mask bits are refused before the descriptor is inspected,
+/// a dead descriptor is `EBADF`, `IN_MASK_ADD` with `IN_MASK_CREATE` is `EINVAL`, and only then is the path read.
+fn add_watch_request<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u64, mask: u32) -> i64 {
+    if let Err(errno) = crate::emu::device::inotify_mask_error(mask) {
+        return errno;
+    }
+    if host.fd_kind(fd) == FdKind::Missing {
+        return -EBADF;
+    }
+    if mask & crate::emu::device::IN_MASK_ADD != 0 && mask & crate::emu::device::IN_MASK_CREATE != 0 {
+        return -EINVAL;
+    }
+    match machine.mem.read_c_string(address, 4096) {
+        Ok(path) => host.inotify_add_watch(fd, &path, mask),
+        Err(_) => -EFAULT,
+    }
 }
 
 fn binder_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
@@ -2497,6 +2553,9 @@ pub struct StdHost {
     files: HashMap<u64, std::fs::File>,
     devices: HashMap<u64, DeviceEntry>,
     eventfds: BTreeMap<u64, crate::emu::device::EventFdState>,
+    inotifys: BTreeMap<u64, crate::emu::device::InotifyState>,
+    identities: HashMap<u64, crate::emu::device::FileIdentity>,
+    writables: HashSet<u64>,
     fds: FdAllocator,
     next_ashmem_region: usize,
     next_epoll_region: usize,
@@ -2508,6 +2567,9 @@ impl StdHost {
             files: HashMap::new(),
             devices: HashMap::new(),
             eventfds: BTreeMap::new(),
+            inotifys: BTreeMap::new(),
+            identities: HashMap::new(),
+            writables: HashSet::new(),
             fds: FdAllocator::new(),
             next_ashmem_region: 0,
             next_epoll_region: 0,
@@ -2575,10 +2637,192 @@ fn open_epfd(devices: &mut HashMap<u64, DeviceEntry>, fds: &mut FdAllocator, nex
     fd as i64
 }
 
+/// Allocates one `inotify_init1` descriptor on a host. The watch table and the event queue live beside the
+/// descriptor lease, so an unknown flag word is `-EINVAL` and a blocking request is `-EOPNOTSUPP`, exactly as the
+/// kernel answers and refuses them respectively.
+fn open_inotify(
+    devices: &mut HashMap<u64, DeviceEntry>,
+    inotifys: &mut BTreeMap<u64, crate::emu::device::InotifyState>,
+    fds: &mut FdAllocator,
+    flags: u64,
+) -> i64 {
+    match crate::emu::device::inotify_request(flags) {
+        crate::emu::device::InotifyRequest::Accepted => {}
+        crate::emu::device::InotifyRequest::UnknownFlags => return -EINVAL,
+        crate::emu::device::InotifyRequest::BlockingUnsupported => return -EOPNOTSUPP,
+    }
+    let fd = match fds.allocate() {
+        Ok(fd) => fd,
+        Err(_) => return -ENOMEM,
+    };
+    devices.insert(fd, DeviceEntry::new(DeviceKind::Inotify, DeviceAccess::ReadOnly));
+    inotifys.insert(fd, crate::emu::device::InotifyState::new());
+    fd as i64
+}
+
+/// Delivers one event to every inotify instance on this host. An instance with no matching watch simply drops it,
+/// which is the ordinary case, exactly as the kernel only queues events for watches that asked for them.
+fn notify_inotifys(
+    inotifys: &mut BTreeMap<u64, crate::emu::device::InotifyState>,
+    identity: crate::emu::device::FileIdentity,
+    mask: u32,
+    name: &str,
+) {
+    for state in inotifys.values_mut() {
+        state.notify(identity, mask, name);
+    }
+}
+
+/// Reports the close event a watched descriptor earned. A descriptor opened for writing reports `IN_CLOSE_WRITE`
+/// and every other one reports `IN_CLOSE_NOWRITE`, exactly as the kernel's `fsnotify_close` decides from the open
+/// mode rather than from whether any byte was written.
+fn report_close(
+    inotifys: &mut BTreeMap<u64, crate::emu::device::InotifyState>,
+    identities: &mut HashMap<u64, crate::emu::device::FileIdentity>,
+    writables: &mut HashSet<u64>,
+    fd: u64,
+) {
+    if let Some(identity) = identities.remove(&fd) {
+        let mask = if writables.remove(&fd) {
+            crate::emu::device::IN_CLOSE_WRITE
+        } else {
+            crate::emu::device::IN_CLOSE_NOWRITE
+        };
+        notify_inotifys(inotifys, identity, mask, "");
+    }
+}
+
+/// The identity a host file answers for an inotify watch, following the kernel's `inotify_find_inode`: the path is
+/// resolved the way the request asks, the caller must be able to read it, and `IN_ONLYDIR` refuses a non-directory.
+fn host_path_identity(path: &str, mask: u32) -> std::result::Result<crate::emu::device::FileIdentity, i64> {
+    use std::os::unix::fs::MetadataExt;
+    if let Some(kind) = DeviceKind::for_path(path) {
+        return Ok(kind.identity());
+    }
+    if path.is_empty() {
+        return Err(-ENOENT);
+    }
+    let metadata = if mask & crate::emu::device::IN_DONT_FOLLOW != 0 {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(-ELOOP);
+                }
+                metadata
+            }
+            Err(error) => return Err(io_errno(&error)),
+        }
+    } else {
+        match std::fs::File::open(path) {
+            Ok(file) => match file.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => return Err(io_errno(&error)),
+            },
+            Err(error) => return Err(io_errno(&error)),
+        }
+    };
+    if mask & crate::emu::device::IN_ONLYDIR != 0 && !metadata.is_dir() {
+        return Err(-ENOTDIR);
+    }
+    Ok(crate::emu::device::FileIdentity {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    })
+}
+
+/// The identity the directory holding a guest path answers for a create event, or `None` when the path has no
+/// directory component for this surface to report on.
+fn host_parent_identity(path: &str) -> Option<crate::emu::device::FileIdentity> {
+    let parent = match path.rfind('/') {
+        Some(0) => "/",
+        Some(index) => &path[..index],
+        None => return None,
+    };
+    host_path_identity(parent, 0).ok()
+}
+
+/// The last component of a guest path, which is the name a create event carries.
+fn path_basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The identity an in-memory file answers for an inotify watch. This host has no inode numbers, so the path itself
+/// names the file; a directory request cannot be satisfied because no directory exists here.
+fn memory_path_identity(
+    files: &BTreeMap<String, Vec<u8>>,
+    path: &str,
+    mask: u32,
+) -> std::result::Result<crate::emu::device::FileIdentity, i64> {
+    if let Some(kind) = DeviceKind::for_path(path) {
+        return Ok(kind.identity());
+    }
+    if path.is_empty() || !files.contains_key(path) {
+        return Err(-ENOENT);
+    }
+    if mask & crate::emu::device::IN_ONLYDIR != 0 {
+        return Err(-ENOTDIR);
+    }
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in path.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Ok(crate::emu::device::FileIdentity {
+        dev: 0,
+        ino: hash.max(1),
+    })
+}
+
+/// Adds one watch on a guest path, following `SYSCALL_DEFINE3(inotify_add_watch)`: the descriptor must be an
+/// inotify instance, the path is resolved the way this host can resolve it, and the watch table answers `EEXIST` or
+/// `ENOSPC` from its own bounds.
+fn add_inotify_watch(
+    devices: &HashMap<u64, DeviceEntry>,
+    inotifys: &mut BTreeMap<u64, crate::emu::device::InotifyState>,
+    fd: u64,
+    mask: u32,
+    identity: std::result::Result<crate::emu::device::FileIdentity, i64>,
+) -> i64 {
+    if !matches!(devices.get(&fd), Some(entry) if entry.kind() == DeviceKind::Inotify) {
+        return -EINVAL;
+    }
+    let identity = match identity {
+        Ok(identity) => identity,
+        Err(errno) => return errno,
+    };
+    let Some(state) = inotifys.get_mut(&fd) else {
+        return -EINVAL;
+    };
+    match state.add_watch(identity, mask) {
+        Ok(wd) => wd as i64,
+        Err(errno) => errno,
+    }
+}
+
+/// Removes one watch and reports the kernel's `EINVAL` for a descriptor that is not an inotify instance or a watch
+/// descriptor this instance never handed out.
+fn remove_inotify_watch(
+    devices: &HashMap<u64, DeviceEntry>,
+    inotifys: &mut BTreeMap<u64, crate::emu::device::InotifyState>,
+    fd: u64,
+    wd: u64,
+) -> i64 {
+    if !matches!(devices.get(&fd), Some(entry) if entry.kind() == DeviceKind::Inotify) {
+        return -EINVAL;
+    }
+    let Some(state) = inotifys.get_mut(&fd) else {
+        return -EINVAL;
+    };
+    if wd > i32::MAX as u64 || !state.remove_watch(wd as u32) {
+        return -EINVAL;
+    }
+    0
+}
+
 impl Host for StdHost {
     fn write(&mut self, fd: u64, bytes: &[u8]) -> i64 {
         use std::io::Write;
-        match fd {
+        let result = match fd {
             1 => {
                 let mut output = std::io::stdout().lock();
                 io_result(output.write_all(bytes).and_then(|_| output.flush()).map(|_| bytes.len()))
@@ -2588,26 +2832,44 @@ impl Host for StdHost {
                 Some(file) => io_result(file.write_all(bytes).map(|_| bytes.len())),
                 None => -EBADF,
             },
+        };
+        if result > 0 {
+            if let Some(identity) = self.identities.get(&fd).copied() {
+                notify_inotifys(&mut self.inotifys, identity, crate::emu::device::IN_MODIFY, "");
+            }
         }
+        result
     }
 
     fn read(&mut self, fd: u64, buffer: &mut [u8]) -> i64 {
         use std::io::Read;
-        match fd {
+        let result = match fd {
             0 => io_result(std::io::stdin().lock().read(buffer)),
             _ => match self.files.get_mut(&fd) {
                 Some(file) => io_result(file.read(buffer)),
                 None => -EBADF,
             },
+        };
+        if result > 0 {
+            if let Some(identity) = self.identities.get(&fd).copied() {
+                notify_inotifys(&mut self.inotifys, identity, crate::emu::device::IN_ACCESS, "");
+            }
         }
+        result
     }
 
     fn read_at(&mut self, fd: u64, offset: u64, buffer: &mut [u8]) -> i64 {
         use std::os::unix::fs::FileExt;
-        match self.files.get(&fd) {
+        let result = match self.files.get(&fd) {
             Some(file) => io_result(file.read_at(buffer, offset)),
             None => -EBADF,
+        };
+        if result > 0 {
+            if let Some(identity) = self.identities.get(&fd).copied() {
+                notify_inotifys(&mut self.inotifys, identity, crate::emu::device::IN_ACCESS, "");
+            }
         }
+        result
     }
 
     fn openat(&mut self, dirfd: i64, path: &str, flags: u64) -> i64 {
@@ -2638,11 +2900,15 @@ impl Host for StdHost {
                 DeviceEntry::new(kind, access)
             };
             self.devices.insert(fd, entry);
+            let identity = kind.identity();
+            self.identities.insert(fd, identity);
+            notify_inotifys(&mut self.inotifys, identity, crate::emu::device::IN_OPEN, "");
             return fd as i64;
         }
         if dirfd != AT_FDCWD {
             return -EBADF;
         }
+        let created = flags & 0x40 != 0 && std::fs::metadata(path).is_err();
         let mut options = std::fs::OpenOptions::new();
         match flags & 3 {
             0 => options.read(true),
@@ -2659,7 +2925,24 @@ impl Host for StdHost {
                     Ok(fd) => fd,
                     Err(_) => return -ENOMEM,
                 };
+                use std::os::unix::fs::MetadataExt;
+                let identity = file.metadata().ok().map(|metadata| crate::emu::device::FileIdentity {
+                    dev: metadata.dev(),
+                    ino: metadata.ino(),
+                });
+                if flags & 3 != 0 {
+                    self.writables.insert(fd);
+                }
                 self.files.insert(fd, file);
+                if let Some(identity) = identity {
+                    self.identities.insert(fd, identity);
+                    if created {
+                        if let Some(parent) = host_parent_identity(path) {
+                            notify_inotifys(&mut self.inotifys, parent, crate::emu::device::IN_CREATE, path_basename(path));
+                        }
+                    }
+                    notify_inotifys(&mut self.inotifys, identity, crate::emu::device::IN_OPEN, "");
+                }
                 fd as i64
             }
             Err(error) => -(error.raw_os_error().unwrap_or(5) as i64),
@@ -2672,12 +2955,15 @@ impl Host for StdHost {
         }
         if self.devices.remove(&fd).is_some() {
             self.eventfds.remove(&fd); // closing an eventfd descriptor drops its counter with the lease
+            self.inotifys.remove(&fd); // an inotify descriptor drops its watches and queue with the lease
             self.fds.release(fd); // closing a device lease drops it and frees the number
+            report_close(&mut self.inotifys, &mut self.identities, &mut self.writables, fd);
             return 0;
         }
         match self.files.remove(&fd) {
             Some(_) => {
                 self.fds.release(fd);
+                report_close(&mut self.inotifys, &mut self.identities, &mut self.writables, fd);
                 0
             }
             None => -EBADF,
@@ -2761,6 +3047,31 @@ impl Host for StdHost {
         open_epfd(&mut self.devices, &mut self.fds, &mut self.next_epoll_region)
     }
 
+    fn create_inotify(&mut self, flags: u64) -> i64 {
+        open_inotify(&mut self.devices, &mut self.inotifys, &mut self.fds, flags)
+    }
+
+    fn inotify_add_watch(&mut self, fd: u64, path: &str, mask: u32) -> i64 {
+        // The kernel verifies the instance before it resolves the path, so a wrong descriptor never reports a
+        // path errno.
+        if !matches!(self.devices.get(&fd), Some(entry) if entry.kind() == DeviceKind::Inotify) {
+            return -EINVAL;
+        }
+        let identity = host_path_identity(path, mask);
+        add_inotify_watch(&self.devices, &mut self.inotifys, fd, mask, identity)
+    }
+
+    fn inotify_rm_watch(&mut self, fd: u64, wd: u64) -> i64 {
+        remove_inotify_watch(&self.devices, &mut self.inotifys, fd, wd)
+    }
+
+    fn inotify_read(&mut self, fd: u64, buffer: &mut [u8]) -> i64 {
+        match self.inotifys.get_mut(&fd) {
+            Some(state) => state.read(buffer),
+            None => -EBADF,
+        }
+    }
+
     fn poll_ready(&mut self, fd: u64) -> std::result::Result<u32, i64> {
         // An eventfd counter answers both sides of the readiness question exactly like the kernel's eventfd_poll.
         if let Some(state) = self.eventfds.get(&fd) {
@@ -2776,6 +3087,14 @@ impl Host for StdHost {
             }
             return Ok(mask);
         }
+        // An inotify instance answers from its own queue, exactly like the kernel's inotify_poll.
+        if let Some(state) = self.inotifys.get(&fd) {
+            return Ok(if state.has_pending() {
+                crate::emu::device::EPOLLIN | crate::emu::device::EPOLLRDNORM
+            } else {
+                0
+            });
+        }
         Err(-EOPNOTSUPP)
     }
 }
@@ -2784,6 +3103,9 @@ impl Host for StdHost {
 #[derive(Default)]
 pub struct MemoryHost {
     eventfds: BTreeMap<u64, crate::emu::device::EventFdState>,
+    inotifys: BTreeMap<u64, crate::emu::device::InotifyState>,
+    identities: HashMap<u64, crate::emu::device::FileIdentity>,
+    writables: HashSet<u64>,
     pub files: BTreeMap<String, Vec<u8>>,
     pub stdin: Vec<u8>,
     pub writes: Vec<(u64, Vec<u8>)>,
@@ -2819,6 +3141,9 @@ impl Host for MemoryHost {
             return -EBADF;
         }
         self.writes.push((fd, bytes.to_vec()));
+        if let Some(identity) = self.identities.get(&fd).copied() {
+            notify_inotifys(&mut self.inotifys, identity, crate::emu::device::IN_MODIFY, "");
+        }
         bytes.len() as i64
     }
 
@@ -2841,6 +3166,11 @@ impl Host for MemoryHost {
         let count = buffer.len().min(contents.len() - *position);
         buffer[..count].copy_from_slice(&contents[*position..*position + count]);
         *position += count;
+        if count > 0 {
+            if let Some(identity) = self.identities.get(&fd).copied() {
+                notify_inotifys(&mut self.inotifys, identity, crate::emu::device::IN_ACCESS, "");
+            }
+        }
         count as i64
     }
 
@@ -2859,6 +3189,11 @@ impl Host for MemoryHost {
         }
         let count = buffer.len().min(contents.len() - start);
         buffer[..count].copy_from_slice(&contents[start..start + count]);
+        if count > 0 {
+            if let Some(identity) = self.identities.get(&fd).copied() {
+                notify_inotifys(&mut self.inotifys, identity, crate::emu::device::IN_ACCESS, "");
+            }
+        }
         count as i64
     }
 
@@ -2890,6 +3225,9 @@ impl Host for MemoryHost {
                 DeviceEntry::new(kind, access)
             };
             self.devices.insert(fd, entry);
+            let identity = kind.identity();
+            self.identities.insert(fd, identity);
+            notify_inotifys(&mut self.inotifys, identity, crate::emu::device::IN_OPEN, "");
             return fd as i64;
         }
         if dirfd != AT_FDCWD {
@@ -2902,7 +3240,15 @@ impl Host for MemoryHost {
             Ok(fd) => fd,
             Err(_) => return -ENOMEM,
         };
+        if flags & 3 != 0 {
+            self.writables.insert(fd);
+        }
         self.open.insert(fd, (path.to_string(), 0));
+        let identity = memory_path_identity(&self.files, path, 0).ok();
+        if let Some(identity) = identity {
+            self.identities.insert(fd, identity);
+            notify_inotifys(&mut self.inotifys, identity, crate::emu::device::IN_OPEN, "");
+        }
         fd as i64
     }
 
@@ -2912,12 +3258,15 @@ impl Host for MemoryHost {
         }
         if self.devices.remove(&fd).is_some() {
             self.eventfds.remove(&fd); // closing an eventfd descriptor drops its counter with the lease
+            self.inotifys.remove(&fd); // an inotify descriptor drops its watches and queue with the lease
             self.fds.release(fd); // closing a device lease drops it and frees the number
+            report_close(&mut self.inotifys, &mut self.identities, &mut self.writables, fd);
             return 0;
         }
         match self.open.remove(&fd) {
             Some(_) => {
                 self.fds.release(fd);
+                report_close(&mut self.inotifys, &mut self.identities, &mut self.writables, fd);
                 0
             }
             None => -EBADF,
@@ -3004,7 +3353,40 @@ impl Host for MemoryHost {
         open_epfd(&mut self.devices, &mut self.fds, &mut self.next_epoll_region)
     }
 
+    fn create_inotify(&mut self, flags: u64) -> i64 {
+        open_inotify(&mut self.devices, &mut self.inotifys, &mut self.fds, flags)
+    }
+
+    fn inotify_add_watch(&mut self, fd: u64, path: &str, mask: u32) -> i64 {
+        // The kernel verifies the instance before it resolves the path, so a wrong descriptor never reports a
+        // path errno.
+        if !matches!(self.devices.get(&fd), Some(entry) if entry.kind() == DeviceKind::Inotify) {
+            return -EINVAL;
+        }
+        let identity = memory_path_identity(&self.files, path, mask);
+        add_inotify_watch(&self.devices, &mut self.inotifys, fd, mask, identity)
+    }
+
+    fn inotify_rm_watch(&mut self, fd: u64, wd: u64) -> i64 {
+        remove_inotify_watch(&self.devices, &mut self.inotifys, fd, wd)
+    }
+
+    fn inotify_read(&mut self, fd: u64, buffer: &mut [u8]) -> i64 {
+        match self.inotifys.get_mut(&fd) {
+            Some(state) => state.read(buffer),
+            None => -EBADF,
+        }
+    }
+
     fn poll_ready(&mut self, fd: u64) -> std::result::Result<u32, i64> {
+        // An inotify instance answers from its own queue, exactly like the kernel's inotify_poll.
+        if let Some(state) = self.inotifys.get(&fd) {
+            return Ok(if state.has_pending() {
+                crate::emu::device::EPOLLIN | crate::emu::device::EPOLLRDNORM
+            } else {
+                0
+            });
+        }
         if let Some(state) = self.eventfds.get(&fd) {
             let mut mask = 0;
             if state.counter() > 0 {
@@ -3066,6 +3448,9 @@ mod tests {
         assert_eq!(20, NR_EPOLL_CREATE1);
         assert_eq!(21, NR_EPOLL_CTL);
         assert_eq!(22, NR_EPOLL_PWAIT);
+        assert_eq!(26, NR_INOTIFY_INIT1);
+        assert_eq!(27, NR_INOTIFY_ADD_WATCH);
+        assert_eq!(28, NR_INOTIFY_RM_WATCH);
         assert_eq!(29, NR_IOCTL);
         assert_eq!(56, NR_OPENAT);
         assert_eq!(57, NR_CLOSE);
@@ -4403,6 +4788,276 @@ mod tests {
             "the reported mask is the registered one"
         );
         assert_eq!(0x33, restored.mem.read_u64(0x6000 + 8).unwrap(), "the data token survived");
+    }
+
+    #[test]
+    fn inotify_init1_accepts_only_the_kernel_flag_set() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, flags: u64| -> u64 {
+            machine.regs.set_x(8, NR_INOTIFY_INIT1);
+            machine.regs.set_x(0, flags);
+            handle_syscall(machine, host, state).unwrap();
+            machine.regs.x(0)
+        };
+        let accepted = crate::emu::device::IN_CLOEXEC | crate::emu::device::IN_NONBLOCK;
+        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x1));
+        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x800_0000));
+        // The bounded surface refuses a blocking instance because it cannot park a guest thread.
+        assert_eq!((-EOPNOTSUPP) as u64, call(&mut machine, &mut host, &mut state, crate::emu::device::IN_CLOEXEC));
+        let fd = call(&mut machine, &mut host, &mut state, accepted);
+        assert!(fd > 2, "the inotify descriptor takes a free number");
+
+        // An empty queue is EAGAIN, and the descriptor is a non-blocking read-only stream.
+        let mut buffer = [0u8; 16];
+        assert_eq!((-EAGAIN) as i64, host.inotify_read(fd, &mut buffer));
+        assert_eq!(0, host.poll_ready(fd).expect("the queue answers readiness"));
+        assert_eq!(0, host.close(fd));
+        assert_eq!((-EBADF) as i64, host.inotify_read(fd, &mut buffer));
+    }
+
+    #[test]
+    fn inotify_reports_the_anonymous_inode_shape_and_refuses_a_write() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        machine.mem.map(0x4000, 0x1000, READ | WRITE).unwrap();
+        let fd = host.create_inotify(crate::emu::device::IN_NONBLOCK | crate::emu::device::IN_CLOEXEC);
+        assert!(fd > 2, "the instance is created");
+
+        // The kernel builds an inotify on an anonymous inode, so fstat reports an empty regular file.
+        assert_eq!(0, write_stat(&mut machine, &mut host, fd as u64, 0x3000));
+        let mut stat = [0u8; 128];
+        machine.mem.read(0x3000, &mut stat).unwrap();
+        assert_eq!(0o100600u32, u32::from_le_bytes(stat[16..20].try_into().unwrap()));
+        assert_eq!(0, u64::from_le_bytes(stat[48..56].try_into().unwrap()));
+
+        // A seek reports the unchanged position and an ioctl has no command for this descriptor.
+        assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, 4, 0));
+        assert_eq!((-ENOTTY) as u64, ioctl(&mut machine, &mut host, &state, fd as u64, 0x5424, 0x4000));
+
+        // Writing an inotify descriptor is EINVAL because the kernel gives it no write operation.
+        machine.regs.set_x(8, NR_WRITE);
+        machine.regs.set_x(0, fd as u64);
+        machine.regs.set_x(1, 0x4000);
+        machine.regs.set_x(2, 1);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!((-EINVAL) as u64, machine.regs.x(0));
+    }
+
+    #[test]
+    fn inotify_add_watch_validates_the_request_exactly_like_the_kernel() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        host.files.insert("witness".to_string(), b"abcd".to_vec());
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, arguments: [u64; 6]| -> u64 {
+            machine.regs.set_x(8, NR_INOTIFY_ADD_WATCH);
+            for (index, value) in arguments.into_iter().enumerate() {
+                machine.regs.set_x(index as u8, value);
+            }
+            handle_syscall(machine, host, state).unwrap();
+            machine.regs.x(0)
+        };
+        let path = |machine: &mut Machine, text: &str| -> u64 {
+            machine.mem.initialize(0x3000, text.as_bytes()).unwrap();
+            machine.mem.write_u8(0x3000 + text.len() as u64, 0).unwrap();
+            0x3000
+        };
+        let fd = host.create_inotify(crate::emu::device::IN_NONBLOCK);
+
+        // A zero mask or a bit outside the kernel set is EINVAL before the descriptor is even inspected.
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "witness"), 0, 0, 0, 0])
+        );
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "witness"), 0x80_0000, 0, 0, 0])
+        );
+        // A dead descriptor is EBADF, and a descriptor that is not an instance is EINVAL.
+        assert_eq!(
+            (-EBADF) as u64,
+            call(&mut machine, &mut host, &mut state, [999, path(&mut machine, "witness"), 1, 0, 0, 0])
+        );
+        let file = host.openat(-100, "witness", 0);
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, [file as u64, path(&mut machine, "witness"), 1, 0, 0, 0])
+        );
+        // IN_MASK_ADD and IN_MASK_CREATE together are EINVAL.
+        let combined = crate::emu::device::IN_MASK_ADD | crate::emu::device::IN_MASK_CREATE;
+        assert_eq!(
+            (-EINVAL) as u64,
+            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "witness"), combined as u64, 0, 0, 0])
+        );
+        // An unreadable path is EFAULT and an unknown path is ENOENT.
+        assert_eq!(
+            (-EFAULT) as u64,
+            call(&mut machine, &mut host, &mut state, [fd as u64, 0x2ff1, 1, 0, 0, 0])
+        );
+        assert_eq!(
+            (-ENOENT) as u64,
+            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "missing"), 1, 0, 0, 0])
+        );
+
+        // The first watch is descriptor 1, and a repeat returns the same descriptor.
+        assert_eq!(
+            1,
+            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "witness"), 1, 0, 0, 0]),
+            "the first watch descriptor is 1"
+        );
+        assert_eq!(
+            1,
+            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "witness"), 2, 0, 0, 0]),
+            "a repeat watch returns the same descriptor"
+        );
+        // IN_MASK_CREATE refuses a watch that already exists.
+        assert_eq!(
+            (-EEXIST) as u64,
+            call(&mut machine, &mut host, &mut state, [
+                fd as u64,
+                path(&mut machine, "witness"),
+                (crate::emu::device::IN_MASK_CREATE | 1) as u64,
+                0,
+                0,
+                0
+            ])
+        );
+        // The watch table is bounded: one watch is already registered, so 255 more fill it and the next is ENOSPC.
+        for index in 0..crate::emu::device::MAX_INOTIFY_WATCHES - 1 {
+            let name = format!("witness-{index}");
+            host.files.insert(name.clone(), b"x".to_vec());
+            let watch = call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, &name), 1, 0, 0, 0]);
+            assert!(watch > 0, "watch {index} is allocated");
+        }
+        host.files.insert("overflow".to_string(), b"x".to_vec());
+        assert_eq!(
+            (-ENOSPC) as u64,
+            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "overflow"), 1, 0, 0, 0])
+        );
+    }
+
+    #[test]
+    fn inotify_reports_the_events_the_guest_operations_can_prove() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        host.files.insert("witness".to_string(), b"abcd".to_vec());
+        let fd = host.create_inotify(crate::emu::device::IN_NONBLOCK);
+        machine.mem.initialize(0x3000, b"witness").unwrap();
+        machine.mem.write_u8(0x3000 + 7, 0).unwrap();
+        assert_eq!(
+            1,
+            add_watch_request(&mut machine, &mut host, fd as u64, 0x3000, crate::emu::device::IN_ALL_EVENTS),
+            "the watch is registered"
+        );
+
+        // Open, read, write, and close arrive in the order the guest performed them.
+        let file = host.openat(-100, "witness", 0);
+        assert!(file > 2, "the watched file opens");
+        let mut contents = [0u8; 4];
+        assert_eq!(4, host.read(file as u64, &mut contents));
+        assert_eq!(b"abcd", &contents[..]);
+        assert_eq!(1, host.write(file as u64, b"xy"));
+        assert_eq!(0, host.close(file as u64));
+
+        let mut queue = [0u8; 64];
+        assert_eq!(64, host.inotify_read(fd as u64, &mut queue), "four events of sixteen bytes");
+        let expected: [(i32, u32); 4] = [
+            (1, crate::emu::device::IN_OPEN),
+            (1, crate::emu::device::IN_ACCESS),
+            (1, crate::emu::device::IN_MODIFY),
+            (1, crate::emu::device::IN_CLOSE_NOWRITE),
+        ];
+        for (index, (wd, mask)) in expected.into_iter().enumerate() {
+            let offset = index * 16;
+            assert_eq!(wd, i32::from_le_bytes(queue[offset..offset + 4].try_into().unwrap()));
+            assert_eq!(mask, u32::from_le_bytes(queue[offset + 4..offset + 8].try_into().unwrap()));
+            assert_eq!(0, u32::from_le_bytes(queue[offset + 8..offset + 12].try_into().unwrap()), "the cookie is zero");
+            assert_eq!(0, u32::from_le_bytes(queue[offset + 12..offset + 16].try_into().unwrap()), "the name is empty");
+        }
+        assert!(!host.poll_ready(fd as u64).expect("the queue answers"), "the queue drained");
+
+        // A buffer too small for the first record is EINVAL, exactly as the kernel's get_one_event answers.
+        host.openat(-100, "witness", 0);
+        let mut small = [0u8; 8];
+        assert_eq!((-EINVAL) as i64, host.inotify_read(fd as u64, &mut small));
+
+        // Removing a watch queues its IN_IGNORED event behind the still-unread open event, and a second
+        // removal is EINVAL.
+        assert_eq!(0, remove_inotify_watch(&host.devices, &mut host.inotifys, fd as u64, 1));
+        let mut queue = [0u8; 32];
+        assert_eq!(32, host.inotify_read(fd as u64, &mut queue), "the open event and its IN_IGNORED");
+        assert_eq!(
+            crate::emu::device::IN_OPEN,
+            u32::from_le_bytes(queue[4..8].try_into().unwrap())
+        );
+        assert_eq!(
+            crate::emu::device::IN_IGNORED,
+            u32::from_le_bytes(queue[20..24].try_into().unwrap())
+        );
+        assert_eq!(
+            (-EINVAL) as i64,
+            remove_inotify_watch(&host.devices, &mut host.inotifys, fd as u64, 1)
+        );
+    }
+
+    #[test]
+    fn inotify_mask_add_and_mask_create_update_one_watch() {
+        let mut host = MemoryHost::new();
+        host.files.insert("witness".to_string(), b"abcd".to_vec());
+        let fd = host.create_inotify(crate::emu::device::IN_NONBLOCK);
+        let add = |host: &mut MemoryHost, mask: u32| -> i64 { host.inotify_add_watch(fd as u64, "witness", mask) };
+
+        assert_eq!(1, add(&mut host, crate::emu::device::IN_OPEN));
+        assert_eq!((-EEXIST) as i64, add(&mut host, crate::emu::device::IN_MASK_CREATE | crate::emu::device::IN_OPEN));
+        // IN_MASK_ADD extends the mask of the same descriptor instead of creating a second watch.
+        assert_eq!(1, add(&mut host, crate::emu::device::IN_MASK_ADD | crate::emu::device::IN_ACCESS));
+
+        let file = host.openat(-100, "witness", 0);
+        host.read(file as u64, &mut [0u8; 4]);
+        let mut queue = [0u8; 32];
+        assert_eq!(32, host.inotify_read(fd as u64, &mut queue), "the open and the read are both reported");
+        assert_eq!(
+            crate::emu::device::IN_OPEN,
+            u32::from_le_bytes(queue[4..8].try_into().unwrap())
+        );
+        assert_eq!(
+            crate::emu::device::IN_ACCESS,
+            u32::from_le_bytes(queue[20..24].try_into().unwrap())
+        );
+    }
+
+    #[test]
+    fn inotify_oneshot_reports_once_and_removes_the_watch() {
+        let mut host = MemoryHost::new();
+        host.files.insert("witness".to_string(), b"abcd".to_vec());
+        let fd = host.create_inotify(crate::emu::device::IN_NONBLOCK);
+        let mask = crate::emu::device::IN_ONESHOT | crate::emu::device::IN_OPEN;
+        assert_eq!(1, host.inotify_add_watch(fd as u64, "witness", mask));
+
+        let file = host.openat(-100, "witness", 0);
+        let mut queue = [0u8; 32];
+        assert_eq!(32, host.inotify_read(fd as u64, &mut queue), "the open event and its IN_IGNORED");
+        assert_eq!(
+            crate::emu::device::IN_OPEN,
+            u32::from_le_bytes(queue[4..8].try_into().unwrap())
+        );
+        assert_eq!(
+            crate::emu::device::IN_IGNORED,
+            u32::from_le_bytes(queue[20..24].try_into().unwrap())
+        );
+        assert_eq!(0, host.close(file as u64));
+
+        // The watch is gone, so a new one is descriptor 2 and the queue stays empty for the close.
+        assert_eq!(2, host.inotify_add_watch(fd as u64, "witness", crate::emu::device::IN_CLOSE_NOWRITE));
+        let mut buffer = [0u8; 16];
+        assert_eq!((-EAGAIN) as i64, host.inotify_read(fd as u64, &mut buffer));
     }
 
     #[test]

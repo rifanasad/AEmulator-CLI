@@ -513,6 +513,8 @@ pub const ASHMEM_PATH: &str = "/dev/ashmem";
 /// and an operation that would block the counter is `EAGAIN`.
 const EINVAL: i64 = 22;
 const EAGAIN: i64 = 11;
+const EEXIST: i64 = 17;
+const ENOSPC: i64 = 28;
 
 /// The `eventfd` node has no path: a guest creates it with the `eventfd2` syscall and reads or writes its 8-byte
 /// counter through the descriptor, exactly like the kernel anonymous inode named `[eventfd]`.
@@ -582,6 +584,7 @@ pub enum DeviceKind {
     Binder,
     EventFd,
     Epoll,
+    Inotify,
 }
 
 impl DeviceKind {
@@ -595,6 +598,16 @@ impl DeviceKind {
             ASHMEM_PATH => Some(Self::Ashmem),
             BINDER_PATH => Some(Self::Binder),
             _ => None,
+        }
+    }
+
+    /// The identity this virtual device path answers for an inotify watch. The kernel watches an inode, and a
+    /// virtual node has no host inode, so the pair names the kind the guest opened and stays stable between the
+    /// watch and the descriptor that later matches it.
+    pub const fn identity(self) -> FileIdentity {
+        FileIdentity {
+            dev: INOTIFY_DEVICE_DEV,
+            ino: self as u64 + 1,
         }
     }
 }
@@ -942,6 +955,335 @@ impl EpollState {
     }
 }
 
+/// The inotify flag set from `include/uapi/linux/inotify.h`. The twelve event bits are what a guest watches for,
+/// the three kernel-only bits are reported but never something a guest asks for, and the seven high bits change how
+/// a watch is created, delivered, or removed.
+pub const IN_ACCESS: u32 = 0x0000_0001;
+pub const IN_MODIFY: u32 = 0x0000_0002;
+pub const IN_ATTRIB: u32 = 0x0000_0004;
+pub const IN_CLOSE_WRITE: u32 = 0x0000_0008;
+pub const IN_CLOSE_NOWRITE: u32 = 0x0000_0010;
+pub const IN_OPEN: u32 = 0x0000_0020;
+pub const IN_MOVED_FROM: u32 = 0x0000_0040;
+pub const IN_MOVED_TO: u32 = 0x0000_0080;
+pub const IN_CREATE: u32 = 0x0000_0100;
+pub const IN_DELETE: u32 = 0x0000_0200;
+pub const IN_DELETE_SELF: u32 = 0x0000_0400;
+pub const IN_MOVE_SELF: u32 = 0x0000_0800;
+pub const IN_ALL_EVENTS: u32 = 0x0000_0fff;
+pub const IN_UNMOUNT: u32 = 0x0000_2000;
+pub const IN_Q_OVERFLOW: u32 = 0x0000_4000;
+pub const IN_IGNORED: u32 = 0x0000_8000;
+pub const IN_ONLYDIR: u32 = 0x0100_0000;
+pub const IN_DONT_FOLLOW: u32 = 0x0200_0000;
+pub const IN_EXCL_UNLINK: u32 = 0x0400_0000;
+pub const IN_MASK_CREATE: u32 = 0x1000_0000;
+pub const IN_MASK_ADD: u32 = 0x2000_0000;
+pub const IN_ISDIR: u32 = 0x4000_0000;
+pub const IN_ONESHOT: u32 = 0x8000_0000;
+/// The complete bit set `inotify_add_watch` accepts, matching the kernel's `ALL_INOTIFY_BITS` of 22 bits.
+pub const INOTIFY_ALL_BITS: u32 = IN_ALL_EVENTS
+    | IN_UNMOUNT
+    | IN_Q_OVERFLOW
+    | IN_IGNORED
+    | IN_ONLYDIR
+    | IN_DONT_FOLLOW
+    | IN_EXCL_UNLINK
+    | IN_MASK_CREATE
+    | IN_MASK_ADD
+    | IN_ISDIR
+    | IN_ONESHOT;
+
+/// `IN_CLOEXEC` shares its value with `O_CLOEXEC` and `IN_NONBLOCK` with `O_NONBLOCK`, and `do_inotify_init` refuses
+/// every other bit. A blocking instance is refused here because the bounded surface cannot park a guest thread, the
+/// same decision the `eventfd2` surface takes for a blocking counter.
+pub const IN_CLOEXEC: u64 = 0x80000;
+pub const IN_NONBLOCK: u64 = 0x800;
+const INOTIFY_FLAGS_SET: u64 = IN_CLOEXEC | IN_NONBLOCK;
+
+/// The outcome of validating an `inotify_init1` request against the kernel's `do_inotify_init`.
+pub enum InotifyRequest {
+    Accepted,
+    UnknownFlags,
+    BlockingUnsupported,
+}
+
+pub fn inotify_request(flags: u64) -> InotifyRequest {
+    if flags & !INOTIFY_FLAGS_SET != 0 {
+        return InotifyRequest::UnknownFlags;
+    }
+    if flags & IN_NONBLOCK == 0 {
+        return InotifyRequest::BlockingUnsupported;
+    }
+    InotifyRequest::Accepted
+}
+
+/// The mask bits `inotify_add_watch` accepts: a bit outside `INOTIFY_ALL_BITS` is `EINVAL`, and a mask with no bit
+/// set is `EINVAL` for the same reason the kernel gives it, because such a watch could never fire.
+pub fn inotify_mask_error(mask: u32) -> std::result::Result<(), i64> {
+    if mask == 0 || mask & !INOTIFY_ALL_BITS != 0 {
+        return Err(-EINVAL);
+    }
+    Ok(())
+}
+
+/// The AArch64 layout of `struct inotify_event`: `wd` at 0, `mask` at 4, `cookie` at 8, and the record's own `len`
+/// at 12, followed by the name padded to a multiple of the header.
+pub const INOTIFY_EVENT_BYTES: usize = 16;
+/// Bounded watch and queue limits standing in for the kernel's `max_user_watches` and `max_queued_events`.
+pub const MAX_INOTIFY_WATCHES: usize = 256;
+pub const MAX_INOTIFY_QUEUED_EVENTS: usize = 1024;
+/// The device the virtual device paths live on for inotify purposes. A virtual node has no host inode, so the pair
+/// names the kind the guest opened and stays stable across a watch and the descriptor that later matches it.
+const INOTIFY_DEVICE_DEV: u64 = 0x0000_AE00_0000;
+
+/// The identity a host file or virtual device path answers for an inotify watch. The kernel watches an inode, so
+/// this pair is what a later `open`, `read`, `write`, or `close` on the same file is matched against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FileIdentity {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+/// One registered watch: the identity it was taken on, the mask after the flag bits are kept, and whether a
+/// delivered event removes it the way `IN_ONESHOT` does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InotifyWatch {
+    identity: FileIdentity,
+    mask: u32,
+    oneshot: bool,
+}
+
+impl InotifyWatch {
+    pub const fn identity(&self) -> FileIdentity {
+        self.identity
+    }
+
+    pub const fn mask(&self) -> u32 {
+        self.mask
+    }
+
+    pub const fn oneshot(&self) -> bool {
+        self.oneshot
+    }
+}
+
+/// One queued event. `name` is empty for every event this surface generates; the field exists because the wire
+/// format carries it and a padded name changes the record size the kernel checks before copying.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InotifyEvent {
+    pub wd: i32,
+    pub mask: u32,
+    pub cookie: u32,
+    pub name: String,
+}
+
+impl InotifyEvent {
+    /// The bytes a name occupies once it is padded to a multiple of the header plus its terminator, exactly as the
+    /// kernel's `round_event_name_len` rounds it.
+    pub const fn wire_len(name_len: usize) -> usize {
+        if name_len == 0 {
+            0
+        } else {
+            (name_len + 1 + INOTIFY_EVENT_BYTES - 1) / INOTIFY_EVENT_BYTES * INOTIFY_EVENT_BYTES
+        }
+    }
+
+    /// The bytes this record occupies, including its padded name.
+    pub fn bytes(&self) -> usize {
+        INOTIFY_EVENT_BYTES + Self::wire_len(self.name.len())
+    }
+}
+
+/// One `inotify` instance: its watch table keyed by watch descriptor, its event queue in delivery order, and the
+/// cyclic watch descriptor cursor. State lives beside the descriptor lease on the host, so it is host state and not
+/// part of the snapshot, exactly like the `eventfd` counter.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InotifyState {
+    watches: std::collections::BTreeMap<u32, InotifyWatch>,
+    events: std::collections::VecDeque<InotifyEvent>,
+    next_wd: u32,
+    overflow_queued: bool,
+}
+
+impl InotifyState {
+    pub fn new() -> Self {
+        Self {
+            watches: std::collections::BTreeMap::new(),
+            events: std::collections::VecDeque::new(),
+            next_wd: 1,
+            overflow_queued: false,
+        }
+    }
+
+    pub fn watch_count(&self) -> usize {
+        self.watches.len()
+    }
+
+    pub fn watch(&self, wd: u32) -> Option<&InotifyWatch> {
+        self.watches.get(&wd)
+    }
+
+    /// True when the queue holds at least one event, which is what `inotify_poll` reports as `EPOLLIN`.
+    pub fn has_pending(&self) -> bool {
+        !self.events.is_empty()
+    }
+
+    /// The bytes a read would deliver, which is what the kernel's `FIONREAD` answer sums.
+    pub fn queued_bytes(&self) -> usize {
+        self.events.iter().map(InotifyEvent::bytes).sum()
+    }
+
+    /// Records one watch request, following `inotify_update_existing_watch` and `inotify_new_watch`: an existing
+    /// watch is replaced, or extended when `IN_MASK_ADD` is set, and `IN_MASK_CREATE` refuses it with `EEXIST`.
+    pub fn add_watch(&mut self, identity: FileIdentity, mask: u32) -> std::result::Result<u32, i64> {
+        let existing = self
+            .watches
+            .iter()
+            .find(|(_, watch)| watch.identity == identity)
+            .map(|(wd, _)| *wd);
+        if let Some(wd) = existing {
+            if mask & IN_MASK_CREATE != 0 {
+                return Err(-EEXIST);
+            }
+            let watch = self.watches.get_mut(&wd).expect("that watch descriptor was found above");
+            if mask & IN_MASK_ADD != 0 {
+                watch.mask |= mask & INOTIFY_ALL_BITS;
+            } else {
+                watch.mask = mask & INOTIFY_ALL_BITS;
+            }
+            if mask & IN_ONESHOT != 0 {
+                watch.oneshot = true;
+            }
+            return Ok(wd);
+        }
+        if self.watches.len() >= MAX_INOTIFY_WATCHES {
+            return Err(-ENOSPC);
+        }
+        let wd = self.allocate_wd().ok_or(-ENOSPC)?;
+        self.watches.insert(
+            wd,
+            InotifyWatch {
+                identity,
+                mask: mask & INOTIFY_ALL_BITS,
+                oneshot: mask & IN_ONESHOT != 0,
+            },
+        );
+        Ok(wd)
+    }
+
+    /// Removes one watch and queues its `IN_IGNORED` event, exactly as `fsnotify_destroy_mark` reaches
+    /// `inotify_ignored_and_remove_idr`.
+    pub fn remove_watch(&mut self, wd: u32) -> bool {
+        if self.watches.remove(&wd).is_none() {
+            return false;
+        }
+        self.push_event(InotifyEvent {
+            wd: wd as i32,
+            mask: IN_IGNORED,
+            cookie: 0,
+            name: String::new(),
+        });
+        true
+    }
+
+    /// Delivers one event to every watch on this identity, following `inotify_handle_inode_event`: only watches
+    /// asking for the event see it, and an `IN_ONESHOT` watch is removed after its delivery and reports `IN_IGNORED`
+    /// behind it.
+    pub fn notify(&mut self, identity: FileIdentity, mask: u32, name: &str) {
+        let deliveries: Vec<(u32, u32)> = self
+            .watches
+            .iter()
+            .filter(|(_, watch)| watch.identity == identity && watch.mask & mask != 0)
+            .map(|(wd, _)| (*wd, mask & (IN_ALL_EVENTS | IN_ISDIR)))
+            .collect();
+        for (wd, event_mask) in deliveries {
+            self.push_event(InotifyEvent {
+                wd: wd as i32,
+                mask: event_mask,
+                cookie: 0,
+                name: name.to_string(),
+            });
+            if self.watches.get(&wd).is_some_and(|watch| watch.oneshot) {
+                self.remove_watch(wd);
+            }
+        }
+    }
+
+    /// Copies queued events into the guest buffer, following `inotify_read`: an empty queue is `EAGAIN` because this
+    /// surface only creates non-blocking instances, the first record that does not fit stops the copy with `EINVAL`,
+    /// and a copy that already delivered something returns the bytes it delivered.
+    pub fn read(&mut self, output: &mut [u8]) -> i64 {
+        if self.events.is_empty() {
+            return -EAGAIN;
+        }
+        let mut done = 0usize;
+        while let Some(event) = self.events.front() {
+            let size = INOTIFY_EVENT_BYTES + InotifyEvent::wire_len(event.name.len());
+            if size > output.len() - done {
+                break;
+            }
+            let event = self.events.pop_front().expect("the front event is above");
+            write_event_record(output, done, &event);
+            done += size;
+        }
+        if self.events.is_empty() {
+            self.overflow_queued = false;
+        }
+        if done > 0 {
+            done as i64
+        } else {
+            -EINVAL
+        }
+    }
+
+    /// The next free watch descriptor, starting at one and wrapping cyclically through `i32::MAX` like the kernel's
+    /// `idr_alloc_cyclic`. A full descriptor space is `ENOSPC`.
+    fn allocate_wd(&mut self) -> Option<u32> {
+        let span = i32::MAX as u32;
+        for offset in 0..span {
+            let candidate = 1 + (self.next_wd.wrapping_sub(1) + offset) % span;
+            if !self.watches.contains_key(&candidate) {
+                self.next_wd = candidate % span + 1;
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    /// Queues one event. A queue at its bound drops the event and carries a single `IN_Q_OVERFLOW` for the guest
+    /// until the queue drains, which is the bounded form of the kernel's overflow event.
+    fn push_event(&mut self, event: InotifyEvent) {
+        if self.events.len() >= MAX_INOTIFY_QUEUED_EVENTS {
+            if !self.overflow_queued {
+                self.overflow_queued = true;
+                self.events.push_back(InotifyEvent {
+                    wd: -1,
+                    mask: IN_Q_OVERFLOW,
+                    cookie: 0,
+                    name: String::new(),
+                });
+            }
+            return;
+        }
+        self.events.push_back(event);
+    }
+}
+
+/// Writes one event record into the buffer: the four little-endian header words, then the name and its zero pad.
+fn write_event_record(output: &mut [u8], offset: usize, event: &InotifyEvent) {
+    let name = event.name.as_bytes();
+    let len = InotifyEvent::wire_len(name.len());
+    output[offset..offset + 4].copy_from_slice(&event.wd.to_le_bytes());
+    output[offset + 4..offset + 8].copy_from_slice(&event.mask.to_le_bytes());
+    output[offset + 8..offset + 12].copy_from_slice(&event.cookie.to_le_bytes());
+    output[offset + 12..offset + 16].copy_from_slice(&(len as u32).to_le_bytes());
+    output[offset + INOTIFY_EVENT_BYTES..offset + INOTIFY_EVENT_BYTES + name.len()].copy_from_slice(name);
+    for byte in &mut output[offset + INOTIFY_EVENT_BYTES + name.len()..offset + INOTIFY_EVENT_BYTES + len] {
+        *byte = 0;
+    }
+}
+
 /// A bounded ashmem region. This is the metadata/ABI surface for the E6 device bus; the shared-live mmap and data
 /// transfer paths are deferred. The region carries no page backing, so `size` and `prot_mask` are descriptive
 /// values only. Names are stored without their NUL terminator and bounded by `ASHMEM_NAME_LEN`.
@@ -1166,6 +1508,8 @@ impl Devices {
                 }
             }
             DeviceKind::Binder => EPOLLERR, // the ioctl-only node has no stream data path at all
+            // The host answers an inotify descriptor from its own queue, so this arm is never reached.
+            DeviceKind::Inotify => 0,
             DeviceKind::EventFd | DeviceKind::Epoll => 0, // answered by the host or never ready
         }
     }
@@ -1210,6 +1554,7 @@ impl Devices {
             DeviceKind::Binder => bail("binder device is ioctl-only in the bounded E7 surface"),
             DeviceKind::EventFd => bail("an eventfd descriptor is served by its host counter, not the device bus"),
             DeviceKind::Epoll => bail("an epoll instance has no read or write data path"),
+            DeviceKind::Inotify => bail("an inotify instance is served by its host queue, not the device bus"),
             DeviceKind::Console => {
                 self.console.write(bytes)?;
                 Ok(Transfer {
@@ -1237,6 +1582,7 @@ impl Devices {
             DeviceKind::Binder => bail("binder device is ioctl-only in the bounded E7 surface"),
             DeviceKind::EventFd => bail("an eventfd descriptor is served by its host counter, not the device bus"),
             DeviceKind::Epoll => bail("an epoll instance has no read or write data path"),
+            DeviceKind::Inotify => bail("an inotify instance is served by its host queue, not the device bus"),
             DeviceKind::Ashmem => {
                 let count = self.ashmem_region(entry.region().unwrap_or(0)).read_into(entry.offset, output)?;
                 let offset = Self::advanced_offset(entry.offset, count)?;
