@@ -15,14 +15,12 @@ use aemu_cli::emu::device::{
     BINDER_CLOSE, BINDER_DRAIN_DEATHS, BINDER_DRAIN_INCOMING, BINDER_DRAIN_REPLIES, BINDER_LINK_TO_DEATH, BINDER_LOOKUP, BINDER_PATH,
     BINDER_REGISTER, BINDER_REPLY, BINDER_TRANSACT,
 };
-use aemu_cli::emu::device::{
-    IN_ACCESS, IN_CLOSE_NOWRITE, IN_IGNORED, IN_MODIFY, IN_NONBLOCK, IN_OPEN, IN_CLOEXEC, INOTIFY_EVENT_BYTES,
-};
 use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
+use aemu_cli::emu::device::{INOTIFY_EVENT_BYTES, IN_ACCESS, IN_CLOEXEC, IN_CLOSE_NOWRITE, IN_IGNORED, IN_MODIFY, IN_NONBLOCK, IN_OPEN};
 use aemu_cli::emu::linux::{
-    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_EPOLL_CREATE1, NR_EPOLL_CTL, NR_EPOLL_PWAIT, NR_FSTAT, NR_IOCTL,
-    NR_INOTIFY_ADD_WATCH, NR_INOTIFY_INIT1, NR_INOTIFY_RM_WATCH, NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV,
-    NR_WRITE, NR_WRITEV,
+    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_EPOLL_CREATE1, NR_EPOLL_CTL, NR_EPOLL_PWAIT, NR_FSTAT,
+    NR_INOTIFY_ADD_WATCH, NR_INOTIFY_INIT1, NR_INOTIFY_RM_WATCH, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT, NR_PREAD64, NR_READ,
+    NR_READV, NR_WRITE, NR_WRITEV,
 };
 use aemu_cli::emu::machine::Machine;
 use aemu_cli::emu::memory::{Memory, EXEC, READ, WRITE};
@@ -2127,10 +2125,26 @@ fn inotify_reports_guest_file_events_through_the_syscall_abi() {
     let expected = [IN_OPEN, IN_ACCESS, IN_MODIFY, IN_CLOSE_NOWRITE];
     for (index, mask) in expected.into_iter().enumerate() {
         let offset = index * INOTIFY_EVENT_BYTES;
-        assert_eq!(1, i32::from_le_bytes(events[offset..offset + 4].try_into().unwrap()), "record {index} descriptor");
-        assert_eq!(mask, u32::from_le_bytes(events[offset + 4..offset + 8].try_into().unwrap()), "record {index} mask");
-        assert_eq!(0, u32::from_le_bytes(events[offset + 8..offset + 12].try_into().unwrap()), "record {index} cookie");
-        assert_eq!(0, u32::from_le_bytes(events[offset + 12..offset + 16].try_into().unwrap()), "record {index} length");
+        assert_eq!(
+            1,
+            i32::from_le_bytes(events[offset..offset + 4].try_into().unwrap()),
+            "record {index} descriptor"
+        );
+        assert_eq!(
+            mask,
+            u32::from_le_bytes(events[offset + 4..offset + 8].try_into().unwrap()),
+            "record {index} mask"
+        );
+        assert_eq!(
+            0,
+            u32::from_le_bytes(events[offset + 8..offset + 12].try_into().unwrap()),
+            "record {index} cookie"
+        );
+        assert_eq!(
+            0,
+            u32::from_le_bytes(events[offset + 12..offset + 16].try_into().unwrap()),
+            "record {index} length"
+        );
     }
 
     // Removing the watch queues its IN_IGNORED record, and a second removal is EINVAL.

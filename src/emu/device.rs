@@ -1137,11 +1137,7 @@ impl InotifyState {
     /// Records one watch request, following `inotify_update_existing_watch` and `inotify_new_watch`: an existing
     /// watch is replaced, or extended when `IN_MASK_ADD` is set, and `IN_MASK_CREATE` refuses it with `EEXIST`.
     pub fn add_watch(&mut self, identity: FileIdentity, mask: u32) -> std::result::Result<u32, i64> {
-        let existing = self
-            .watches
-            .iter()
-            .find(|(_, watch)| watch.identity == identity)
-            .map(|(wd, _)| *wd);
+        let existing = self.watches.iter().find(|(_, watch)| watch.identity == identity).map(|(wd, _)| *wd);
         if let Some(wd) = existing {
             if mask & IN_MASK_CREATE != 0 {
                 return Err(-EEXIST);

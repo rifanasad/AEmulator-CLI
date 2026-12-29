@@ -2767,10 +2767,7 @@ fn memory_path_identity(
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    Ok(crate::emu::device::FileIdentity {
-        dev: 0,
-        ino: hash.max(1),
-    })
+    Ok(crate::emu::device::FileIdentity { dev: 0, ino: hash.max(1) })
 }
 
 /// Adds one watch on a guest path, following `SYSCALL_DEFINE3(inotify_add_watch)`: the descriptor must be an
@@ -4805,7 +4802,10 @@ mod tests {
         assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x1));
         assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x800_0000));
         // The bounded surface refuses a blocking instance because it cannot park a guest thread.
-        assert_eq!((-EOPNOTSUPP) as u64, call(&mut machine, &mut host, &mut state, crate::emu::device::IN_CLOEXEC));
+        assert_eq!(
+            (-EOPNOTSUPP) as u64,
+            call(&mut machine, &mut host, &mut state, crate::emu::device::IN_CLOEXEC)
+        );
         let fd = call(&mut machine, &mut host, &mut state, accepted);
         assert!(fd > 2, "the inotify descriptor takes a free number");
 
@@ -4872,27 +4872,52 @@ mod tests {
         // A zero mask or a bit outside the kernel set is EINVAL before the descriptor is even inspected.
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "witness"), 0, 0, 0, 0])
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [fd as u64, path(&mut machine, "witness"), 0, 0, 0, 0]
+            )
         );
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "witness"), 0x80_0000, 0, 0, 0])
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [fd as u64, path(&mut machine, "witness"), 0x80_0000, 0, 0, 0]
+            )
         );
         // A dead descriptor is EBADF, and a descriptor that is not an instance is EINVAL.
         assert_eq!(
             (-EBADF) as u64,
-            call(&mut machine, &mut host, &mut state, [999, path(&mut machine, "witness"), 1, 0, 0, 0])
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [999, path(&mut machine, "witness"), 1, 0, 0, 0]
+            )
         );
         let file = host.openat(-100, "witness", 0);
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, [file as u64, path(&mut machine, "witness"), 1, 0, 0, 0])
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [file as u64, path(&mut machine, "witness"), 1, 0, 0, 0]
+            )
         );
         // IN_MASK_ADD and IN_MASK_CREATE together are EINVAL.
         let combined = crate::emu::device::IN_MASK_ADD | crate::emu::device::IN_MASK_CREATE;
         assert_eq!(
             (-EINVAL) as u64,
-            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "witness"), combined as u64, 0, 0, 0])
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [fd as u64, path(&mut machine, "witness"), combined as u64, 0, 0, 0]
+            )
         );
         // An unreadable path is EFAULT and an unknown path is ENOENT.
         assert_eq!(
@@ -4901,43 +4926,73 @@ mod tests {
         );
         assert_eq!(
             (-ENOENT) as u64,
-            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "missing"), 1, 0, 0, 0])
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [fd as u64, path(&mut machine, "missing"), 1, 0, 0, 0]
+            )
         );
 
         // The first watch is descriptor 1, and a repeat returns the same descriptor.
         assert_eq!(
             1,
-            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "witness"), 1, 0, 0, 0]),
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [fd as u64, path(&mut machine, "witness"), 1, 0, 0, 0]
+            ),
             "the first watch descriptor is 1"
         );
         assert_eq!(
             1,
-            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "witness"), 2, 0, 0, 0]),
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [fd as u64, path(&mut machine, "witness"), 2, 0, 0, 0]
+            ),
             "a repeat watch returns the same descriptor"
         );
         // IN_MASK_CREATE refuses a watch that already exists.
         assert_eq!(
             (-EEXIST) as u64,
-            call(&mut machine, &mut host, &mut state, [
-                fd as u64,
-                path(&mut machine, "witness"),
-                (crate::emu::device::IN_MASK_CREATE | 1) as u64,
-                0,
-                0,
-                0
-            ])
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [
+                    fd as u64,
+                    path(&mut machine, "witness"),
+                    (crate::emu::device::IN_MASK_CREATE | 1) as u64,
+                    0,
+                    0,
+                    0
+                ]
+            )
         );
         // The watch table is bounded: one watch is already registered, so 255 more fill it and the next is ENOSPC.
         for index in 0..crate::emu::device::MAX_INOTIFY_WATCHES - 1 {
             let name = format!("witness-{index}");
             host.files.insert(name.clone(), b"x".to_vec());
-            let watch = call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, &name), 1, 0, 0, 0]);
+            let watch = call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [fd as u64, path(&mut machine, &name), 1, 0, 0, 0],
+            );
             assert!(watch > 0, "watch {index} is allocated");
         }
         host.files.insert("overflow".to_string(), b"x".to_vec());
         assert_eq!(
             (-ENOSPC) as u64,
-            call(&mut machine, &mut host, &mut state, [fd as u64, path(&mut machine, "overflow"), 1, 0, 0, 0])
+            call(
+                &mut machine,
+                &mut host,
+                &mut state,
+                [fd as u64, path(&mut machine, "overflow"), 1, 0, 0, 0]
+            )
         );
     }
 
@@ -4978,8 +5033,16 @@ mod tests {
             let offset = index * 16;
             assert_eq!(wd, i32::from_le_bytes(queue[offset..offset + 4].try_into().unwrap()));
             assert_eq!(mask, u32::from_le_bytes(queue[offset + 4..offset + 8].try_into().unwrap()));
-            assert_eq!(0, u32::from_le_bytes(queue[offset + 8..offset + 12].try_into().unwrap()), "the cookie is zero");
-            assert_eq!(0, u32::from_le_bytes(queue[offset + 12..offset + 16].try_into().unwrap()), "the name is empty");
+            assert_eq!(
+                0,
+                u32::from_le_bytes(queue[offset + 8..offset + 12].try_into().unwrap()),
+                "the cookie is zero"
+            );
+            assert_eq!(
+                0,
+                u32::from_le_bytes(queue[offset + 12..offset + 16].try_into().unwrap()),
+                "the name is empty"
+            );
         }
         assert!(!host.poll_ready(fd as u64).expect("the queue answers"), "the queue drained");
 
@@ -4993,10 +5056,7 @@ mod tests {
         assert_eq!(0, remove_inotify_watch(&host.devices, &mut host.inotifys, fd as u64, 1));
         let mut queue = [0u8; 32];
         assert_eq!(32, host.inotify_read(fd as u64, &mut queue), "the open event and its IN_IGNORED");
-        assert_eq!(
-            crate::emu::device::IN_OPEN,
-            u32::from_le_bytes(queue[4..8].try_into().unwrap())
-        );
+        assert_eq!(crate::emu::device::IN_OPEN, u32::from_le_bytes(queue[4..8].try_into().unwrap()));
         assert_eq!(
             crate::emu::device::IN_IGNORED,
             u32::from_le_bytes(queue[20..24].try_into().unwrap())
@@ -5015,22 +5075,23 @@ mod tests {
         let add = |host: &mut MemoryHost, mask: u32| -> i64 { host.inotify_add_watch(fd as u64, "witness", mask) };
 
         assert_eq!(1, add(&mut host, crate::emu::device::IN_OPEN));
-        assert_eq!((-EEXIST) as i64, add(&mut host, crate::emu::device::IN_MASK_CREATE | crate::emu::device::IN_OPEN));
+        assert_eq!(
+            (-EEXIST) as i64,
+            add(&mut host, crate::emu::device::IN_MASK_CREATE | crate::emu::device::IN_OPEN)
+        );
         // IN_MASK_ADD extends the mask of the same descriptor instead of creating a second watch.
         assert_eq!(1, add(&mut host, crate::emu::device::IN_MASK_ADD | crate::emu::device::IN_ACCESS));
 
         let file = host.openat(-100, "witness", 0);
         host.read(file as u64, &mut [0u8; 4]);
         let mut queue = [0u8; 32];
-        assert_eq!(32, host.inotify_read(fd as u64, &mut queue), "the open and the read are both reported");
         assert_eq!(
-            crate::emu::device::IN_OPEN,
-            u32::from_le_bytes(queue[4..8].try_into().unwrap())
+            32,
+            host.inotify_read(fd as u64, &mut queue),
+            "the open and the read are both reported"
         );
-        assert_eq!(
-            crate::emu::device::IN_ACCESS,
-            u32::from_le_bytes(queue[20..24].try_into().unwrap())
-        );
+        assert_eq!(crate::emu::device::IN_OPEN, u32::from_le_bytes(queue[4..8].try_into().unwrap()));
+        assert_eq!(crate::emu::device::IN_ACCESS, u32::from_le_bytes(queue[20..24].try_into().unwrap()));
     }
 
     #[test]
@@ -5044,10 +5105,7 @@ mod tests {
         let file = host.openat(-100, "witness", 0);
         let mut queue = [0u8; 32];
         assert_eq!(32, host.inotify_read(fd as u64, &mut queue), "the open event and its IN_IGNORED");
-        assert_eq!(
-            crate::emu::device::IN_OPEN,
-            u32::from_le_bytes(queue[4..8].try_into().unwrap())
-        );
+        assert_eq!(crate::emu::device::IN_OPEN, u32::from_le_bytes(queue[4..8].try_into().unwrap()));
         assert_eq!(
             crate::emu::device::IN_IGNORED,
             u32::from_le_bytes(queue[20..24].try_into().unwrap())
@@ -5055,7 +5113,10 @@ mod tests {
         assert_eq!(0, host.close(file as u64));
 
         // The watch is gone, so a new one is descriptor 2 and the queue stays empty for the close.
-        assert_eq!(2, host.inotify_add_watch(fd as u64, "witness", crate::emu::device::IN_CLOSE_NOWRITE));
+        assert_eq!(
+            2,
+            host.inotify_add_watch(fd as u64, "witness", crate::emu::device::IN_CLOSE_NOWRITE)
+        );
         let mut buffer = [0u8; 16];
         assert_eq!((-EAGAIN) as i64, host.inotify_read(fd as u64, &mut buffer));
     }
