@@ -47,10 +47,10 @@ pub const NR_CLOCK_GETTIME: u64 = 113;
 pub const NR_CLOCK_GETRES: u64 = 114;
 pub const NR_CLOCK_NANOSLEEP: u64 = 115;
 pub const NR_SCHED_YIELD: u64 = 124;
+pub const NR_SIGALTSTACK: u64 = 132;
 pub const NR_RT_SIGACTION: u64 = 134;
 pub const NR_RT_SIGPROCMASK: u64 = 135;
 pub const NR_PRCTL: u64 = 167;
-pub const NR_SIGALTSTACK: u64 = 131;
 pub const NR_GETPID: u64 = 172;
 pub const NR_GETTID: u64 = 178;
 pub const NR_BRK: u64 = 214;
@@ -3057,6 +3057,52 @@ mod tests {
         machine.regs.set_x(8, NR_GETPID);
         handle_syscall(&mut machine, &mut host, &mut state).unwrap();
         assert_eq!(1, machine.regs.x(0));
+    }
+
+    #[test]
+    fn syscall_numbers_match_the_aarch64_asm_generic_table() {
+        // Every number is read from include/uapi/asm-generic/unistd.h, because a guest issues these values directly.
+        assert_eq!(19, NR_EVENTFD2);
+        assert_eq!(20, NR_EPOLL_CREATE1);
+        assert_eq!(21, NR_EPOLL_CTL);
+        assert_eq!(22, NR_EPOLL_PWAIT);
+        assert_eq!(29, NR_IOCTL);
+        assert_eq!(56, NR_OPENAT);
+        assert_eq!(57, NR_CLOSE);
+        assert_eq!(62, NR_LSEEK);
+        assert_eq!(63, NR_READ);
+        assert_eq!(64, NR_WRITE);
+        assert_eq!(65, NR_READV);
+        assert_eq!(66, NR_WRITEV);
+        assert_eq!(67, NR_PREAD64);
+        assert_eq!(80, NR_FSTAT);
+        assert_eq!(93, NR_EXIT);
+        assert_eq!(94, NR_EXIT_GROUP);
+        assert_eq!(96, NR_SET_TID_ADDRESS);
+        assert_eq!(98, NR_FUTEX);
+        assert_eq!(99, NR_SET_ROBUST_LIST);
+        assert_eq!(101, NR_NANOSLEEP);
+        assert_eq!(113, NR_CLOCK_GETTIME);
+        assert_eq!(114, NR_CLOCK_GETRES);
+        assert_eq!(115, NR_CLOCK_NANOSLEEP);
+        assert_eq!(124, NR_SCHED_YIELD);
+        assert_eq!(132, NR_SIGALTSTACK);
+        assert_eq!(134, NR_RT_SIGACTION);
+        assert_eq!(135, NR_RT_SIGPROCMASK);
+        assert_eq!(160, NR_UNAME);
+        assert_eq!(165, NR_GETRUSAGE);
+        assert_eq!(167, NR_PRCTL);
+        assert_eq!(172, NR_GETPID);
+        assert_eq!(178, NR_GETTID);
+        assert_eq!(214, NR_BRK);
+        assert_eq!(215, NR_MUNMAP);
+        assert_eq!(220, NR_CLONE);
+        assert_eq!(222, NR_MMAP);
+        assert_eq!(226, NR_MPROTECT);
+        assert_eq!(233, NR_MADVISE);
+        assert_eq!(261, NR_PRLIMIT64);
+        assert_eq!(278, NR_GETRANDOM);
+        assert_eq!(293, NR_RSEQ);
     }
 
     #[test]
