@@ -286,6 +286,10 @@ akan menjadi kernel yang benar.
   `EPOLLONESHOT` dilucuti setelah dilaporkan dan di-arm ulang oleh `MOD`, dan `EPOLLET` dilayani sebagai query level.
   Snapshot versi 8 membawa interest list epoll, sedangkan counter eventfd hidup di host dan harus di-bind ulang saat
   restore; total test 272, binary 3.128.352 byte.
+  Audit nomor syscall hijau pada run **52590703480** (commit `5926a66`): setiap konstanta `__NR_*` yang
+  diimplementasikan kini diuji terhadap nilai di `include/uapi/asm-generic/unistd.h`, dan `sigaltstack` dikoreksi
+  dari `131` (slot `tgkill`) menjadi `132` sesuai ABI AArch64 sehingga guest yang mengirim nomor kernel sungguhan
+  mencapai handler-nya; total test 273, binary 3.128.352 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

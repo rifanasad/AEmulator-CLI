@@ -340,7 +340,11 @@ Readiness is reported only where it can be proven — the device bus masks, the 
 cursor, `EPOLLERR` for binder and for a write interest on ashmem — and host stdio is refused with `EPERM`;
 `EPOLLONESHOT` is disarmed once reported and re-armed by `MOD`, and `EPOLLET` is served as a level query. Snapshot
 version 8 carries the epoll interest lists, while the eventfd counter lives on the host and must be re-bound on
-restore.
+restore. A syscall-number audit is green in run
+[52590703480](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52590703480) at commit `5926a66`, bringing the
+suite to 273 tests: every implemented `__NR_*` constant is asserted against the values in
+`include/uapi/asm-generic/unistd.h`, and `sigaltstack` was corrected from `131` (the `tgkill` slot) to the kernel's
+`132` for AArch64, so a guest issuing the real ABI number now reaches the handler.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
