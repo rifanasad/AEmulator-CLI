@@ -4836,7 +4836,7 @@ mod tests {
 
         // A seek reports the unchanged position and an ioctl has no command for this descriptor.
         assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, 4, 0));
-        assert_eq!((-ENOTTY) as u64, ioctl(&mut machine, &mut host, &state, fd as u64, 0x5424, 0x4000));
+        assert_eq!((-ENOTTY) as i64, ioctl(&mut machine, &mut host, &state, fd as u64, 0x5424, 0x4000));
 
         // Writing an inotify descriptor is EINVAL because the kernel gives it no write operation.
         machine.regs.set_x(8, NR_WRITE);
@@ -4862,137 +4862,86 @@ mod tests {
             handle_syscall(machine, host, state).unwrap();
             machine.regs.x(0)
         };
-        let path = |machine: &mut Machine, text: &str| -> u64 {
+        let write_path = |machine: &mut Machine, text: &str| {
             machine.mem.initialize(0x3000, text.as_bytes()).unwrap();
             machine.mem.write_u8(0x3000 + text.len() as u64, 0).unwrap();
-            0x3000
         };
         let fd = host.create_inotify(crate::emu::device::IN_NONBLOCK);
 
         // A zero mask or a bit outside the kernel set is EINVAL before the descriptor is even inspected.
+        write_path(&mut machine, "witness");
         assert_eq!(
             (-EINVAL) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                [fd as u64, path(&mut machine, "witness"), 0, 0, 0, 0]
-            )
+            call(&mut machine, &mut host, &mut state, [fd as u64, 0x3000, 0, 0, 0, 0])
         );
         assert_eq!(
             (-EINVAL) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                [fd as u64, path(&mut machine, "witness"), 0x80_0000, 0, 0, 0]
-            )
+            call(&mut machine, &mut host, &mut state, [fd as u64, 0x3000, 0x80_0000, 0, 0, 0])
         );
         // A dead descriptor is EBADF, and a descriptor that is not an instance is EINVAL.
         assert_eq!(
             (-EBADF) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                [999, path(&mut machine, "witness"), 1, 0, 0, 0]
-            )
+            call(&mut machine, &mut host, &mut state, [999, 0x3000, 1, 0, 0, 0])
         );
         let file = host.openat(-100, "witness", 0);
         assert_eq!(
             (-EINVAL) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                [file as u64, path(&mut machine, "witness"), 1, 0, 0, 0]
-            )
+            call(&mut machine, &mut host, &mut state, [file as u64, 0x3000, 1, 0, 0, 0])
         );
         // IN_MASK_ADD and IN_MASK_CREATE together are EINVAL.
         let combined = crate::emu::device::IN_MASK_ADD | crate::emu::device::IN_MASK_CREATE;
         assert_eq!(
             (-EINVAL) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                [fd as u64, path(&mut machine, "witness"), combined as u64, 0, 0, 0]
-            )
+            call(&mut machine, &mut host, &mut state, [fd as u64, 0x3000, combined as u64, 0, 0, 0])
         );
         // An unreadable path is EFAULT and an unknown path is ENOENT.
         assert_eq!(
             (-EFAULT) as u64,
             call(&mut machine, &mut host, &mut state, [fd as u64, 0x2ff1, 1, 0, 0, 0])
         );
+        write_path(&mut machine, "missing");
         assert_eq!(
             (-ENOENT) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                [fd as u64, path(&mut machine, "missing"), 1, 0, 0, 0]
-            )
+            call(&mut machine, &mut host, &mut state, [fd as u64, 0x3000, 1, 0, 0, 0])
         );
 
         // The first watch is descriptor 1, and a repeat returns the same descriptor.
+        write_path(&mut machine, "witness");
         assert_eq!(
             1,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                [fd as u64, path(&mut machine, "witness"), 1, 0, 0, 0]
-            ),
+            call(&mut machine, &mut host, &mut state, [fd as u64, 0x3000, 1, 0, 0, 0]),
             "the first watch descriptor is 1"
         );
         assert_eq!(
             1,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                [fd as u64, path(&mut machine, "witness"), 2, 0, 0, 0]
-            ),
+            call(&mut machine, &mut host, &mut state, [fd as u64, 0x3000, 2, 0, 0, 0]),
             "a repeat watch returns the same descriptor"
         );
         // IN_MASK_CREATE refuses a watch that already exists.
         assert_eq!(
             (-EEXIST) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                [
-                    fd as u64,
-                    path(&mut machine, "witness"),
-                    (crate::emu::device::IN_MASK_CREATE | 1) as u64,
-                    0,
-                    0,
-                    0
-                ]
-            )
+            call(&mut machine, &mut host, &mut state, [
+                fd as u64,
+                0x3000,
+                (crate::emu::device::IN_MASK_CREATE | 1) as u64,
+                0,
+                0,
+                0
+            ])
         );
         // The watch table is bounded: one watch is already registered, so 255 more fill it and the next is ENOSPC.
         for index in 0..crate::emu::device::MAX_INOTIFY_WATCHES - 1 {
             let name = format!("witness-{index}");
             host.files.insert(name.clone(), b"x".to_vec());
-            let watch = call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                [fd as u64, path(&mut machine, &name), 1, 0, 0, 0],
-            );
+            write_path(&mut machine, &name);
+            let watch = call(&mut machine, &mut host, &mut state, [fd as u64, 0x3000, 1, 0, 0, 0]);
             assert!(watch > 0, "watch {index} is allocated");
         }
         host.files.insert("overflow".to_string(), b"x".to_vec());
+        write_path(&mut machine, "overflow");
         assert_eq!(
             (-ENOSPC) as u64,
-            call(
-                &mut machine,
-                &mut host,
-                &mut state,
-                [fd as u64, path(&mut machine, "overflow"), 1, 0, 0, 0]
-            )
+            call(&mut machine, &mut host, &mut state, [fd as u64, 0x3000, 1, 0, 0, 0])
         );
     }
 
@@ -5044,7 +4993,7 @@ mod tests {
                 "the name is empty"
             );
         }
-        assert!(!host.poll_ready(fd as u64).expect("the queue answers"), "the queue drained");
+        assert_eq!(0, host.poll_ready(fd as u64).expect("the queue answers"), "the queue drained");
 
         // A buffer too small for the first record is EINVAL, exactly as the kernel's get_one_event answers.
         host.openat(-100, "witness", 0);

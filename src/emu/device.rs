@@ -1081,11 +1081,11 @@ pub struct InotifyEvent {
 impl InotifyEvent {
     /// The bytes a name occupies once it is padded to a multiple of the header plus its terminator, exactly as the
     /// kernel's `round_event_name_len` rounds it.
-    pub const fn wire_len(name_len: usize) -> usize {
+    pub fn wire_len(name_len: usize) -> usize {
         if name_len == 0 {
             0
         } else {
-            (name_len + 1 + INOTIFY_EVENT_BYTES - 1) / INOTIFY_EVENT_BYTES * INOTIFY_EVENT_BYTES
+            (name_len + 1).div_ceil(INOTIFY_EVENT_BYTES) * INOTIFY_EVENT_BYTES
         }
     }
 
