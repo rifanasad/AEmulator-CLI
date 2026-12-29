@@ -273,6 +273,19 @@ akan menjadi kernel yang benar.
   melaporkan posisi tak berubah sebagaimana `noop_llseek` kernel, `fstat` melaporkan bentuk anonymous-inode (regular
   file 0600), dan `ioctl` melaporkan `ENOTTY`; total test 266, binary 3.119.944 byte. Ini counter ABI kernel yang
   nyata, bukan placeholder yang mengembalikan nol.
+  `epoll_create1` (20), `epoll_ctl` (21), dan `epoll_pwait` (22) hijau pada run **52589800594** (commit `dff2a35`):
+  `epoll_create1` hanya menerima `EPOLL_CLOEXEC` dan mengikat satu instance di bus device; `epoll_ctl` mengikuti
+  urutan pemeriksaan kernel — record 16 byte disalin lebih dulu untuk semua op kecuali `DEL`, lalu deskriptor, lalu
+  penolakan khas epoll, baru opcode — dengan jawaban `EBADF`, `EINVAL`, `EEXIST`, `ENOENT`, `ENOSPC`, dan `EFAULT`.
+  `EPOLLWAKEUP` dilucuti seperti kernel, registrasi diri sendiri, epoll bersarang, dan `EPOLLEXCLUSIVE` ditolak
+  `EINVAL`, dan interest list dibatasi 256 entri sehingga add ke-257 adalah `ENOSPC`. `epoll_pwait` hanya melayani
+  poll seketika: timeout selain nol atau signal mask apa pun ditolak `EOPNOTSUPP` ketimbang mem-parkir thread guest,
+  `maxevents` divalidasi sebagai int positif, dan seluruh rentang output diperiksa dapat ditulis sebelum satu record
+  pun disalin. Kesiapan hanya dilaporkan bila dapat dibuktikan — mask bus device, counter eventfd, cursor file
+  in-memory, `EPOLLERR` untuk binder dan interest tulis pada ashmem — sementara stdio host ditolak `EPERM`;
+  `EPOLLONESHOT` dilucuti setelah dilaporkan dan di-arm ulang oleh `MOD`, dan `EPOLLET` dilayani sebagai query level.
+  Snapshot versi 8 membawa interest list epoll, sedangkan counter eventfd hidup di host dan harus di-bind ulang saat
+  restore; total test 272, binary 3.128.352 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

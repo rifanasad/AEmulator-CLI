@@ -326,6 +326,21 @@ answers `EAGAIN` because the surface refuses to create a blocking eventfd (`EOPN
 thread, and a flag word outside the `EFD` set is `EINVAL` exactly as the kernel's `do_eventfd` answers. The counter
 lives beside the descriptor lease so closing it drops the state, `lseek` reports the unchanged position the way the
 kernel's `noop_llseek` does, `fstat` reports the anonymous-inode regular-file shape, and `ioctl` reports `ENOTTY`.
+`epoll` is green in run
+[52589800594](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52589800594) at commit `dff2a35`, bringing the
+suite to 272 tests: `epoll_create1` accepts only `EPOLL_CLOEXEC` and binds one instance in the device bus, and
+`epoll_ctl` follows the kernel's check order — the 16-byte record is copied before any descriptor is inspected for
+every op but `DEL`, then the descriptors, then the epoll-specific refusals, then the opcode — answering `EBADF`,
+`EINVAL`, `EEXIST`, `ENOENT`, `ENOSPC`, and `EFAULT` accordingly. `EPOLLWAKEUP` is stripped as the kernel does,
+a self-registration, a nested epoll instance, and `EPOLLEXCLUSIVE` are refused with `EINVAL`, and the interest list is
+bounded at 256 entries so the 257th add is `ENOSPC`. `epoll_pwait` answers an immediate poll only: any timeout other
+than zero or any signal mask is refused with `EOPNOTSUPP` instead of parking a guest thread, while `maxevents` is
+validated as a positive int and the whole output range is checked for write access before a single record is copied.
+Readiness is reported only where it can be proven — the device bus masks, the eventfd counter, the in-memory file
+cursor, `EPOLLERR` for binder and for a write interest on ashmem — and host stdio is refused with `EPERM`;
+`EPOLLONESHOT` is disarmed once reported and re-armed by `MOD`, and `EPOLLET` is served as a level query. Snapshot
+version 8 carries the epoll interest lists, while the eventfd counter lives on the host and must be re-bound on
+restore.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
