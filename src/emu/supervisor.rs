@@ -2,10 +2,11 @@
 //!
 //! It parses the `service`, `on <trigger> [&& <trigger>]*`, and top-level `import` subset of `init.rc`, plans the
 //! services selected by an action (`start`, `class_start`, and `enable`) in file order with `setprop`, deferred
-//! `trigger`, and exact `property:<name>=<value>` conditions in textual order, runs each service as its own guest
-//! program with its own host, and reports each one's exit and stdout. It never claims a boot; a missing program, an
-//! unsupported directive or command, an import outside the literal-path subset, an invalid property, a wildcard
-//! property trigger, a trigger outside the bound, or a failing service fails closed instead of continuing.
+//! `trigger`, and `property:<name>=<value>` conditions in textual order, where a value of `*` matches any stored
+//! value, runs each service as its own guest program with its own host, and reports each one's exit and stdout. It
+//! never claims a boot; a missing program, an unsupported directive or command, an import outside the literal-path
+//! subset, an invalid property, a malformed wildcard property trigger, a trigger outside the bound, or a failing
+//! service fails closed instead of continuing.
 
 use crate::binder::BinderBroker;
 use crate::emu::device::{FrameBuffer, PropertyStore};
@@ -92,17 +93,54 @@ pub enum Command {
     Trigger(String),
 }
 
-/// One exact `property:<name>=<value>` condition in an action trigger. Wildcards and empty values are outside this
-/// bounded subset.
+/// How one `property:` condition matches a value: an exact string or a single `*` wildcard that matches any value
+/// of a set property.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PropertyValue {
+    Exact(String),
+    Wildcard,
+}
+
+/// One `property:<name>=<value>` condition in an action trigger. A value is an exact bounded property value or the
+/// single `*` wildcard; empty values and wildcards anywhere else are outside this bounded subset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PropertyTrigger {
     name: String,
-    value: String,
+    value: PropertyValue,
 }
 
-/// One `on <trigger> [&& <trigger>]*` action block: at most one bare event trigger, exact `property:` conditions,
-/// and its commands in file order. A trigger token is a bare event name or `property:<name>=<value>`, and the
-/// `&&` token joins them.
+impl PropertyTrigger {
+    /// True when this condition accepts `value`. A wildcard accepts any value, mirroring init's wildcard property
+    /// trigger; an exact condition compares literally.
+    fn matches(&self, value: &str) -> bool {
+        match &self.value {
+            PropertyValue::Exact(expected) => expected == value,
+            PropertyValue::Wildcard => true,
+        }
+    }
+
+    /// True when the live store satisfies this condition by itself. Every stored value is non-empty, so a wildcard
+    /// matches exactly the properties that are set, mirroring init's check that reads the property and rejects an
+    /// empty result.
+    fn matches_store(&self, properties: &PropertyStore) -> bool {
+        match &self.value {
+            PropertyValue::Exact(expected) => properties.get(&self.name) == Some(expected.as_str()),
+            PropertyValue::Wildcard => properties.get(&self.name).is_some(),
+        }
+    }
+
+    /// The condition's value text: the exact value or `*` for a wildcard.
+    fn value_text(&self) -> &str {
+        match &self.value {
+            PropertyValue::Exact(value) => value.as_str(),
+            PropertyValue::Wildcard => "*",
+        }
+    }
+}
+
+/// One `on <trigger> [&& <trigger>]*` action block: at most one bare event trigger, `property:` conditions, and its
+/// commands in file order. A trigger token is a bare event name or `property:<name>=<value>`, where `*` as the whole
+/// value matches any stored value, and the `&&` token joins them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Action {
     trigger: String,
@@ -123,11 +161,11 @@ impl Action {
         self.event.as_deref()
     }
 
-    /// The exact `(name, value)` property conditions in file order.
+    /// The `(name, value)` property conditions in file order, with `*` for a wildcard.
     pub fn property_triggers(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
         self.properties
             .iter()
-            .map(|trigger| (trigger.name.as_str(), trigger.value.as_str()))
+            .map(|trigger| (trigger.name.as_str(), trigger.value_text()))
     }
 
     pub fn commands(&self) -> &[Command] {
@@ -140,20 +178,22 @@ impl Action {
 
     /// Checks every property condition against `properties`. When `changed` names the property change being
     /// evaluated, that condition is compared with the change's own value, mirroring init's
-    /// `Action::CheckPropertyTriggers`, so the queued event carries the value it saw.
+    /// `Action::CheckPropertyTriggers`, so the queued event carries the value it saw; otherwise a condition is
+    /// checked against the live store, where a wildcard requires the property to be set because stored values are
+    /// non-empty.
     fn properties_match(&self, properties: &PropertyStore, changed: Option<(&str, &str)>) -> bool {
         self.properties.iter().all(|trigger| {
             if let Some((_, value)) = changed.filter(|(name, _)| *name == trigger.name.as_str()) {
-                return trigger.value == value;
+                return trigger.matches(value);
             }
-            properties.get(&trigger.name) == Some(trigger.value.as_str())
+            trigger.matches_store(properties)
         })
     }
 
     /// Mirrors `Action::CheckEvent`: an event trigger matches only bare events and requires every property
     /// condition to hold in the current store; a property change matches only property-only actions, must name one
-    /// of the action's own property conditions with the event's value, and checks every other condition against the
-    /// current store.
+    /// of the action's own property conditions (exact or wildcard) with the event's value, and checks every other
+    /// condition against the current store.
     fn matches_event(&self, event: &Event, properties: &PropertyStore) -> bool {
         match event {
             Event::Bare(name) => self.has_event(name) && self.properties_match(properties, None),
@@ -162,16 +202,16 @@ impl Action {
                     && self
                         .properties
                         .iter()
-                        .any(|trigger| trigger.name == *name && trigger.value == *value)
+                        .any(|trigger| trigger.name == *name && trigger.matches(value))
                     && self.properties_match(properties, Some((name.as_str(), value.as_str())))
             }
         }
     }
 
-    /// True when a `setprop` change with this exact name and value could make this property-only action match: the
+    /// True when a `setprop` change with this name and value could make this property-only action match: the
     /// change must satisfy one of its property conditions so `CheckEvent` can be evaluated against the event.
     fn watches_property(&self, name: &str, value: &str) -> bool {
-        self.event.is_none() && self.properties.iter().any(|trigger| trigger.name == name && trigger.value == value)
+        self.event.is_none() && self.properties.iter().any(|trigger| trigger.name == name && trigger.matches(value))
     }
 }
 
@@ -303,10 +343,11 @@ fn validate_trigger_name(name: &str) -> Result<()> {
 }
 
 /// Parses the trigger tokens of an `on` line: `<trigger> [&& <trigger>]*` where a trigger is a bare event name or
-/// an exact `property:<name>=<value>` checked with the property store's own name and value rules. At most one event
-/// trigger and `MAX_ACTION_TRIGGERS` triggers are accepted, a repeated property name fails closed, and init.rc
-/// wildcard property patterns remain outside this bounded subset. Returns the display text, the event trigger, and
-/// the property conditions.
+/// a `property:<name>=<value>` condition. An exact value is checked with the property store's own name and value
+/// rules; a value that is exactly `*` is the wildcard matching any stored value, and `*` anywhere else is refused.
+/// At most one event trigger and `MAX_ACTION_TRIGGERS` triggers are accepted, a repeated property name fails
+/// closed, and an empty value fails closed. Returns the display text, the event trigger, and the property
+/// conditions.
 fn parse_action_triggers(tokens: &[&str]) -> Result<(String, Option<String>, Vec<PropertyTrigger>)> {
     if tokens.is_empty() {
         return bail("an on line needs a trigger");
@@ -327,21 +368,28 @@ fn parse_action_triggers(tokens: &[&str]) -> Result<(String, Option<String>, Vec
             if token.len() > MAX_SERVICE_TOKEN {
                 return bail(format!("trigger `{token}` exceeds {MAX_SERVICE_TOKEN} bytes"));
             }
-            if spec.contains('*') {
-                return bail("property trigger wildcards are outside the supported subset");
-            }
             let (name, value) = spec
                 .split_once('=')
                 .ok_or_else(|| Error::new(format!("property trigger `{token}` needs a name=value pair")))?;
-            PropertyStore::new()
-                .set(name, value)
-                .map_err(|error| Error::new(format!("property trigger `{token}`: {error}")))?;
+            let value = if value == "*" {
+                PropertyStore::check_name(name)
+                    .map_err(|error| Error::new(format!("property trigger `{token}`: {error}")))?;
+                PropertyValue::Wildcard
+            } else {
+                if spec.contains('*') {
+                    return bail(format!("property trigger `{token}` may only use `*` as the whole value"));
+                }
+                PropertyStore::new()
+                    .set(name, value)
+                    .map_err(|error| Error::new(format!("property trigger `{token}`: {error}")))?;
+                PropertyValue::Exact(value.to_string())
+            };
             if properties.iter().any(|trigger| trigger.name == name) {
                 return bail(format!("multiple property triggers for `{name}` are outside the supported subset"));
             }
             properties.push(PropertyTrigger {
                 name: name.to_string(),
-                value: value.to_string(),
+                value,
             });
         } else {
             validate_trigger_name(token)?;
@@ -618,12 +666,12 @@ impl<'a> ParseSession<'a> {
 impl Supervisor {
     /// Parses the init.rc subset: `service` lines with their indented options (`class`, `disabled`, `oneshot`, and
     /// inert option lines that are counted), `on <trigger> [&& <trigger>]*` lines (at most one event trigger and
-    /// exact `property:<name>=<value>` conditions) with indented `start`/`class_start`/`enable`/`setprop`/`trigger`
-    /// commands, comments, and blank lines. Top-level `import` lines need a file map, so this entry point rejects
-    /// them. Property names and values are validated with the same bounded rules as the guest property store,
-    /// property trigger wildcards and empty values are refused, repeated event triggers or property names fail
-    /// closed, and an event `trigger` command must name an event trigger that has an `on` action somewhere in the
-    /// merged file set.
+    /// `property:<name>=<value>` conditions, where `*` is a whole-value wildcard) with indented
+    /// `start`/`class_start`/`enable`/`setprop`/`trigger` commands, comments, and blank lines. Top-level `import`
+    /// lines need a file map, so this entry point rejects them. Property names and exact values are validated with
+    /// the same bounded rules as the guest property store, empty values and wildcards in any other position are
+    /// refused, repeated event triggers or property names fail closed, and an event `trigger` command must name an
+    /// event trigger that has an `on` action somewhere in the merged file set.
     /// Unknown directives, unknown action commands, repeated service names or class options, over-long tables, and
     /// references to unknown services or classes all fail closed.
     pub fn parse(text: &str) -> Result<Self> {
@@ -734,8 +782,9 @@ impl Supervisor {
     /// every property-only action reached by a `setprop` change, all sharing the caller's property store and binder
     /// broker. An event-triggered action runs when its event is processed only if all of its property conditions
     /// hold at that moment, so a property turning true later does not revive a past event. A property-only action
-    /// runs when a queued change matches one of its exact `property:<name>=<value>` conditions and every other
-    /// condition holds when the change is processed. The initial trigger is processed first; a `trigger` command or
+    /// runs when a queued change matches one of its `property:<name>=<value>` conditions and every other condition
+    /// holds when the change is processed; a value of `*` matches any value of a set property, and an unset property
+    /// satisfies no condition. The initial trigger is processed first; a `trigger` command or
     /// a matching `setprop` queues its event behind the current event, so all commands of the current event finish
     /// first. At most `MAX_TRIGGER_EVENTS` events are processed and at most that many may wait in the queue. A
     /// `setprop` updates the store immediately and queues a property event even when the value is unchanged; initial
@@ -1521,6 +1570,21 @@ mod tests {
             vec![("sys.boot_completed", "1")],
             property.actions()[0].property_triggers().collect::<Vec<_>>()
         );
+        let wildcard =
+            Supervisor::parse("on property:sys.usb.config=*\n\tstart a\nservice a /bin/a\n").expect("a wildcard property trigger parses");
+        assert_eq!("property:sys.usb.config=*", wildcard.actions()[0].trigger());
+        assert_eq!(None, wildcard.actions()[0].event_trigger());
+        assert_eq!(
+            vec![("sys.usb.config", "*")],
+            wildcard.actions()[0].property_triggers().collect::<Vec<_>>()
+        );
+        let wildcard_compound =
+            Supervisor::parse("on boot && property:demo.mode=* && property:demo.ready=1\n\tstart a\nservice a /bin/a\n")
+                .expect("a compound trigger with a wildcard parses");
+        assert_eq!(
+            vec![("demo.mode", "*"), ("demo.ready", "1")],
+            wildcard_compound.actions()[0].property_triggers().collect::<Vec<_>>()
+        );
         assert_eq!(Some("boot"), nested.actions()[0].event_trigger());
         assert_eq!(0, nested.actions()[0].property_triggers().count());
         let equals = Supervisor::parse("on property:demo.name=value=with=equals\n").expect("a value keeps later equals");
@@ -1604,8 +1668,14 @@ mod tests {
         assert!(Supervisor::parse("on property:=1\n").is_err());
         assert!(Supervisor::parse("on property:bad!name=1\n").is_err());
         assert!(Supervisor::parse("on property:name=\n").is_err());
-        assert!(Supervisor::parse("on property:name=*\n").is_err());
+        assert!(Supervisor::parse("on property:=*\n").is_err());
+        assert!(Supervisor::parse("on property:*=*\n").is_err());
+        assert!(Supervisor::parse("on property:name=**\n").is_err());
+        assert!(Supervisor::parse("on property:name=*x\n").is_err());
+        assert!(Supervisor::parse("on property:name=x*\n").is_err());
+        assert!(Supervisor::parse("on property:name=x*y\n").is_err());
         assert!(Supervisor::parse("on property:sys.*=1\n").is_err());
+        assert!(Supervisor::parse("on property:name=* && property:name=1\n").is_err());
         assert!(Supervisor::parse("on property:name=value extra\n").is_err());
         assert!(Supervisor::parse("on property:name=\u{1}\n").is_err());
         assert!(Supervisor::parse(&format!("on property:name={}\n", "x".repeat(93))).is_err());
@@ -1888,6 +1958,73 @@ mod tests {
         assert_eq!(1, seeded_report.started().len());
         assert_eq!("late", seeded_report.started()[0].name());
         assert_eq!(b"LATE", seeded_report.started()[0].stdout());
+    }
+
+    #[test]
+    fn run_trigger_runs_a_wildcard_property_action_for_any_stored_value() {
+        let supervisor = Supervisor::parse(concat!(
+            "service watcher /system/bin/watcher\n",
+            "on boot\n\tsetprop demo.value first\n",
+            "on property:demo.value=*\n\tstart watcher\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("watcher".to_string(), property_reader_elf());
+        let report = supervisor.run(&programs, 10_000).expect("the wildcard property action runs");
+        let names: Vec<&str> = report.started().iter().map(ServiceReport::name).collect();
+        assert_eq!(vec!["watcher"], names);
+        assert_eq!(b"demo.value=first\n", report.started()[0].stdout());
+    }
+
+    #[test]
+    fn run_trigger_requires_a_wildcard_property_to_be_set_for_an_event_condition() {
+        let supervisor = Supervisor::parse(concat!(
+            "service late /system/bin/late\n",
+            "on boot\n\tsetprop demo.flag 1\n",
+            "on boot && property:demo.flag=*\n\tstart late\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("late".to_string(), service_elf(b"LATE", 0));
+        let empty = supervisor.run(&programs, 10_000).expect("boot runs without the condition");
+        assert!(
+            empty.started().is_empty(),
+            "a property set during boot does not revive the past boot event"
+        );
+        let mut seeded = PropertyStore::new();
+        seeded.set("demo.flag", "1").expect("a legal seed property");
+        let mut binder = BinderBroker::new();
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut seeded)
+            .expect("a set property satisfies the wildcard at boot");
+        assert_eq!(1, report.started().len());
+        assert_eq!("late", report.started()[0].name());
+        assert_eq!(b"LATE", report.started()[0].stdout());
+    }
+
+    #[test]
+    fn run_trigger_checks_a_compound_wildcard_condition_against_the_store() {
+        let missing = concat!(
+            "service combo /system/bin/combo\n",
+            "on boot\n\tsetprop demo.a first\n",
+            "on property:demo.a=* && property:demo.b=2\n\tstart combo\n",
+        );
+        let supervisor = Supervisor::parse(missing).expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("combo".to_string(), service_elf(b"BAD!", 9));
+        let report = supervisor.run(&programs, 10_000).expect("the unsatisfied wildcard event is dropped");
+        assert!(report.started().is_empty());
+        let both = concat!(
+            "service combo /system/bin/combo\n",
+            "on boot\n\tsetprop demo.a first\n\tsetprop demo.b 2\n",
+            "on property:demo.a=* && property:demo.b=2\n\tstart combo\n",
+        );
+        let supervisor = Supervisor::parse(both).expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("combo".to_string(), property_reader_elf());
+        let report = supervisor.run(&programs, 10_000).expect("the satisfied wildcard event runs");
+        assert_eq!(1, report.started().len());
+        assert_eq!(b"demo.a=first\ndemo.b=2\n", report.started()[0].stdout());
     }
 
     #[test]
