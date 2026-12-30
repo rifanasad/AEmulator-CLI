@@ -422,6 +422,15 @@ event, including when the stored value is unchanged, and all matching action blo
 properties already in a caller's store queue nothing by themselves, a `trigger` command may only target a bare
 trigger, and a property trigger cycle fails closed at the same 64-event bound as bare triggers. The supervisor
 still does not boot an OS.
+The supervisor now accepts `&&`-joined compound init.rc triggers, green in run
+[52674920095](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52674920095) at commit `02b00c9`, bringing
+the suite to 307 tests: `on <trigger> [&& <trigger>]*` takes at most one bare event trigger and exact
+`property:<name>=<value>` conditions, limited to 8 triggers, and rejects stray or missing `&&`, repeated event
+triggers, duplicate property names, invalid properties, and wildcard property patterns. An event-triggered action
+runs only when its event is processed with every property condition satisfied by the live store, so a property set
+later does not revive a past event; a property-only compound action runs when a queued `setprop` change matches one
+of its conditions with the captured value while the rest are checked against the live store, in file order with
+plain actions. The supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

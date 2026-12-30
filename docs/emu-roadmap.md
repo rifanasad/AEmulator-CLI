@@ -360,6 +360,14 @@ akan menjadi kernel yang benar.
   nilai tersimpan tidak berubah, dan semua blok aksi yang cocok berjalan sesuai urutan file. Properti awal di store
   pemanggil tidak mengantrekan apa pun dengan sendirinya, perintah `trigger` hanya boleh menargetkan trigger polos,
   dan siklus property trigger gagal tertutup pada batas 64 event yang sama; total test 302, binary 3.162.816 byte.
+  Supervisor kini menerima trigger majemuk `&&` pada init.rc, hijau pada run **52674920095** (commit `02b00c9`):
+  `on <trigger> [&& <trigger>]*` menerima paling banyak satu trigger event polos dan kondisi
+  `property:<name>=<value>` eksak dengan batas 8 trigger, serta menolak `&&` yang hilang/berlebih, event ganda,
+  nama properti ganda, properti cacat, dan wildcard. Aksi ber-event hanya berjalan saat event-nya diproses bila
+  semua kondisi properti terpenuhi di store live, sehingga properti yang baru diset sesudahnya tidak menghidupkan
+  event lama; aksi khusus properti berjalan saat perubahan `setprop` yang diantrekan cocok dengan salah satu
+  kondisinya memakai nilai tertangkap event itu dan kondisi lain dicek ke store live, berurutan sesuai file bersama
+  aksi polos. Supervisor tetap belum mem-boot OS; total test 307, binary 3.162.816 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
