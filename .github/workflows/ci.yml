@@ -125,6 +125,52 @@ jobs:
             exit 1
           fi
 
+      - name: Build and run the E7 supervisor chain guest
+        shell: bash
+        run: |
+          # clang, lld and llvm come from the E3 clang guest step above, as for the e4/e5 steps.
+          set -o pipefail
+          exec > >(tee guest-e7-chain.setup.log) 2>&1
+          set -x
+          rm -rf guest-e7-root
+          mkdir -p guest-e7-root/system/bin
+          for role in 1:servicemanager 2:surfaceflinger 3:system_server 4:package_client 5:package_manager 6:launcher; do
+            id="${role%%:*}"
+            name="${role#*:}"
+            clang --target=aarch64-linux-musl -fuse-ld=lld -O1 -ffreestanding -fno-builtin -fno-stack-protector \
+              -nostdlib -static -Wl,-e,_start -Wl,--build-id=none -DE7_ROLE="$id" \
+              -o "guest-e7-root/system/bin/$name" tests/guest/e7_chain.c
+          done
+          llvm-objdump -d guest-e7-root/system/bin/launcher > guest-e7-launcher.disassembly
+          cat > guest-e7-init.rc <<'EOF'
+          service servicemanager /system/bin/servicemanager
+          service surfaceflinger /system/bin/surfaceflinger
+          service system_server /system/bin/system_server
+          service package_client /system/bin/package_client
+          service package_manager /system/bin/package_manager
+          service launcher /system/bin/launcher
+          on boot
+            start servicemanager
+            start surfaceflinger
+            start system_server
+          on property:sys.boot_completed=1
+            start package_client
+            start package_manager
+            start launcher
+          EOF
+          set +e
+          target/release/aemu supervisor --trigger boot --max-steps 20000000 --fb 2x1 guest-e7-init.rc guest-e7-root \
+            > guest-e7-chain.out 2> guest-e7-chain.run.log
+          status=$?
+          set -e
+          cat guest-e7-chain.out guest-e7-chain.run.log
+          echo "E7 supervisor chain guest exited with status $status"
+          printf '%s%s\n' 'com.android.launcher/.Launcher' 'sys.boot_completed=1' > guest-e7-chain.expected
+          if [ "$status" -ne 0 ] || ! cmp -s guest-e7-chain.out guest-e7-chain.expected ||
+            ! grep -q 'service launcher exited 0' guest-e7-chain.run.log; then
+            exit 1
+          fi
+
       - name: Build and run the dynamic musl guest
         shell: bash
         run: |
@@ -193,6 +239,11 @@ jobs:
             guest-e6-devices.out
             guest-e6-devices.run.log
             guest-e6-devices.disassembly
+            guest-e7-chain.setup.log
+            guest-e7-chain.out
+            guest-e7-chain.run.log
+            guest-e7-chain.expected
+            guest-e7-launcher.disassembly
             guest-e5-dynamic.setup.log
             guest-e5-dynamic.out
             guest-e5-dynamic.run.log
