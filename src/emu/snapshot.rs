@@ -426,7 +426,7 @@ mod tests {
         let mut machine = Machine::new(memory, 0x1000, 0x2000);
         machine.regs.set_x(0, u64::from(byte));
         machine.devices.console.write(b"snapshot\n").unwrap();
-        machine.devices.properties.set("ro.snapshot", "1").unwrap();
+        machine.devices.properties.set("demo.snapshot", "1").unwrap();
         machine.devices.framebuffer.write(0, &[byte, 0xCD]).unwrap();
         machine
             .devices
@@ -449,7 +449,7 @@ mod tests {
         damaged.regs.set_x(0, 7);
         damaged.mem.unmap(0x1000, 0x2000).unwrap(); // restore must recreate mappings wholesale
         damaged.devices.console.clear_output();
-        damaged.devices.properties.set("ro.snapshot", "2").unwrap();
+        damaged.devices.properties.set("demo.snapshot", "2").unwrap();
         damaged.devices.framebuffer.write(0, &[0x00, 0x00]).unwrap();
         damaged.devices.input.clear();
         damaged_state.brk = 0x5000;
@@ -459,7 +459,7 @@ mod tests {
         assert_eq!(0xAB, damaged.regs.x(0));
         assert_eq!(0xAB, damaged.mem.read_u8(0x1000).unwrap());
         assert_eq!(b"snapshot\n", damaged.devices.console.output());
-        assert_eq!(Some("1"), damaged.devices.properties.get("ro.snapshot"));
+        assert_eq!(Some("1"), damaged.devices.properties.get("demo.snapshot"));
         assert_eq!(&[0xAB, 0xCD], damaged.devices.framebuffer.bytes());
         assert_eq!(1, damaged.devices.input.len());
         assert_eq!(0x4800, damaged_state.brk);
@@ -536,7 +536,7 @@ mod tests {
         let (mut machine, mut state) = machine_with_state(0xAB);
         machine.devices.console.write(b"boot\n").unwrap();
         machine.devices.console.push_input(b"stdin\n").unwrap();
-        machine.devices.properties.set("ro.snapshot", "file").unwrap();
+        machine.devices.properties.set("demo.snapshot", "file").unwrap();
         machine.devices.framebuffer.write(0, &[0xAB, 0xCD]).unwrap();
         machine.devices.input.clear();
         machine
@@ -592,7 +592,7 @@ mod tests {
         assert_eq!(0xAB, machine.mem.read_u8(0x1000).unwrap());
         assert_eq!(b"snapshot\nboot\n", machine.devices.console.output());
         assert_eq!(b"stdin\n", machine.devices.console.pending_input());
-        assert_eq!(Some("file"), machine.devices.properties.get("ro.snapshot"));
+        assert_eq!(Some("file"), machine.devices.properties.get("demo.snapshot"));
         assert_eq!(&[0xAB, 0xCD], machine.devices.framebuffer.bytes());
         assert_eq!(1, machine.devices.input.len());
         let mut record = [0u8; INPUT_EVENT_SIZE];
