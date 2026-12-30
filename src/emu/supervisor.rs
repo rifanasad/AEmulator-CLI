@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub const MAX_SERVICES: usize = 16;
 pub const MAX_SERVICE_NAME: usize = 64;
 pub const MAX_SERVICE_ARGUMENTS: usize = 8;
+pub const MAX_SERVICE_CLASSES: usize = 8;
 pub const MAX_SERVICE_TOKEN: usize = 256;
 pub const MAX_OPTION_LINES: usize = 64;
 pub const MAX_ACTIONS: usize = 16;
@@ -35,7 +36,7 @@ pub struct ServiceSpec {
     name: String,
     command: String,
     arguments: Vec<String>,
-    class_name: Option<String>,
+    class_names: Vec<String>,
     disabled: bool,
     oneshot: bool,
 }
@@ -60,10 +61,15 @@ impl ServiceSpec {
         argv
     }
 
-    /// The service class; a service with no `class` option belongs to the `default` class, as Android init
-    /// documents. Only the first `class` option is accepted; a repeat fails closed at parse time.
-    pub fn class_name(&self) -> &str {
-        self.class_name.as_deref().unwrap_or("default")
+    /// The service's class names. A service with no `class` option belongs to the `default` class, as Android
+    /// init documents, and a `class` option replaces any earlier names with its deduplicated sorted set.
+    pub fn class_names(&self) -> &[String] {
+        &self.class_names
+    }
+
+    /// True when the service belongs to `class_name`.
+    pub fn has_class(&self, class_name: &str) -> bool {
+        self.class_names.iter().any(|name| name == class_name)
     }
 
     /// True when the service carries the `disabled` option, which keeps `class_start` from starting it.
@@ -442,17 +448,22 @@ impl<'a> ParseSession<'a> {
                     Some(Section::Service(index)) => {
                         let service = &mut self.services[index];
                         if keyword == "class" {
-                            let class_name = tokens.next().ok_or_else(|| Error::new("a class option needs a class name"))?;
-                            if tokens.next().is_some() {
-                                return bail("a class option takes exactly one class name");
+                            let mut class_names = Vec::new();
+                            for class_name in tokens {
+                                if class_names.len() >= MAX_SERVICE_CLASSES {
+                                    return bail(format!("a class option names more than {MAX_SERVICE_CLASSES} classes"));
+                                }
+                                if class_name.len() > MAX_SERVICE_NAME {
+                                    return bail(format!("class name `{class_name}` exceeds {MAX_SERVICE_NAME} bytes"));
+                                }
+                                class_names.push(class_name.to_string());
                             }
-                            if class_name.len() > MAX_SERVICE_NAME {
-                                return bail(format!("class name `{class_name}` exceeds {MAX_SERVICE_NAME} bytes"));
+                            if class_names.is_empty() {
+                                return bail("a class option needs at least one class name");
                             }
-                            if service.class_name.is_some() {
-                                return bail(format!("service `{}` repeats the class option", service.name));
-                            }
-                            service.class_name = Some(class_name.to_string());
+                            class_names.sort();
+                            class_names.dedup();
+                            service.class_names = class_names;
                         } else if keyword == "disabled" {
                             if tokens.next().is_some() {
                                 return bail("the disabled option takes no argument");
@@ -556,7 +567,7 @@ impl<'a> ParseSession<'a> {
                         name: name.to_string(),
                         command: command.to_string(),
                         arguments,
-                        class_name: None,
+                        class_names: vec!["default".to_string()],
                         disabled: false,
                         oneshot: false,
                     });
@@ -630,7 +641,7 @@ impl<'a> ParseSession<'a> {
                         }
                     }
                     Command::ClassStart(class_name) => {
-                        if !self.services.iter().any(|service| service.class_name() == class_name.as_str()) {
+                        if !self.services.iter().any(|service| service.has_class(class_name.as_str())) {
                             return bail(format!("action `{}` starts unknown class `{class_name}`", action.trigger));
                         }
                     }
@@ -665,12 +676,13 @@ impl Supervisor {
     /// inert option lines that are counted), `on <trigger> [&& <trigger>]*` lines (at most one event trigger and
     /// `property:<name>=<value>` conditions, where `*` is a whole-value wildcard) with indented
     /// `start`/`class_start`/`enable`/`setprop`/`trigger` commands, comments, and blank lines. Top-level `import`
-    /// lines need a file map, so this entry point rejects them. Property names and exact values are validated with
-    /// the same bounded rules as the guest property store, empty values and wildcards in any other position are
-    /// refused, repeated event triggers or property names fail closed, and an event `trigger` command must name an
-    /// event trigger that has an `on` action somewhere in the merged file set.
-    /// Unknown directives, unknown action commands, repeated service names or class options, over-long tables, and
-    /// references to unknown services or classes all fail closed.
+    /// lines need a file map, so this entry point rejects them. A `class` option takes one or more class names,
+    /// replaces any earlier class list for that service, and is deduplicated into sorted order; a service with no
+    /// class option belongs to `default`. Property names and exact values are validated with the same bounded rules
+    /// as the guest property store, empty values and wildcards in any other position are refused, repeated event
+    /// triggers or property names fail closed, and an event `trigger` command must name an event trigger that has
+    /// an `on` action somewhere in the merged file set. Unknown directives, unknown action commands, repeated
+    /// service names, over-long tables, and references to unknown services or classes all fail closed.
     pub fn parse(text: &str) -> Result<Self> {
         let mut session = ParseSession {
             services: Vec::new(),
@@ -841,7 +853,7 @@ impl Supervisor {
                         }
                         Command::ClassStart(class_name) => {
                             for (index, service) in self.services.iter().enumerate() {
-                                if service.class_name() == class_name.as_str() && !disabled[index] && !scheduled[index] {
+                                if service.has_class(class_name.as_str()) && !disabled[index] && !scheduled[index] {
                                     scheduled[index] = true;
                                     steps.push_back(Step::Start(index));
                                 }
@@ -1517,7 +1529,7 @@ mod tests {
         assert_eq!("servicemanager", supervisor.services()[0].name());
         assert_eq!("/system/bin/servicemanager", supervisor.services()[0].command());
         assert!(supervisor.services()[0].arguments().is_empty());
-        assert_eq!("core", supervisor.services()[0].class_name());
+        assert_eq!(vec!["core".to_string()], supervisor.services()[0].class_names());
         assert!(!supervisor.services()[0].disabled());
         assert!(!supervisor.services()[0].oneshot());
         assert_eq!("witness", supervisor.services()[1].name());
@@ -1526,7 +1538,7 @@ mod tests {
             vec!["/system/bin/witness".to_string(), "one".to_string(), "two".to_string()],
             supervisor.services()[1].argv()
         );
-        assert_eq!("default", supervisor.services()[1].class_name());
+        assert_eq!(vec!["default".to_string()], supervisor.services()[1].class_names());
         assert!(supervisor.services()[1].disabled());
         assert!(supervisor.services()[1].oneshot());
         assert_eq!(1, supervisor.ignored_option_lines());
@@ -1617,6 +1629,29 @@ mod tests {
     }
 
     #[test]
+    fn parse_accepts_multiple_and_repeated_class_options() {
+        let multi = Supervisor::parse(concat!(
+            "service a /bin/a\n",
+            "\tclass graphics core core\n",
+            "on boot\n",
+            "\tclass_start graphics\n",
+        ))
+        .expect("a multi-class service parses");
+        assert_eq!(vec!["core".to_string(), "graphics".to_string()], multi.services()[0].class_names());
+        assert!(multi.services()[0].has_class("core"));
+        assert!(multi.services()[0].has_class("graphics"));
+        assert!(!multi.services()[0].has_class("default"));
+        let replaced = Supervisor::parse(concat!(
+            "service a /bin/a\n",
+            "\tclass core\n",
+            "\tclass graphics\n",
+        ))
+        .expect("a repeated class option replaces earlier names");
+        assert_eq!(vec!["graphics".to_string()], replaced.services()[0].class_names());
+        assert!(!replaced.services()[0].has_class("core"));
+    }
+
+    #[test]
     fn parse_refuses_everything_outside_the_subset() {
         assert!(Supervisor::parse("run boot\n").is_err());
         assert!(Supervisor::parse("service\n").is_err());
@@ -1630,8 +1665,14 @@ mod tests {
         let options = "\tuser root\n".repeat(MAX_OPTION_LINES + 1);
         assert!(Supervisor::parse(&format!("service a /bin/a\n{options}")).is_err());
         assert!(Supervisor::parse("service a /bin/a\n\tclass\n").is_err());
-        assert!(Supervisor::parse("service a /bin/a\n\tclass core extra\n").is_err());
-        assert!(Supervisor::parse("service a /bin/a\n\tclass core\n\tclass core\n").is_err());
+        assert!(Supervisor::parse("service a /bin/a\n\tclass core\n\tclass\n").is_err());
+        let classes = (0..=MAX_SERVICE_CLASSES)
+            .map(|index| format!("c{index}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(Supervisor::parse(&format!("service a /bin/a\n\tclass {classes}\n")).is_err());
+        assert!(Supervisor::parse(&format!("service a /bin/a\n\tclass {}\n", "c".repeat(MAX_SERVICE_NAME + 1))).is_err());
+        assert!(Supervisor::parse("service a /bin/a\n\tclass core\n\tclass graphics\non boot\n\tclass_start core\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\n\tdisabled extra\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\n\toneshot extra\n").is_err());
         assert!(Supervisor::parse("\tstart a\n").is_err());
@@ -2247,6 +2288,23 @@ mod tests {
         let report = supervisor.run(&programs, 10_000).expect("the chain runs");
         let names: Vec<&str> = report.started().iter().map(ServiceReport::name).collect();
         assert_eq!(vec!["worker", "hidden"], names, "only the class_start after enable plans hidden");
+        assert!(report.all_succeeded());
+    }
+
+    #[test]
+    fn run_trigger_starts_a_multi_class_service_once_across_class_starts() {
+        let supervisor = Supervisor::parse(concat!(
+            "service multi /bin/multi\n\tclass core graphics\n",
+            "service single /bin/single\n\tclass core\n",
+            "on boot\n\tclass_start graphics\n\tclass_start core\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("multi".to_string(), service_elf(b"MLT\n", 0));
+        programs.insert("single".to_string(), service_elf(b"SGL\n", 0));
+        let report = supervisor.run(&programs, 10_000).expect("the chain runs");
+        let names: Vec<&str> = report.started().iter().map(ServiceReport::name).collect();
+        assert_eq!(vec!["multi", "single"], names, "graphics starts multi and core starts single once");
         assert!(report.all_succeeded());
     }
 
