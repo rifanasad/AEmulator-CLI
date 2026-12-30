@@ -325,6 +325,13 @@ akan menjadi kernel yang benar.
   setelah rantai kembali sehingga host atau layanan berikutnya bisa memeriksa registrasi, link, dan transaksi.
   Layanan yang keluar tanpa `BINDER_CLOSE` meninggalkan registrasinya, sebuah penyederhanaan adapter bounded yang
   terdokumentasi dan bukan pembersihan kematian binder ala kernel; total test 290, binary 3.162.816 byte.
+  Supervisor kini merencanakan layanan lewat aksi `on <trigger>` pada init.rc, hijau pada run **52670230524**
+  (commit `2679135`): layanan boleh mendeklarasikan `class` (default `default`), `disabled`, dan `oneshot`; aksi
+  menerima `start <service>` dan `class_start <class>`; `class_start` melewati layanan `disabled` sedangkan `start`
+  eksplisit boleh menjalankannya, dan perencanaan layanan yang sama dua kali tidak berefek. `run` menjalankan aksi
+  `on boot` dan `run_trigger` menjalankan trigger polos lain, menggabungkan blok berulang sesuai urutan file; trigger,
+  layanan, class, atau perintah aksi yang tidak dikenal serta opsi yang cacat gagal tertutup, dan supervisor tetap
+  belum mem-boot OS; total test 292, binary 3.162.816 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

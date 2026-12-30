@@ -382,6 +382,13 @@ own address space, host, and descriptor table; only the broker is shared, and `r
 after the chain returns so a host or a later service can inspect registrations, links, and transactions. A service
 that exits without `BINDER_CLOSE` leaves its registrations in place, which is a documented bounded-adapter
 simplification rather than the kernel's binder death cleanup.
+The supervisor now plans services through init.rc `on <trigger>` actions, green in run
+[52670230524](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52670230524) at commit `2679135`, bringing
+the suite to 292 tests: services may declare `class` (default `default`), `disabled`, and `oneshot`; actions accept
+`start <service>` and `class_start <class>`; `class_start` skips `disabled` services while an explicit `start` may
+launch them, and planning the same service twice is a no-op. `run` executes the `on boot` action and `run_trigger`
+runs any bare trigger, combining repeated blocks in file order; an unknown trigger, service, class, action command,
+or malformed option fails closed, and the supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
