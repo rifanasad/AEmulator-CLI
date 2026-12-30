@@ -5219,8 +5219,12 @@ mod tests {
             (-EFAULT) as u64,
             call(&mut machine, &mut host, &mut state, crate::emu::device::MFD_CLOEXEC as u64)
         );
+        // A name with no terminator inside the kernel's 250-byte window is EFAULT, exactly as strnlen_user answers.
         write_name(&mut machine, &"x".repeat(crate::emu::device::MFD_NAME_MAX_LEN + 1));
-        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0));
+        assert_eq!((-EFAULT) as u64, call(&mut machine, &mut host, &mut state, 0));
+        // The longest name the kernel accepts is MFD_NAME_MAX_LEN bytes plus its terminator.
+        write_name(&mut machine, &"x".repeat(crate::emu::device::MFD_NAME_MAX_LEN));
+        assert!(call(&mut machine, &mut host, &mut state, 0) > 2, "the longest name is accepted");
 
         // The accepted request creates an anonymous inode the guest can stat, and no ioctl belongs to it.
         write_name(&mut machine, "witness");
