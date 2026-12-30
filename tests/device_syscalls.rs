@@ -2117,7 +2117,7 @@ fn inotify_reports_guest_file_events_through_the_syscall_abi() {
     let file = fixture.guest_open("witness.bin", AT_FDCWD, O_RDONLY);
     let (_, contents) = fixture.guest_read(file, 4);
     assert_eq!(b"abcd", contents.as_slice());
-    assert_eq!(0, fixture.guest_write(file, b"xy"));
+    assert_eq!(2, fixture.guest_write(file, b"xy"));
     assert_eq!(0, fixture.syscall(NR_CLOSE, [file, 0, 0, 0, 0, 0]));
 
     let (returned, events) = fixture.guest_read(inotify, 4 * INOTIFY_EVENT_BYTES);

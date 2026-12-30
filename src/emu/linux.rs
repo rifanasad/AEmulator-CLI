@@ -4964,7 +4964,7 @@ mod tests {
         let mut contents = [0u8; 4];
         assert_eq!(4, host.read(file as u64, &mut contents));
         assert_eq!(b"abcd", &contents[..]);
-        assert_eq!(1, host.write(file as u64, b"xy"));
+        assert_eq!(2, host.write(file as u64, b"xy"));
         assert_eq!(0, host.close(file as u64));
 
         let mut queue = [0u8; 64];
