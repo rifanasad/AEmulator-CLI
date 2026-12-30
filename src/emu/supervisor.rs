@@ -1,11 +1,13 @@
 //! The bounded E7 supervisor that replaces the guest init with a service table and an action subset.
 //!
 //! It parses the `service`, `on <trigger>`, and top-level `import` subset of `init.rc`, plans the services selected
-//! by an action (`start` and `class_start`) in file order, runs each as its own guest program with its own host, and
-//! reports each one's exit and stdout. It never claims a boot; a missing program, an unsupported directive or command,
-//! an import outside the literal-path subset, or a failing service fails closed instead of continuing.
+//! by an action (`start` and `class_start`) in file order with `setprop` commands applied in textual order, runs each
+//! as its own guest program with its own host, and reports each one's exit and stdout. It never claims a boot; a
+//! missing program, an unsupported directive or command, an import outside the literal-path subset, an invalid
+//! property, or a failing service fails closed instead of continuing.
 
 use crate::binder::BinderBroker;
+use crate::emu::device::PropertyStore;
 use crate::emu::linux::{self, LinuxState, MemoryHost};
 use crate::emu::machine::Machine;
 use crate::error::{bail, Error, Result};
@@ -78,6 +80,8 @@ pub enum Command {
     Start(String),
     /// `class_start <class>`: plan every non-disabled service of that class in declaration order.
     ClassStart(String),
+    /// `setprop <name> <value>`: apply one bounded property to the supervisor's property store.
+    SetProp { name: String, value: String },
 }
 
 /// One `on <trigger>` action block: a bare trigger and its commands in file order.
@@ -231,6 +235,8 @@ impl<'a> ParseSession<'a> {
                                 return bail("the oneshot option takes no argument");
                             }
                             service.oneshot = true;
+                        } else if matches!(keyword, "start" | "class_start" | "setprop") {
+                            return bail(format!("init.rc action command `{keyword}` cannot appear in a service block"));
                         } else if keyword == "import" {
                             return bail("init.rc import is only supported as a top-level line");
                         } else {
@@ -245,16 +251,35 @@ impl<'a> ParseSession<'a> {
                         if action.commands.len() >= MAX_ACTION_COMMANDS {
                             return bail(format!("init.rc action has more than {MAX_ACTION_COMMANDS} commands"));
                         }
-                        let target = tokens.next().ok_or_else(|| Error::new("an action command needs a target"))?;
-                        if tokens.next().is_some() {
-                            return bail(format!("action command `{keyword}` takes exactly one target"));
-                        }
-                        if target.len() > MAX_SERVICE_NAME {
-                            return bail(format!("action target `{target}` exceeds {MAX_SERVICE_NAME} bytes"));
-                        }
                         let command = match keyword {
-                            "start" => Command::Start(target.to_string()),
-                            "class_start" => Command::ClassStart(target.to_string()),
+                            "start" | "class_start" => {
+                                let target = tokens.next().ok_or_else(|| Error::new("an action command needs a target"))?;
+                                if tokens.next().is_some() {
+                                    return bail(format!("action command `{keyword}` takes exactly one target"));
+                                }
+                                if target.len() > MAX_SERVICE_NAME {
+                                    return bail(format!("action target `{target}` exceeds {MAX_SERVICE_NAME} bytes"));
+                                }
+                                if keyword == "start" {
+                                    Command::Start(target.to_string())
+                                } else {
+                                    Command::ClassStart(target.to_string())
+                                }
+                            }
+                            "setprop" => {
+                                let name = tokens.next().ok_or_else(|| Error::new("a setprop command needs a name"))?;
+                                let value = tokens.next().ok_or_else(|| Error::new("a setprop command needs a value"))?;
+                                if tokens.next().is_some() {
+                                    return bail("a setprop command takes exactly one name and one value");
+                                }
+                                PropertyStore::new()
+                                    .set(name, value)
+                                    .map_err(|error| Error::new(format!("setprop `{name}`: {error}")))?;
+                                Command::SetProp {
+                                    name: name.to_string(),
+                                    value: value.to_string(),
+                                }
+                            }
                             _ => return bail(format!("init.rc action command `{keyword}` is outside the supported subset")),
                         };
                         action.commands.push(command);
@@ -368,6 +393,7 @@ impl<'a> ParseSession<'a> {
                             return bail(format!("action `{}` starts unknown class `{class_name}`", action.trigger));
                         }
                     }
+                    Command::SetProp { .. } => {}
                 }
             }
         }
@@ -385,8 +411,9 @@ impl<'a> ParseSession<'a> {
 
 impl Supervisor {
     /// Parses the init.rc subset: `service` lines with their indented options (`class`, `disabled`, `oneshot`, and
-    /// inert option lines that are counted), `on <trigger>` lines with indented `start`/`class_start` commands,
-    /// comments, and blank lines. Top-level `import` lines need a file map, so this entry point rejects them.
+    /// inert option lines that are counted), `on <trigger>` lines with indented `start`/`class_start`/`setprop`
+    /// commands, comments, and blank lines. Top-level `import` lines need a file map, so this entry point rejects
+    /// them. Property names and values are validated with the same bounded rules as the guest property store.
     /// Unknown directives, unknown action commands, repeated service names or class options, over-long tables, and
     /// references to unknown services or classes all fail closed.
     pub fn parse(text: &str) -> Result<Self> {
@@ -439,7 +466,8 @@ impl Supervisor {
 
     /// Starts the services selected by the `on boot` action, each as its own guest program with its own host, and
     /// reports the result. A fresh binder broker is shared across the run, so a service that registers a name is
-    /// visible to services started after it. A missing action, a missing program, or a failing guest fails closed.
+    /// visible to services started after it, and a fresh property store carries `setprop` commands between services
+    /// for this call only. A missing action, a missing program, an invalid property, or a failing guest fails closed.
     pub fn run(&self, programs: &BTreeMap<String, Vec<u8>>, max_steps: u64) -> Result<Report> {
         let mut binder = BinderBroker::new();
         self.run_with_binder(programs, max_steps, &mut binder)
@@ -447,14 +475,13 @@ impl Supervisor {
 
     /// Starts the services selected by the `on boot` action against a caller-owned binder broker, so registrations,
     /// links, and transactions survive from one service to the next and remain observable after the run returns.
+    /// Properties set by `setprop` are still fresh for this call.
     pub fn run_with_binder(&self, programs: &BTreeMap<String, Vec<u8>>, max_steps: u64, binder: &mut BinderBroker) -> Result<Report> {
         self.run_trigger("boot", programs, max_steps, binder)
     }
 
-    /// Runs the services selected by every `on <trigger>` action matching `trigger`, in action order and service
-    /// declaration order inside `class_start`. A `class_start` skips `disabled` services; an explicit `start` may
-    /// launch them. Planning the same service twice is a no-op, as repeated starts are in init. Each service gets
-    /// its own address space, host, and descriptor table; only the caller's binder broker is carried between them.
+    /// Runs every `on <trigger>` action matching `trigger` with a fresh property store for this call, so `setprop`
+    /// commands are visible to services started by the same call but do not survive to another one.
     pub fn run_trigger(
         &self,
         trigger: &str,
@@ -462,8 +489,30 @@ impl Supervisor {
         max_steps: u64,
         binder: &mut BinderBroker,
     ) -> Result<Report> {
+        let mut properties = PropertyStore::new();
+        self.run_trigger_with_properties(trigger, programs, max_steps, binder, &mut properties)
+    }
+
+    /// Runs the commands of every `on <trigger>` action matching `trigger` in file order: `setprop` updates the
+    /// caller's property store immediately, and each service starts with a copy of the store as it stands at that
+    /// point in the sequence. A guest reads properties through `/dev/__properties__` and cannot change the caller's
+    /// store. A `class_start` skips `disabled` services and an explicit `start` may launch them; planning the same
+    /// service twice is a no-op. Each service gets its own address space, host, and descriptor table; only the
+    /// caller's binder broker and property store are carried between them.
+    pub fn run_trigger_with_properties(
+        &self,
+        trigger: &str,
+        programs: &BTreeMap<String, Vec<u8>>,
+        max_steps: u64,
+        binder: &mut BinderBroker,
+        properties: &mut PropertyStore,
+    ) -> Result<Report> {
+        enum Step {
+            SetProp(String, String),
+            Start(usize),
+        }
         let mut matched = false;
-        let mut planned: Vec<usize> = Vec::new();
+        let mut steps: Vec<Step> = Vec::new();
         let mut scheduled = vec![false; self.services.len()];
         for action in self.actions.iter().filter(|action| action.trigger == trigger) {
             matched = true;
@@ -477,17 +526,18 @@ impl Supervisor {
                             .ok_or_else(|| Error::new(format!("unknown service `{name}`")))?;
                         if !scheduled[index] {
                             scheduled[index] = true;
-                            planned.push(index);
+                            steps.push(Step::Start(index));
                         }
                     }
                     Command::ClassStart(class_name) => {
                         for (index, service) in self.services.iter().enumerate() {
                             if service.class_name() == class_name.as_str() && !service.disabled && !scheduled[index] {
                                 scheduled[index] = true;
-                                planned.push(index);
+                                steps.push(Step::Start(index));
                             }
                         }
                     }
+                    Command::SetProp { name, value } => steps.push(Step::SetProp(name.clone(), value.clone())),
                 }
             }
         }
@@ -495,13 +545,23 @@ impl Supervisor {
             return bail(format!("init.rc has no `on {trigger}` action"));
         }
         let mut started = Vec::new();
-        for index in planned {
+        for step in steps {
+            let index = match step {
+                Step::SetProp(name, value) => {
+                    properties
+                        .set(&name, &value)
+                        .map_err(|error| Error::new(format!("action `{trigger}` setprop `{name}`: {error}")))?;
+                    continue;
+                }
+                Step::Start(index) => index,
+            };
             let service = &self.services[index];
             let bytes = programs
                 .get(service.name())
                 .ok_or_else(|| Error::new(format!("service `{}` has no program to start", service.name())))?;
             let (mut machine, initial_brk) = Machine::from_elf_with_args(bytes, &service.argv())?;
             machine.devices.binder = std::mem::take(binder);
+            machine.devices.properties = properties.clone();
             let mut host = MemoryHost::new();
             let mut state = LinuxState::new(initial_brk);
             let outcome = linux::run(&mut machine, &mut host, &mut state, max_steps);
@@ -604,6 +664,37 @@ mod tests {
         bytes
     }
 
+    /// One hand-assembled guest that opens `/dev/__properties__`, reads up to 64 bytes into virtual `0x3080`, writes
+    /// exactly the bytes read to fd 1, and exits zero. The path lives at virtual `0x3040`; the read count returned in
+    /// x0 is copied to the write length with `add x2, x0, #0` (`ADD (immediate)` with imm12 zero, Rn x0, Rd x2).
+    fn property_reader_elf() -> Vec<u8> {
+        let mut bytes = service_elf_skeleton();
+        let program: [u32; 17] = [
+            0x92800C60, // movn x0, #99              ; AT_FDCWD (-100)
+            0xD2860801, // movz x1, #0x3040          ; "/dev/__properties__"
+            0xD2800002, // movz x2, #0               ; O_RDONLY
+            0xD2800708, // movz x8, #56              ; openat
+            0xD4000001, // svc  #0
+            0xD2861001, // movz x1, #0x3080          ; read buffer
+            0xD2800802, // movz x2, #64              ; read count
+            0xD28007E8, // movz x8, #63              ; read
+            0xD4000001, // svc  #0
+            0x91000002, // add  x2, x0, #0           ; write length = bytes read
+            0xD2800020, // movz x0, #1               ; fd 1
+            0xD2861001, // movz x1, #0x3080          ; read buffer
+            0xD2800808, // movz x8, #64              ; write
+            0xD4000001, // svc  #0
+            0xD2800000, // movz x0, #0               ; exit 0
+            0xD2800BA8, // movz x8, #93              ; exit
+            0xD4000001, // svc  #0
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes[0x2040..0x2054].copy_from_slice(b"/dev/__properties__\0");
+        bytes
+    }
+
     #[test]
     fn parse_keeps_service_order_options_and_action_commands() {
         let text = concat!(
@@ -639,6 +730,18 @@ mod tests {
             vec![Command::Start("servicemanager".to_string())],
             supervisor.actions()[1].commands().to_vec()
         );
+        let sets = Supervisor::parse("service a /bin/a\non boot\n\tsetprop ro.demo yes\n\tstart a\n")
+            .expect("a setprop action parses");
+        assert_eq!(
+            vec![
+                Command::SetProp {
+                    name: "ro.demo".to_string(),
+                    value: "yes".to_string(),
+                },
+                Command::Start("a".to_string()),
+            ],
+            sets.actions()[0].commands().to_vec()
+        );
         let empty = Supervisor::parse("on boot\n").expect("a bare trigger parses");
         assert!(empty.services().is_empty());
         assert_eq!(1, empty.actions().len());
@@ -671,6 +774,13 @@ mod tests {
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tstart a b\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tstart missing\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tclass_start missing\n").is_err());
+        assert!(Supervisor::parse("service a /bin/a\non boot\n\tsetprop onlyname\n").is_err());
+        assert!(Supervisor::parse("service a /bin/a\non boot\n\tsetprop name value extra\n").is_err());
+        assert!(Supervisor::parse("service a /bin/a\non boot\n\tsetprop bad!name value\n").is_err());
+        assert!(Supervisor::parse(&format!("service a /bin/a\non boot\n\tsetprop name {}\n", "x".repeat(93))).is_err());
+        assert!(Supervisor::parse("service a /bin/a\n\tsetprop name value\n").is_err());
+        assert!(Supervisor::parse("service a /bin/a\n\tstart a\n").is_err());
+        assert!(Supervisor::parse("service a /bin/a\n\tclass_start default\n").is_err());
         let commands = "\tstart a\n".repeat(MAX_ACTION_COMMANDS + 1);
         assert!(Supervisor::parse(&format!("service a /bin/a\non boot\n{commands}")).is_err());
         let actions = "on boot\n".repeat(MAX_ACTIONS + 1);
@@ -786,6 +896,44 @@ mod tests {
             Supervisor::parse_files(&files, "/f0").is_ok(),
             "a chain of MAX_IMPORT_DEPTH imports is allowed"
         );
+    }
+
+    #[test]
+    fn run_trigger_applies_setprop_in_textual_order_for_later_services() {
+        let text = concat!(
+            "service reader /system/bin/reader\n",
+            "on early\n\tsetprop ro.demo yes\n",
+            "on boot\n\tsetprop sys.ready 1\n\tstart reader\n",
+        );
+        let supervisor = Supervisor::parse(text).expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("reader".to_string(), property_reader_elf());
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let early = supervisor
+            .run_trigger_with_properties("early", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the early action runs");
+        assert!(early.started().is_empty());
+        assert_eq!(Some("yes"), properties.get("ro.demo"));
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the boot action runs");
+        assert_eq!(1, report.started().len());
+        assert_eq!(0, report.started()[0].exit());
+        assert_eq!(b"ro.demo=yes\nsys.ready=1\n", report.started()[0].stdout());
+        assert_eq!(Some("1"), properties.get("sys.ready"));
+        let fresh = supervisor.run(&programs, 10_000).expect("a fresh run still runs");
+        assert_eq!(b"sys.ready=1\n", fresh.started()[0].stdout());
+        let ordered = Supervisor::parse("service reader /system/bin/reader\non boot\n\tstart reader\n\tsetprop after.value 1\n")
+            .expect("the ordered subset parses");
+        let mut seeded = PropertyStore::new();
+        seeded.set("before.value", "1").expect("a legal seed property");
+        let mut binder = BinderBroker::new();
+        let report = ordered
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut seeded)
+            .expect("the ordered action runs");
+        assert_eq!(b"before.value=1\n", report.started()[0].stdout());
+        assert_eq!(Some("1"), seeded.get("after.value"));
     }
 
     #[test]
