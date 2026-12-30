@@ -290,6 +290,18 @@ akan menjadi kernel yang benar.
   diimplementasikan kini diuji terhadap nilai di `include/uapi/asm-generic/unistd.h`, dan `sigaltstack` dikoreksi
   dari `131` (slot `tgkill`) menjadi `132` sesuai ABI AArch64 sehingga guest yang mengirim nomor kernel sungguhan
   mencapai handler-nya; total test 273, binary 3.128.352 byte.
+  `inotify_init1` (26), `inotify_add_watch` (27), dan `inotify_rm_watch` (28) hijau pada run **52641912099**
+  (commit `90cb23e`): `inotify_init1` hanya menerima `IN_CLOEXEC` dan `IN_NONBLOCK` serta menolak instance blocking
+  dengan `EOPNOTSUPP`; `inotify_add_watch` mengikuti urutan dan himpunan mask kernel (22 bit, `EEXIST` untuk
+  `IN_MASK_CREATE` pada watch yang sudah ada, `ENOSPC` lewat 256 watch, `EBADF`/`EINVAL`/`EFAULT`/`ENOENT` sesuai
+  kernel); `inotify_rm_watch` mengantrekan record `IN_IGNORED` di belakang penghapusan. Event hanya dihasilkan dari
+  operasi yang bisa dibuktikan interpreter ini: `IN_OPEN` dan `IN_CREATE` dengan nama anak pada `openat`, `IN_ACCESS`
+  pada read, `IN_MODIFY` pada write, `IN_CLOSE_WRITE`/`IN_CLOSE_NOWRITE` pada close, pengiriman `IN_ONESHOT` yang
+  diikuti `IN_IGNORED`, dan satu `IN_Q_OVERFLOW` ketika antrean 1024 event penuh. Format wire adalah header 16 byte
+  kernel plus nama ter-padding, antrean kosong adalah `EAGAIN`, dan record pertama yang lebih besar dari buffer
+  adalah `EINVAL`. Event anak direktori untuk rename/unlink tidak dihasilkan karena permukaan guest ini belum punya
+  syscall rename/unlink, dan tabel watch serta antrean event adalah state host yang tidak ikut snapshot sehingga
+  restore melakukan re-bind; total test 280, binary 3.153.984 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

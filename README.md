@@ -344,7 +344,18 @@ restore. A syscall-number audit is green in run
 [52590703480](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52590703480) at commit `5926a66`, bringing the
 suite to 273 tests: every implemented `__NR_*` constant is asserted against the values in
 `include/uapi/asm-generic/unistd.h`, and `sigaltstack` was corrected from `131` (the `tgkill` slot) to the kernel's
-`132` for AArch64, so a guest issuing the real ABI number now reaches the handler.
+`132` for AArch64, so a guest issuing the real ABI number now reaches the handler. `inotify` is green in run
+[52641912099](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52641912099) at commit `90cb23e`, bringing the
+suite to 280 tests: `inotify_init1` accepts only `IN_CLOEXEC` and `IN_NONBLOCK` and refuses a blocking instance with
+`EOPNOTSUPP`, `inotify_add_watch` follows the kernel's ordering and mask set (22 bits, `EEXIST` for `IN_MASK_CREATE`
+on an existing watch, `ENOSPC` past 256 watches, `EBADF`/`EINVAL`/`EFAULT`/`ENOENT` where the kernel answers them),
+and `inotify_rm_watch` queues the `IN_IGNORED` record behind the removal. Events are generated only from operations
+this interpreter can prove: `IN_OPEN` and `IN_CREATE` with the child name on `openat`, `IN_ACCESS` on a read,
+`IN_MODIFY` on a write, `IN_CLOSE_WRITE`/`IN_CLOSE_NOWRITE` on close, `IN_ONESHOT` delivery followed by
+`IN_IGNORED`, and one `IN_Q_OVERFLOW` when the 1024-event queue is full. The wire format is the kernel's 16-byte
+header plus the padded name, an empty queue is `EAGAIN`, and a first record too small for the buffer is `EINVAL`.
+Directory-child events for rename and unlink are not generated because this guest surface has no rename or unlink
+syscall, and the watch table and queue are host state that a snapshot does not carry, so a restore re-binds them.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
