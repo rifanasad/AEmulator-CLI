@@ -272,7 +272,9 @@ impl Supervisor {
                         return bail("an on line takes a single bare trigger in this subset");
                     }
                     if trigger.len() > MAX_SERVICE_TOKEN
-                        || !trigger.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+                        || !trigger
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
                     {
                         return bail(format!("trigger `{trigger}` is outside the supported bare-trigger subset"));
                     }
@@ -658,8 +660,7 @@ mod tests {
 
     #[test]
     fn lookup_without_registration_is_enoent_in_a_fresh_chain() {
-        let supervisor = Supervisor::parse("service native /system/bin/native\non boot\n\tstart native\n")
-            .expect("the subset parses");
+        let supervisor = Supervisor::parse("service native /system/bin/native\non boot\n\tstart native\n").expect("the subset parses");
         let mut programs = BTreeMap::new();
         programs.insert("native".to_string(), binder_service_elf(20, "servicemanager", false));
         let report = supervisor.run(&programs, 10_000).expect("the chain runs");
