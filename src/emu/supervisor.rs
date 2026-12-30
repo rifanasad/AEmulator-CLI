@@ -239,6 +239,9 @@ impl Report {
     }
 }
 
+/// One import loader for [`Supervisor::parse_loaded`]: resolves one validated import path to its text.
+type ImportLoader<'a> = &'a mut dyn FnMut(&str) -> Result<String>;
+
 /// One parse in progress: tables shared by the root file and every import, with the optional file map or loader and
 /// the set of files already parsed so a repeated or cyclic import fails closed.
 struct ParseSession<'a> {
@@ -246,7 +249,7 @@ struct ParseSession<'a> {
     actions: Vec<Action>,
     ignored_option_lines: usize,
     files: Option<&'a BTreeMap<String, String>>,
-    loader: Option<&'a mut dyn FnMut(&str) -> Result<String>>,
+    loader: Option<ImportLoader<'a>>,
     visited: BTreeSet<String>,
 }
 
