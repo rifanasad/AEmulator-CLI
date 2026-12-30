@@ -988,7 +988,10 @@ mod tests {
     /// virtual `0x3000`, the name at `0x3040`, the value at `0x3080`, and the device path at `0x3100`. `movn x0, #99`
     /// is `AT_FDCWD` (-100); the MOVZ/MOVK pair builds `PROP_SET` = `0x4020_5001`.
     fn property_setter_elf(name: &str, value: &str) -> Vec<u8> {
-        assert!(name.len() <= 0x40 && value.len() <= 0x80, "the name and value must fit their guest buffers");
+        assert!(
+            name.len() <= 0x40 && value.len() <= 0x80,
+            "the name and value must fit their guest buffers"
+        );
         let mut bytes = service_elf_skeleton();
         let program: [u32; 12] = [
             0x92800C60, // movn x0, #99               ; AT_FDCWD (-100)
@@ -1756,11 +1759,7 @@ mod tests {
         assert_eq!(2, report.started().len());
         assert_eq!("setter", report.started()[0].name());
         assert_eq!("witness", report.started()[1].name());
-        assert_eq!(
-            Some("1"),
-            properties.get("demo.guest"),
-            "the guest set reached the caller's store"
-        );
+        assert_eq!(Some("1"), properties.get("demo.guest"), "the guest set reached the caller's store");
     }
 
     #[test]
@@ -1807,7 +1806,11 @@ mod tests {
         let report = supervisor
             .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
             .expect("the chain runs");
-        assert_eq!(-95, report.started()[0].exit(), "a persist.* set is EOPNOTSUPP on this bounded surface");
+        assert_eq!(
+            -95,
+            report.started()[0].exit(),
+            "a persist.* set is EOPNOTSUPP on this bounded surface"
+        );
         assert!(properties.is_empty());
     }
 }

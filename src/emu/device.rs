@@ -1702,7 +1702,7 @@ impl Devices {
                     0
                 }
             }
-            DeviceKind::Binder => EPOLLERR, // the ioctl-only node has no stream data path at all
+            DeviceKind::Binder => EPOLLERR,          // the ioctl-only node has no stream data path at all
             DeviceKind::PropertyService => EPOLLERR, // the ioctl-only property node has no stream data path
             // The host answers an inotify descriptor from its own queue, so this arm is never reached.
             DeviceKind::Inotify => 0,

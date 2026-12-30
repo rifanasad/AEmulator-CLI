@@ -11,13 +11,13 @@ use crate::emu::device::{
     FB_VAR_SCREENINFO_SIZE,
 };
 use crate::emu::device::{InputDevice, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME};
+use crate::emu::device::{PropertyStore, MAX_PROPERTY_SETS, PROPERTY_NAME_MAX, PROPERTY_VALUE_MAX, PROP_SET};
 use crate::emu::device::{ASHMEM_GET_NAME, ASHMEM_GET_SIZE, ASHMEM_NAME_LEN, ASHMEM_SET_NAME, ASHMEM_SET_SIZE};
 use crate::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_PROT_MASK};
 use crate::emu::device::{
     BINDER_CLOSE, BINDER_DRAIN_DEATHS, BINDER_DRAIN_INCOMING, BINDER_DRAIN_REPLIES, BINDER_LINK_TO_DEATH, BINDER_LOOKUP, BINDER_REGISTER,
     BINDER_REPLY, BINDER_TRANSACT,
 };
-use crate::emu::device::{MAX_PROPERTY_SETS, PROP_SET, PROPERTY_NAME_MAX, PROPERTY_VALUE_MAX, PropertyStore};
 use crate::emu::fd::FdAllocator;
 use crate::emu::machine::{Machine, Stop};
 use crate::emu::memory::{EXEC, READ, WRITE};
@@ -2236,11 +2236,7 @@ fn property_service_ioctl(machine: &mut Machine, request: u64, argument: u64) ->
     // service has already queued, so the supervisor's later drain cannot fail late.
     if name.starts_with("ro.") {
         let queued = machine.devices.properties.get(&name).is_some()
-            || machine
-                .devices
-                .pending_property_sets
-                .iter()
-                .any(|(pending, _)| pending == &name);
+            || machine.devices.pending_property_sets.iter().any(|(pending, _)| pending == &name);
         if queued {
             return -EACCES;
         }
