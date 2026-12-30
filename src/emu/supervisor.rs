@@ -1641,12 +1641,8 @@ mod tests {
         assert!(multi.services()[0].has_class("core"));
         assert!(multi.services()[0].has_class("graphics"));
         assert!(!multi.services()[0].has_class("default"));
-        let replaced = Supervisor::parse(concat!(
-            "service a /bin/a\n",
-            "\tclass core\n",
-            "\tclass graphics\n",
-        ))
-        .expect("a repeated class option replaces earlier names");
+        let replaced = Supervisor::parse(concat!("service a /bin/a\n", "\tclass core\n", "\tclass graphics\n",))
+            .expect("a repeated class option replaces earlier names");
         assert_eq!(vec!["graphics".to_string()], replaced.services()[0].class_names());
         assert!(!replaced.services()[0].has_class("core"));
     }
