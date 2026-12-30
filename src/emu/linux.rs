@@ -5250,6 +5250,7 @@ mod tests {
 
         // A write at the start is readable back, and the descriptor moves like a file position.
         assert_eq!(4, device_write(&mut machine, &mut host, &state, fd as u64, b"abcd"));
+        assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, 0, 0), "the write moved the position to the end");
         let mut contents = [0u8; 4];
         assert_eq!(4, device_read(&mut machine, &mut host, &state, fd as u64, &mut contents));
         assert_eq!(b"abcd", &contents[..]);
