@@ -410,6 +410,13 @@ akan menjadi kernel yang benar.
   guest launcher yang membaca balasan, membaca snapshot properti, lalu melukis frame-nya menimpa frame boot.
   Supervisor tetap menjalankan program guest berurutan sampai selesai dan belum mem-boot OS; total test 317,
   binary 3.166.912 byte.
+  CLI kini menjalankan supervisor bounded yang sama, hijau pada run **52700622026** (commit `9a44ec9`): perintah
+  `aemu supervisor [--trigger NAME] [--max-steps N] [--fb WIDTHxHEIGHT] <init.rc> <root-dir>` mem-parse subset
+  init.rc, memetakan path command absolut ternormalisasi tiap service ke bawah direktori root, menjalankan trigger
+  pilihan dengan state binder/properti/framebuffer bersama, meneruskan stdout tiap layanan yang start, mencetak
+  ringkasan exit/langkah ke stderr, dan gagal tertutup pada path tidak aman, program hilang, run kosong, atau exit
+  non-nol. `import` top-level tetap di luar bentuk CLI ini dan supervisor belum mem-boot OS; total test 321 (15
+  binary test), binary 3.232.448 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

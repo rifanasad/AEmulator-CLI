@@ -57,6 +57,7 @@ cargo test --all-targets
 target/release/aemu info
 target/release/aemu elf ./program
 target/release/aemu exec --max-steps 10000000 ./program
+target/release/aemu supervisor --fb 2x1 ./init.rc ./root
 target/release/aemu console ./program
 target/release/aemu exec /lib/ld-musl-aarch64.so.1 --library-path /usr/lib/aarch64-linux-musl ./dynamic-program
 target/release/aemu rom list
@@ -69,8 +70,12 @@ target/release/aemu rom import ./sparse-system.img --images-dir ./images --expan
 `aemu exec` runs an AArch64 ELF and forwards argv and its file/console syscalls to the host. The second form runs the
 musl dynamic linker as a guest; that linker maps and relocates the dynamic program. `aemu console` reads
 whitespace-separated `pause`, `resume`, `step`, and `stop` commands from stdin and executes one instruction per
-`step` through the bounded console state machine. This is not a Linux distribution or an Android system yet;
-devices, Android's bionic ABI and most syscalls are still ahead on the roadmap.
+`step` through the bounded console state machine. `aemu supervisor` parses the bounded init.rc subset from a file,
+resolves each declared service's absolute normalized command path under the root directory, runs the chosen trigger
+with shared binder, property, and framebuffer state, forwards each started service's stdout, and fails closed on
+unsafe paths, missing programs, empty runs, or non-zero exits; top-level imports stay outside this CLI form. This is
+not a Linux distribution or an Android system yet; devices, Android's bionic ABI and most syscalls are still ahead
+on the roadmap.
 
 ## Repository layout
 
@@ -478,6 +483,14 @@ system_server guest registers the `package` service and sets `sys.boot_completed
 the package client, the package manager that drains the query and replies `com.android.launcher/.Launcher`, and a
 launcher guest that reads the reply and the property snapshot and paints its own frame over the boot frame. The
 supervisor still runs guest programs to completion sequentially rather than booting an OS.
+The bounded init.rc supervisor is now reachable from the binary itself, green in run
+[52700622026](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52700622026) at commit `9a44ec9`, bringing
+the suite to 321 tests across 15 test binaries and the release binary to 3.232.448 bytes: `aemu supervisor
+[--trigger NAME] [--max-steps N] [--fb WIDTHxHEIGHT] <init.rc> <root-dir>` parses the same init.rc subset, maps
+each declared service's absolute normalized command path under the root directory, runs the chosen trigger with
+shared binder, property, and framebuffer state, forwards each started service's stdout, prints exit/step summaries
+on stderr, and fails closed on unsafe paths, missing programs, empty runs, or non-zero exits. Top-level imports stay
+outside this CLI form and the supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
