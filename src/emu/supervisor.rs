@@ -4,6 +4,7 @@
 //! service in file order as its own guest program, and reports each one's exit and stdout. It never claims a boot;
 //! a missing program, an unsupported directive, or a failing service fails closed instead of continuing.
 
+use crate::binder::BinderBroker;
 use crate::emu::linux::{self, LinuxState, MemoryHost};
 use crate::emu::machine::Machine;
 use crate::error::{bail, Result};
@@ -167,18 +168,35 @@ impl Supervisor {
     }
 
     /// Starts every service in file order, each as its own guest program with its own host, and reports the result.
-    /// A missing program or a failing run stops the chain at that service instead of claiming a boot.
+    /// A fresh binder broker is shared for this run, so a service that registers a name is visible to the services
+    /// started after it. A missing program or a failing run stops the chain at that service instead of claiming a boot.
     pub fn run(&self, programs: &BTreeMap<String, Vec<u8>>, max_steps: u64) -> Result<Report> {
+        let mut binder = BinderBroker::new();
+        self.run_with_binder(programs, max_steps, &mut binder)
+    }
+
+    /// Starts every service against a caller-owned binder broker, so registrations, links, and transactions survive
+    /// from one service to the next and remain observable after the chain returns. The broker is put into the
+    /// service's machine for the duration of its run and taken back before the next service, which keeps each
+    /// service's address space and descriptor table separate while the broker stays system-wide.
+    pub fn run_with_binder(
+        &self,
+        programs: &BTreeMap<String, Vec<u8>>,
+        max_steps: u64,
+        binder: &mut BinderBroker,
+    ) -> Result<Report> {
         let mut started = Vec::new();
         for service in &self.services {
             let bytes = programs
                 .get(service.name())
                 .ok_or_else(|| crate::error::Error::new(format!("service `{}` has no program to start", service.name())))?;
             let (mut machine, initial_brk) = Machine::from_elf_with_args(bytes, &service.argv())?;
+            machine.devices.binder = std::mem::take(binder);
             let mut host = MemoryHost::new();
             let mut state = LinuxState::new(initial_brk);
-            let exit = linux::run(&mut machine, &mut host, &mut state, max_steps)
-                .map_err(|error| crate::error::Error::new(format!("service `{}` failed: {error}", service.name())))?;
+            let outcome = linux::run(&mut machine, &mut host, &mut state, max_steps);
+            *binder = std::mem::take(&mut machine.devices.binder);
+            let exit = outcome.map_err(|error| crate::error::Error::new(format!("service `{}` failed: {error}", service.name())))?;
             started.push(ServiceReport {
                 name: service.name().to_string(),
                 exit: exit.code,
@@ -194,9 +212,9 @@ impl Supervisor {
 mod tests {
     use super::*;
 
-    /// One hand-assembled guest program: it writes `text` to fd 1 and exits with `code`. The words are derived
-    /// from the ARM ARM exactly as the E1/E2 fixtures are: MOVZ x0/x1/x2/x8, SVC #0, then MOVZ x0/x8 and SVC #0.
-    fn service_elf(text: &[u8], code: u32) -> Vec<u8> {
+    /// One fixed ET_EXEC skeleton: a single RWX PT_LOAD maps file bytes 0..0x3000 onto virtual 0x1000..0x4000, so a
+    /// virtual address `V` lives at file offset `V - 0x1000` and the entry at virtual `0x2000` is file offset `0x1000`.
+    fn service_elf_skeleton() -> Vec<u8> {
         let mut bytes = vec![0u8; 0x3000];
         bytes[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
         bytes[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
@@ -214,6 +232,13 @@ mod tests {
         bytes[96..104].copy_from_slice(&0x3000u64.to_le_bytes()); // p_filesz
         bytes[104..112].copy_from_slice(&0x3000u64.to_le_bytes()); // p_memsz
         bytes[112..120].copy_from_slice(&0x1000u64.to_le_bytes()); // p_align
+        bytes
+    }
+
+    /// One hand-assembled guest program: it writes `text` to fd 1 and exits with `code`. The words are derived
+    /// from the ARM ARM exactly as the E1/E2 fixtures are: MOVZ x0/x1/x2/x8, SVC #0, then MOVZ x0/x8 and SVC #0.
+    fn service_elf(text: &[u8], code: u32) -> Vec<u8> {
+        let mut bytes = service_elf_skeleton();
         let program: [u32; 8] = [
             0xD2800020,             // movz x0, #1                 ; fd 1
             0xD2860001,             // movz x1, #0x3000            ; buffer
@@ -228,6 +253,44 @@ mod tests {
             bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
         }
         bytes[0x2000..0x2000 + text.len()].copy_from_slice(text);
+        bytes
+    }
+
+    /// One hand-assembled guest that opens `/dev/binder`, issues one `BINDER_REGISTER` or `BINDER_LOOKUP` request,
+    /// and exits with the ioctl result as its exit code. The 48-byte call record sits at virtual `0x3000` (pid at +0,
+    /// payload pointer at +24 = virtual `0x3040`, payload length at +32), the service name at `0x3040`, and the
+    /// device path at `0x3080`. `movn x0, #99` is `AT_FDCWD` (-100), the MOVZ/MOVK pair builds `0xC030_4201` or
+    /// `0xC030_4202` from the two 16-bit halves, and SVC #0 traps. Both constants are checked against the adapter
+    /// encodings in `tests/device_syscalls.rs`.
+    fn binder_service_elf(pid: u32, name: &str, register: bool) -> Vec<u8> {
+        assert!(name.len() <= crate::binder::MAX_BINDER_NAME_BYTES);
+        let mut bytes = service_elf_skeleton();
+        let low: u32 = if register { 0x4201 } else { 0x4202 };
+        let program: [u32; 12] = [
+            0x92800C60,                // movn x0, #99               ; AT_FDCWD (-100)
+            0xD2861001,                // movz x1, #0x3080           ; "/dev/binder"
+            0xD2800042,                // movz x2, #2                ; O_RDWR
+            0xD2800708,                // movz x8, #56               ; openat
+            0xD4000001,                // svc  #0
+            0xD2B80601,                // movz x1, #0xC030, lsl #16  ; ioctl request high half
+            0xF2800000 | 1 | low << 5, // movk x1, #0x4201|0x4202    ; low half, BINDER_REGISTER or LOOKUP
+            0xD2860002,                // movz x2, #0x3000           ; BinderCall record
+            0xD28003A8,                // movz x8, #29               ; ioctl
+            0xD4000001,                // svc  #0
+            0xD2800BA8,                // movz x8, #93               ; exit
+            0xD4000001,                // svc  #0
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let call = 0x2000usize; // file offset of virtual 0x3000
+        bytes[call..call + 4].copy_from_slice(&pid.to_le_bytes());
+        bytes[call + 24..call + 32].copy_from_slice(&0x3040u64.to_le_bytes());
+        bytes[call + 32..call + 40].copy_from_slice(&(name.len() as u64).to_le_bytes());
+        let name_offset = 0x2040usize; // file offset of virtual 0x3040
+        bytes[name_offset..name_offset + name.len()].copy_from_slice(name.as_bytes());
+        let path_offset = 0x2080usize; // file offset of virtual 0x3080
+        bytes[path_offset..path_offset + 12].copy_from_slice(b"/dev/binder\0");
         bytes
     }
 
@@ -287,5 +350,33 @@ mod tests {
         programs.insert("second".to_string(), service_elf(b"OK!\n", 0));
         let error = supervisor.run(&programs, 10_000).unwrap_err().to_string();
         assert!(error.contains("first"), "the missing program is named: {error}");
+    }
+
+    #[test]
+    fn run_shares_the_binder_broker_across_services() {
+        let supervisor =
+            Supervisor::parse("service servicemanager /system/bin/servicemanager\nservice native /system/bin/native\n")
+                .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("servicemanager".to_string(), binder_service_elf(10, "servicemanager", true));
+        programs.insert("native".to_string(), binder_service_elf(20, "servicemanager", false));
+        let mut binder = BinderBroker::new();
+        let report = supervisor.run_with_binder(&programs, 10_000, &mut binder).expect("the chain runs");
+        assert_eq!(1, report.started()[0].exit(), "registration returns handle 1");
+        assert_eq!(
+            1,
+            report.started()[1].exit(),
+            "lookup resolves the name the previous service registered"
+        );
+        assert_eq!(Some(1), binder.lookup(30, "servicemanager").unwrap());
+    }
+
+    #[test]
+    fn lookup_without_registration_is_enoent_in_a_fresh_chain() {
+        let supervisor = Supervisor::parse("service native /system/bin/native\n").expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("native".to_string(), binder_service_elf(20, "servicemanager", false));
+        let report = supervisor.run(&programs, 10_000).expect("the chain runs");
+        assert_eq!(-2, report.started()[0].exit(), "an unregistered binder name is ENOENT");
     }
 }
