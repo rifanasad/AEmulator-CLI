@@ -1813,4 +1813,30 @@ mod tests {
         );
         assert!(properties.is_empty());
     }
+
+    #[test]
+    fn run_trigger_chains_a_guest_boot_completed_set_to_a_launcher_read() {
+        let supervisor = Supervisor::parse(concat!(
+            "service system_server /system/bin/system_server\n",
+            "service launcher /system/bin/launcher\n",
+            "on boot\n",
+            "\tstart system_server\n",
+            "on property:sys.boot_completed=1\n",
+            "\tstart launcher\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("system_server".to_string(), property_setter_elf("sys.boot_completed", "1"));
+        programs.insert("launcher".to_string(), property_reader_elf());
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the chain runs");
+        assert_eq!(2, report.started().len());
+        assert_eq!("system_server", report.started()[0].name());
+        assert_eq!("launcher", report.started()[1].name());
+        assert_eq!(Some("1"), properties.get("sys.boot_completed"), "the guest set propagated");
+        assert_eq!(b"sys.boot_completed=1\n", report.started()[1].stdout(), "the launcher read it back");
+    }
 }
