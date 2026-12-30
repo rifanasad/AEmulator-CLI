@@ -357,9 +357,7 @@ fn validate_setprop_name(name: &str) -> Result<()> {
         ));
     }
     if name == "selinux.restorecon_recursive" {
-        return bail(
-            "init.rc setprop `selinux.restorecon_recursive` cannot restore labels; restorecon is outside the supported subset",
-        );
+        return bail("init.rc setprop `selinux.restorecon_recursive` cannot restore labels; restorecon is outside the supported subset");
     }
     if name == "sys.powerctl" {
         return bail("init.rc setprop `sys.powerctl` is outside the supported subset; power control is not modeled");
