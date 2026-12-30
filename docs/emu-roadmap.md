@@ -450,6 +450,13 @@ akan menjadi kernel yang benar.
   berdasarkan nama lewat `PROP_GET`, bukan snapshot `/dev/__properties__`, lalu mencetak `sys.boot_completed=1` dari
   nilai itu; keenam layanan guest clang tetap exit 0 dengan stdout yang sama, dan supervisor belum mem-boot OS;
   total test 330 (15 binary test), binary 3.235.584 byte.
+  Perintah aksi init.rc `enable <service>` kini didukung supervisor, hijau pada run **52706303611** (commit
+  `c7020ba`): `enable` menyebut service yang terdeklarasi dan menghapus flag `disabled`-nya untuk sisa run sehingga
+  `class_start` sesudahnya dapat merencanakannya, sedangkan `class_start` sebelum `enable` tetap melewatinya;
+  `start` eksplisit tetap boleh menjalankan service disabled kapan pun, nama tak dikenal atau perintah salah tempat
+  gagal tertutup, dan flag ini state runtime yang mulai bersih tiap run. Di rantai E7 CI keenam layanan guest clang
+  tetap exit 0 dengan stdout yang sama, dan supervisor belum mem-boot OS; total test 332 (15 binary test), binary
+  3.236.448 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

@@ -78,7 +78,9 @@ under the same root, depth-first at the import line, with the same absolute lite
 depth, and cycle bounds as the core parser, and fail closed on missing or unsafe imports. A `ctl.start` property set
 from the guest property node or an init.rc `setprop` command is not stored: the supervisor treats it as a bounded
 control message, starts the named service at most once per run, and fails closed on an unknown name; other `ctl.*`
-names are still refused by the guest node. This is not a Linux distribution or an Android system yet; devices,
+names are still refused by the guest node. A `disabled` service is skipped by `class_start` until an `enable` action
+clears that flag for the rest of the run, while an explicit `start` may still launch it. This is not a Linux
+distribution or an Android system yet; devices,
 Android's bionic ABI and most syscalls are still ahead on the roadmap.
 
 ## Repository layout
@@ -533,6 +535,14 @@ length as return; a missing property is `ENOENT`, an illegal name `EINVAL`, a bu
 request stays `ENOTTY`. In the CI E7 chain the launcher (1292 instructions) now reads `sys.boot_completed` by name
 through `PROP_GET` instead of the `/dev/__properties__` snapshot and prints `sys.boot_completed=1` from that value;
 all six clang-built guest services still exit zero with the same answer and property output, and the supervisor
+still does not boot an OS.
+The supervisor now supports the init.rc `enable` action command, green in run
+[52706303611](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52706303611) at commit `c7020ba`, with 332
+tests across 15 test binaries and the release binary at 3.236.448 bytes. `enable <service>` names a declared service
+and clears its `disabled` flag for the rest of the run, so a later `class_start` can plan it while a `class_start`
+before the `enable` still skips it; an explicit `start` may launch a disabled service at any time, an unknown name or
+misplaced command fails closed, and the flag is runtime state that starts fresh on each run. In the CI E7 chain the
+six clang-built services still exit zero with the same answer and `sys.boot_completed=1` output, and the supervisor
 still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
