@@ -2194,12 +2194,12 @@ fn memfd_create_gives_the_guest_an_anonymous_file_it_can_use() {
     assert_eq!(2, fixture.guest_pread(fd, 2, 2));
     let mut prefix = [0u8; 2];
     fixture.machine.mem.read(READ_PAGE, &mut prefix).unwrap();
-    assert_eq!(b"he", prefix.as_slice());
+    assert_eq!(b"ll", prefix.as_slice(), "pread reads at the requested offset");
     assert_eq!(5, fixture.guest_lseek(fd, 0, 1), "pread leaves the position alone");
     assert_eq!(0, fixture.guest_read(fd, 4).0, "a read at the end is short");
 
     // A write past the bound is EFBIG, and closing the descriptor releases the lease.
-    assert_eq!(0, fixture.guest_lseek(fd, 16 * 1024 * 1024 - 2, 0));
+    assert_eq!(16 * 1024 * 1024 - 2, fixture.guest_lseek(fd, 16 * 1024 * 1024 - 2, 0), "SEEK_SET moves to the offset near the bound");
     assert_eq!((-EFBIG) as u64, fixture.guest_write(fd, b"abcd"));
     assert_eq!(0, fixture.guest_close(fd));
 }
