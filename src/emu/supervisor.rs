@@ -1020,6 +1020,53 @@ mod tests {
         bytes
     }
 
+    /// One hand-assembled launcher guest: opens `/dev/__properties__` read-only, writes the snapshot it read to fd
+    /// 1, then opens `/dev/graphics/fb0` read-write and paints `pixels` at offset zero, and exits zero. The property
+    /// path sits at `0x3040`, the fb0 path at `0x3060`, the property read buffer at `0x3080`, and the pixel buffer at
+    /// `0x3100`. The read count in x0 becomes the write length through `add x2, x0, #0`.
+    fn property_reader_framebuffer_writer_elf(pixels: &[u8]) -> Vec<u8> {
+        assert!(
+            !pixels.is_empty() && pixels.len() <= 0x40,
+            "the pixel buffer must fit below the end of the segment"
+        );
+        let mut bytes = service_elf_skeleton();
+        let length_word = 0xD2800002 | ((pixels.len() as u32) << 5); // movz x2, #len ; write count
+        let program: [u32; 26] = [
+            0x92800C60,  // movn x0, #99     ; AT_FDCWD (-100)
+            0xD2860801,  // movz x1, #0x3040 ; "/dev/__properties__"
+            0xD2800002,  // movz x2, #0      ; O_RDONLY
+            0xD2800708,  // movz x8, #56     ; openat
+            0xD4000001,  // svc  #0          ; x0 = fd
+            0xD2861001,  // movz x1, #0x3080 ; read buffer
+            0xD2800802,  // movz x2, #64     ; read count
+            0xD28007E8,  // movz x8, #63     ; read
+            0xD4000001,  // svc  #0
+            0x91000002,  // add  x2, x0, #0  ; write length = bytes read
+            0xD2800020,  // movz x0, #1      ; fd 1
+            0xD2861001,  // movz x1, #0x3080 ; read buffer
+            0xD2800808,  // movz x8, #64     ; write
+            0xD4000001,  // svc  #0          ; stdout gets the property snapshot
+            0x92800C60,  // movn x0, #99     ; AT_FDCWD (-100)
+            0xD2860C01,  // movz x1, #0x3060 ; "/dev/graphics/fb0"
+            0xD2800042,  // movz x2, #2      ; O_RDWR
+            0xD2800708,  // movz x8, #56     ; openat
+            0xD4000001,  // svc  #0          ; x0 = fb fd
+            0xD2862001,  // movz x1, #0x3100 ; pixel buffer
+            length_word, // movz x2, #len    ; write count
+            0xD2800808,  // movz x8, #64     ; write
+            0xD4000001,  // svc  #0          ; paints the launcher frame at offset zero
+            0xD2800000,  // movz x0, #0      ; exit 0
+            0xD2800BA8,  // movz x8, #93     ; exit
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes[0x2040..0x2054].copy_from_slice(b"/dev/__properties__\0");
+        bytes[0x2060..0x2072].copy_from_slice(b"/dev/graphics/fb0\0");
+        bytes[0x2100..0x2100 + pixels.len()].copy_from_slice(pixels);
+        bytes
+    }
+
     #[test]
     fn parse_keeps_service_order_options_and_action_commands() {
         let text = concat!(
@@ -1838,5 +1885,44 @@ mod tests {
         assert_eq!("launcher", report.started()[1].name());
         assert_eq!(Some("1"), properties.get("sys.boot_completed"), "the guest set propagated");
         assert_eq!(b"sys.boot_completed=1\n", report.started()[1].stdout(), "the launcher read it back");
+    }
+
+    #[test]
+    fn run_trigger_paints_the_launcher_frame_after_a_guest_sets_boot_completed() {
+        let supervisor = Supervisor::parse(concat!(
+            "service system_server /system/bin/system_server\n",
+            "service launcher /system/bin/launcher\n",
+            "on boot\n",
+            "\tstart system_server\n",
+            "on property:sys.boot_completed=1\n",
+            "\tstart launcher\n",
+        ))
+        .expect("the subset parses");
+        let pixels = [0xABu8, 0xCD, 0xEF, 0x01];
+        let mut programs = BTreeMap::new();
+        programs.insert("system_server".to_string(), property_setter_elf("sys.boot_completed", "1"));
+        programs.insert("launcher".to_string(), property_reader_framebuffer_writer_elf(&pixels));
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let mut framebuffer = FrameBuffer::new(2, 1, PixelFormat::Rgb565).expect("a 2x1 RGB565 framebuffer is in bounds");
+        let report = supervisor
+            .run_trigger_with_framebuffer("boot", &programs, 10_000, &mut binder, &mut properties, &mut framebuffer)
+            .expect("the chain runs");
+        assert_eq!(2, report.started().len());
+        assert_eq!("system_server", report.started()[0].name());
+        assert_eq!("launcher", report.started()[1].name());
+        assert_eq!(0, report.started()[0].exit());
+        assert_eq!(0, report.started()[1].exit());
+        assert_eq!(Some("1"), properties.get("sys.boot_completed"), "the guest set propagated");
+        assert_eq!(
+            b"sys.boot_completed=1\n",
+            report.started()[1].stdout(),
+            "the launcher read the boot-completed property back"
+        );
+        assert_eq!(
+            pixels.as_slice(),
+            framebuffer.bytes(),
+            "the launcher painted its frame onto the shared display"
+        );
     }
 }
