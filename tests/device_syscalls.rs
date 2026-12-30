@@ -2177,7 +2177,7 @@ fn memfd_create_gives_the_guest_an_anonymous_file_it_can_use() {
         fixture.syscall(NR_MEMFD_CREATE, [PATH_PAGE, MFD_HUGETLB as u64, 0, 0, 0, 0])
     );
     assert_eq!((-EINVAL) as u64, fixture.syscall(NR_MEMFD_CREATE, [PATH_PAGE, 0x20, 0, 0, 0, 0]));
-    let fd = fixture.syscall(NR_MEMFD_CREATE, [PATH_PAGE, MFD_CLOEXEC | MFD_ALLOW_SEALING as u64, 0, 0, 0, 0]);
+    let fd = fixture.syscall(NR_MEMFD_CREATE, [PATH_PAGE, (MFD_CLOEXEC | MFD_ALLOW_SEALING) as u64, 0, 0, 0, 0]);
     assert!(fd > 2, "the memfd takes a free descriptor");
 
     // The guest writes, seeks back, and reads the same bytes, and fstat reports the size it grew to.
