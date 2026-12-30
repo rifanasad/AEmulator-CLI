@@ -515,6 +515,7 @@ const EINVAL: i64 = 22;
 const EAGAIN: i64 = 11;
 const EEXIST: i64 = 17;
 const ENOSPC: i64 = 28;
+const EFBIG: i64 = 27;
 
 /// The `eventfd` node has no path: a guest creates it with the `eventfd2` syscall and reads or writes its 8-byte
 /// counter through the descriptor, exactly like the kernel anonymous inode named `[eventfd]`.
@@ -585,6 +586,7 @@ pub enum DeviceKind {
     EventFd,
     Epoll,
     Inotify,
+    Memfd,
 }
 
 impl DeviceKind {
@@ -1280,6 +1282,121 @@ fn write_event_record(output: &mut [u8], offset: usize, event: &InotifyEvent) {
     }
 }
 
+/// The `memfd_create` flag set from `include/uapi/linux/memfd.h`. `MFD_CLOEXEC` has no effect because this surface
+/// implements no `execve`, `MFD_ALLOW_SEALING` is recorded because the guest surface has no `fcntl` to apply a seal
+/// with, and the two execution flags describe the inode mode the kernel would report.
+pub const MFD_CLOEXEC: u32 = 0x0001;
+pub const MFD_ALLOW_SEALING: u32 = 0x0002;
+pub const MFD_HUGETLB: u32 = 0x0004;
+pub const MFD_NOEXEC_SEAL: u32 = 0x0008;
+pub const MFD_EXEC: u32 = 0x0010;
+/// The huge-page size encoding `MFD_HUGETLB` carries in its high bits, exactly as the kernel shifts it.
+pub const MFD_HUGE_SHIFT: u32 = 26;
+pub const MFD_HUGE_MASK: u32 = 0x3f;
+const MFD_ALL_FLAGS: u32 = MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_HUGETLB | MFD_NOEXEC_SEAL | MFD_EXEC;
+const MFD_HUGE_BITS: u32 = MFD_HUGE_MASK << MFD_HUGE_SHIFT;
+/// The kernel's `MFD_NAME_MAX_LEN`: `NAME_MAX` minus the six-byte `memfd:` prefix.
+pub const MFD_NAME_MAX_LEN: usize = 249;
+/// Bounded memfd limits standing in for the kernel's shmem accounting.
+pub const MAX_MEMFD_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_MEMFDS: usize = 16;
+
+/// The outcome of validating a `memfd_create` flag word against the kernel's `SYSCALL_DEFINE2(memfd_create)`.
+pub enum MemfdRequest {
+    Accepted,
+    UnknownFlags,
+    ExecConflict,
+    /// A huge-page file needs a backing store this surface does not have, so it is refused loudly.
+    HugetlbUnsupported,
+}
+
+pub fn memfd_request(flags: u32) -> MemfdRequest {
+    if flags & MFD_HUGETLB != 0 {
+        if flags & !(MFD_ALL_FLAGS | MFD_HUGE_BITS) != 0 {
+            return MemfdRequest::UnknownFlags;
+        }
+    } else if flags & !MFD_ALL_FLAGS != 0 {
+        return MemfdRequest::UnknownFlags;
+    }
+    if flags & MFD_EXEC != 0 && flags & MFD_NOEXEC_SEAL != 0 {
+        return MemfdRequest::ExecConflict;
+    }
+    if flags & MFD_HUGETLB != 0 {
+        return MemfdRequest::HugetlbUnsupported;
+    }
+    MemfdRequest::Accepted
+}
+
+/// One anonymous memfd file: the name the guest gave it, the flags it asked for, and its bounded bytes. The kernel
+/// builds these on shmem, so a write past the end zero-fills the gap and a read at or past the end is short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemfdState {
+    name: String,
+    flags: u32,
+    data: Vec<u8>,
+}
+
+impl MemfdState {
+    pub fn new(name: String, flags: u32) -> Self {
+        Self {
+            name,
+            flags,
+            data: Vec::new(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn flags(&self) -> u32 {
+        self.flags
+    }
+
+    pub fn size(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Reads at most `output.len()` bytes at `offset`; a read at or past the end is short, exactly as a read of a
+    /// shmem file is.
+    pub fn read(&self, offset: u64, output: &mut [u8]) -> usize {
+        let Ok(start) = usize::try_from(offset) else {
+            return 0;
+        };
+        let start = start.min(self.data.len());
+        let count = output.len().min(self.data.len() - start);
+        output[..count].copy_from_slice(&self.data[start..start + count]);
+        count
+    }
+
+    /// Writes at `offset`, zero-filling a gap the way shmem does, and refuses a size past the bound.
+    pub fn write(&mut self, offset: u64, bytes: &[u8]) -> std::result::Result<usize, i64> {
+        let start = usize::try_from(offset).map_err(|_| -EINVAL)?;
+        let end = start.checked_add(bytes.len()).ok_or(-EINVAL)?;
+        if end as u64 > MAX_MEMFD_BYTES {
+            return Err(-EFBIG);
+        }
+        if self.data.len() < end {
+            self.data.resize(end, 0);
+        }
+        self.data[start..end].copy_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    /// Replaces the whole backing store from a snapshot record, bounded like a fresh write.
+    pub fn replace_data(&mut self, data: &[u8]) -> Result<()> {
+        if data.len() as u64 > MAX_MEMFD_BYTES {
+            return bail(format!("memfd data exceeds the {}-byte limit", MAX_MEMFD_BYTES));
+        }
+        self.data = data.to_vec();
+        Ok(())
+    }
+}
+
 /// A bounded ashmem region. This is the metadata/ABI surface for the E6 device bus; the shared-live mmap and data
 /// transfer paths are deferred. The region carries no page backing, so `size` and `prot_mask` are descriptive
 /// values only. Names are stored without their NUL terminator and bounded by `ASHMEM_NAME_LEN`.
@@ -1419,6 +1536,8 @@ pub struct Devices {
     pub binder: crate::binder::BinderBroker,
     /// Epoll instances keyed by the descriptor region id, each holding its bounded interest list.
     pub epolls: std::collections::BTreeMap<u64, EpollState>,
+    /// Anonymous memfd files keyed by the descriptor region id, each holding its bounded bytes.
+    pub memfds: std::collections::BTreeMap<u64, MemfdState>,
 }
 
 impl Devices {
@@ -1433,6 +1552,7 @@ impl Devices {
             ashmem_regions,
             binder: crate::binder::BinderBroker::new(),
             epolls: std::collections::BTreeMap::new(),
+            memfds: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1459,6 +1579,41 @@ impl Devices {
         self.epolls
             .get_mut(&region)
             .expect("an epoll descriptor must refer to an allocated instance")
+    }
+
+    /// Creates one memfd instance on first use. Instance ids are bounded so descriptor allocation cannot grow
+    /// without limit, and a snapshot cannot invent a fresh instance beyond the bound.
+    pub fn ensure_memfd(&mut self, region: u64, name: String, flags: u32) -> Result<()> {
+        if self.memfds.contains_key(&region) {
+            return Ok(());
+        }
+        if self.memfds.len() >= MAX_MEMFDS {
+            return bail(format!("memfd has reached its {MAX_MEMFDS}-instance limit"));
+        }
+        self.memfds.insert(region, MemfdState::new(name, flags));
+        Ok(())
+    }
+
+    pub fn memfd(&self, region: u64) -> &MemfdState {
+        self.memfds
+            .get(&region)
+            .expect("a memfd descriptor must refer to an allocated instance")
+    }
+
+    pub fn memfd_mut(&mut self, region: u64) -> &mut MemfdState {
+        self.memfds
+            .get_mut(&region)
+            .expect("a memfd descriptor must refer to an allocated instance")
+    }
+
+    /// Reads a memfd at an explicit offset without moving the descriptor, which is what `pread64` asks for.
+    pub fn memfd_read(&self, region: u64, offset: u64, output: &mut [u8]) -> usize {
+        self.memfd(region).read(offset, output)
+    }
+
+    /// Writes a memfd at an explicit offset, reporting the kernel's errno for a request past the bound.
+    pub fn memfd_write(&mut self, region: u64, offset: u64, bytes: &[u8]) -> std::result::Result<usize, i64> {
+        self.memfd_mut(region).write(offset, bytes)
     }
 
     /// The readiness this device bus can prove for one descriptor, masked to what its data path can deliver.
@@ -1498,6 +1653,14 @@ impl Devices {
             DeviceKind::Ashmem => {
                 let region = self.ashmem_region(entry.region().unwrap_or(0));
                 if entry.offset < region.data().len() as u64 {
+                    EPOLLIN | EPOLLRDNORM
+                } else {
+                    0
+                }
+            }
+            DeviceKind::Memfd => {
+                let region = self.memfd(entry.region().unwrap_or(0) as u64);
+                if entry.offset < region.size() {
                     EPOLLIN | EPOLLRDNORM
                 } else {
                     0
@@ -1581,6 +1744,11 @@ impl Devices {
             DeviceKind::Inotify => bail("an inotify instance is served by its host queue, not the device bus"),
             DeviceKind::Ashmem => {
                 let count = self.ashmem_region(entry.region().unwrap_or(0)).read_into(entry.offset, output)?;
+                let offset = Self::advanced_offset(entry.offset, count)?;
+                Ok(Transfer { count, offset })
+            }
+            DeviceKind::Memfd => {
+                let count = self.memfd_read(entry.region().unwrap_or(0) as u64, entry.offset, output);
                 let offset = Self::advanced_offset(entry.offset, count)?;
                 Ok(Transfer { count, offset })
             }

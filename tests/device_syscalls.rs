@@ -16,11 +16,13 @@ use aemu_cli::emu::device::{
     BINDER_REGISTER, BINDER_REPLY, BINDER_TRANSACT,
 };
 use aemu_cli::emu::device::{EVIOCGBIT, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME, INPUT_ID_SIZE};
-use aemu_cli::emu::device::{INOTIFY_EVENT_BYTES, IN_ACCESS, IN_CLOEXEC, IN_CLOSE_NOWRITE, IN_IGNORED, IN_MODIFY, IN_NONBLOCK, IN_OPEN};
+use aemu_cli::emu::device::{
+    INOTIFY_EVENT_BYTES, IN_ACCESS, IN_CLOEXEC, IN_CLOSE_NOWRITE, IN_IGNORED, IN_MODIFY, IN_NONBLOCK, IN_OPEN, MFD_ALLOW_SEALING, MFD_CLOEXEC, MFD_HUGETLB,
+};
 use aemu_cli::emu::linux::{
-    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_EPOLL_CREATE1, NR_EPOLL_CTL, NR_EPOLL_PWAIT, NR_FSTAT,
-    NR_INOTIFY_ADD_WATCH, NR_INOTIFY_INIT1, NR_INOTIFY_RM_WATCH, NR_IOCTL, NR_LSEEK, NR_MMAP, NR_MUNMAP, NR_OPENAT, NR_PREAD64, NR_READ,
-    NR_READV, NR_WRITE, NR_WRITEV,
+    handle_syscall, FdKind, Host, LinuxState, MemoryHost, NR_CLOSE, NR_EPOLL_CREATE1, NR_EPOLL_CTL, NR_EPOLL_PWAIT, NR_FSTAT, NR_INOTIFY_ADD_WATCH,
+    NR_INOTIFY_INIT1, NR_INOTIFY_RM_WATCH, NR_IOCTL, NR_LSEEK, NR_MEMFD_CREATE, NR_MMAP, NR_MUNMAP, NR_OPENAT, NR_PREAD64, NR_READ, NR_READV, NR_WRITE,
+    NR_WRITEV,
 };
 use aemu_cli::emu::machine::Machine;
 use aemu_cli::emu::memory::{Memory, EXEC, READ, WRITE};
@@ -40,6 +42,7 @@ const ENOMEM: i64 = 12;
 const ESPIPE: i64 = 29;
 const ENOTTY: i64 = 25;
 const EOPNOTSUPP: i64 = 95;
+const EFBIG: i64 = 27;
 
 const O_RDONLY: u64 = 0;
 const O_WRONLY: u64 = 1;
@@ -2161,4 +2164,46 @@ fn inotify_reports_guest_file_events_through_the_syscall_abi() {
         fixture.syscall(NR_INOTIFY_RM_WATCH, [inotify, 1, 0, 0, 0, 0]),
         "a watch that is gone is EINVAL"
     );
+}
+
+#[test]
+fn memfd_create_gives_the_guest_an_anonymous_file_it_can_use() {
+    let mut fixture = Fixture::new();
+    fixture.machine.mem.initialize(PATH_PAGE, b"shared").unwrap();
+    fixture.machine.mem.write_u8(PATH_PAGE + 6, 0).unwrap();
+
+    // A huge-page request is refused loudly and an unknown flag is EINVAL, before any descriptor exists.
+    assert_eq!(
+        (-EOPNOTSUPP) as u64,
+        fixture.syscall(NR_MEMFD_CREATE, [PATH_PAGE, MFD_HUGETLB as u64, 0, 0, 0, 0])
+    );
+    assert_eq!(
+        (-EINVAL) as u64,
+        fixture.syscall(NR_MEMFD_CREATE, [PATH_PAGE, 0x20, 0, 0, 0, 0])
+    );
+    let fd = fixture.syscall(NR_MEMFD_CREATE, [PATH_PAGE, MFD_CLOEXEC | MFD_ALLOW_SEALING as u64, 0, 0, 0, 0]);
+    assert!(fd > 2, "the memfd takes a free descriptor");
+
+    // The guest writes, seeks back, and reads the same bytes, and fstat reports the size it grew to.
+    assert_eq!(5, fixture.guest_write(fd, b"hello"));
+    assert_eq!(0, fixture.guest_lseek(fd, 0, 0));
+    let (returned, contents) = fixture.guest_read(fd, 5);
+    assert_eq!(5, returned);
+    assert_eq!(b"hello", contents.as_slice());
+    let (mode, size) = fixture.guest_fstat(fd);
+    assert_eq!(0o100600, mode, "a memfd is an anonymous regular file");
+    assert_eq!(5, size);
+
+    // pread reads at an offset without moving the position, and a read at the end is short.
+    assert_eq!(2, fixture.guest_pread(fd, 2, 2));
+    let mut prefix = [0u8; 2];
+    fixture.machine.mem.read(READ_PAGE, &mut prefix).unwrap();
+    assert_eq!(b"he", prefix.as_slice());
+    assert_eq!(5, fixture.guest_lseek(fd, 0, 1), "pread leaves the position alone");
+    assert_eq!(0, fixture.guest_read(fd, 4).0, "a read at the end is short");
+
+    // A write past the bound is EFBIG, and closing the descriptor releases the lease.
+    assert_eq!(0, fixture.guest_lseek(fd, 16 * 1024 * 1024 - 2, 0));
+    assert_eq!((-EFBIG) as u64, fixture.guest_write(fd, b"abcd"));
+    assert_eq!(0, fixture.guest_close(fd));
 }

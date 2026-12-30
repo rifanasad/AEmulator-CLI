@@ -30,6 +30,7 @@ pub const NR_EPOLL_PWAIT: u64 = 22;
 pub const NR_INOTIFY_INIT1: u64 = 26;
 pub const NR_INOTIFY_ADD_WATCH: u64 = 27;
 pub const NR_INOTIFY_RM_WATCH: u64 = 28;
+pub const NR_MEMFD_CREATE: u64 = 279;
 pub const NR_IOCTL: u64 = 29;
 pub const NR_OPENAT: u64 = 56;
 pub const NR_CLOSE: u64 = 57;
@@ -84,6 +85,7 @@ const ENOSYS: i64 = 38;
 const EEXIST: i64 = 17;
 const ENOTDIR: i64 = 20;
 const ELOOP: i64 = 40;
+const EFBIG: i64 = 27;
 const EOPNOTSUPP: i64 = 95;
 /// The AArch64 minimum signal stack a guest must request, from `asm/signal.h`; below it the kernel answers ENOMEM.
 const MINSIGSTKSZ: u64 = 5120;
@@ -231,6 +233,9 @@ pub trait Host {
     fn inotify_rm_watch(&mut self, fd: u64, wd: u64) -> i64;
     /// Copies queued inotify events into the guest buffer, returning the byte count or a negative errno.
     fn inotify_read(&mut self, fd: u64, buffer: &mut [u8]) -> i64;
+    /// Allocates one `memfd_create` descriptor whose bytes live in the device bus, reporting `ENOSPC` or `ENOMEM`
+    /// when the bounded instance table or the descriptor space is exhausted.
+    fn create_memfd(&mut self) -> std::result::Result<i64, i64>;
     /// The readiness this host can prove for one descriptor it owns, or `-EOPNOTSUPP` for a stream only a real poll
     /// could measure. Eventfd counters and in-memory files are answerable; a host stdio stream is not.
     fn poll_ready(&mut self, fd: u64) -> std::result::Result<u32, i64>;
@@ -993,7 +998,20 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
         }
         NR_PREAD64 => {
             let (fd, address, count, offset) = (arg(0), arg(1), arg(2).min(MAX_IO), arg(3));
-            if host.device_entry(fd).is_some() {
+            if host.device_entry(fd).is_some_and(|entry| entry.kind() == DeviceKind::Memfd) {
+                // A memfd carries FMODE_PREAD in the kernel, so pread reads at the offset without moving the lease.
+                let region = host.device_entry(fd).and_then(|entry| entry.region()).unwrap_or(0) as u64;
+                let mut buffer = vec![0u8; count as usize];
+                let result = machine.devices.memfd_read(region, offset, &mut buffer) as i64;
+                if result > 0 {
+                    match machine.mem.write(address, &buffer[..result as usize]) {
+                        Ok(()) => machine.regs.set_x(0, result as u64),
+                        Err(_) => machine.regs.set_x(0, (-EFAULT) as u64),
+                    }
+                } else {
+                    machine.regs.set_x(0, result as u64);
+                }
+            } else if host.device_entry(fd).is_some() {
                 // A device descriptor has no file position, so pread fails with ESPIPE instead of falling
                 // back to the host.
                 machine.regs.set_x(0, (-ESPIPE) as u64);
@@ -1087,6 +1105,10 @@ pub fn handle_syscall<H: Host>(machine: &mut Machine, host: &mut H, state: &mut 
             };
             machine.regs.set_x(0, result as u64);
         }
+        NR_MEMFD_CREATE => {
+            let result = memfd_create(machine, host, arg(0), arg(1) as u32);
+            machine.regs.set_x(0, result as u64);
+        }
         NR_IOCTL => {
             let result = ioctl(machine, host, state, arg(0), arg(1), arg(2));
             machine.regs.set_x(0, result as u64);
@@ -1172,6 +1194,25 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
         DeviceKind::Epoll => (-ESPIPE) as u64,
         // An inotify instance carries events, and the kernel attaches noop_llseek to it.
         DeviceKind::Inotify => 0,
+        // A memfd is a shmem file, so the kernel's generic llseek lets it move anywhere from the start of the file.
+        DeviceKind::Memfd => {
+            let requested = offset as i64; // off_t is signed in the syscall ABI; u64 bits are two's-complement
+            let base: i128 = match whence {
+                0 => 0,
+                1 => i64::try_from(entry.offset()).unwrap_or(0).into(),
+                2 => i64::try_from(machine.devices.memfd(entry.region().unwrap_or(0) as u64).size()).unwrap_or(0).into(),
+                _ => return (-EINVAL) as u64,
+            };
+            let target = base + i128::from(requested);
+            if target < 0 {
+                return (-EINVAL) as u64;
+            }
+            let Ok(result) = u64::try_from(target) else {
+                return (-EINVAL) as u64;
+            };
+            host.set_device_offset(fd, result);
+            result
+        }
         DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Binder => (-ESPIPE) as u64,
         DeviceKind::Ashmem => {
             let length = match i64::try_from(machine.devices.ashmem_region(entry.region().unwrap_or(0)).size()) {
@@ -1241,6 +1282,21 @@ fn device_write<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState
     }
     if entry.kind() == DeviceKind::Epoll {
         return -EINVAL; // an epoll instance carries event records, not stream data
+    }
+    if entry.kind() == DeviceKind::Memfd {
+        // A memfd write reports the kernel's own errno for a request past the bound instead of a generic failure.
+        let region = entry.region().unwrap_or(0) as u64;
+        return match machine.devices.memfd_write(region, entry.offset(), bytes) {
+            Ok(count) => {
+                let offset = match entry.offset().checked_add(count as u64) {
+                    Some(offset) => offset,
+                    None => return -EINVAL,
+                };
+                host.set_device_offset(fd, offset);
+                count as i64
+            }
+            Err(errno) => errno,
+        };
     }
     if entry.kind() == DeviceKind::Framebuffer && sync_framebuffer_shares(machine, state).is_err() {
         return -EFAULT;
@@ -1359,8 +1415,11 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
                 DeviceKind::Ashmem => machine.devices.ashmem_region(entry.region().unwrap_or(0)).size(),
                 // The kernel builds an eventfd on an anonymous inode, so it reports a regular file with an empty size.
                 DeviceKind::EventFd | DeviceKind::Epoll | DeviceKind::Inotify => 0,
+                DeviceKind::Memfd => machine.devices.memfd(entry.region().unwrap_or(0) as u64).size(),
             };
             let mode = if matches!(entry.kind(), DeviceKind::EventFd | DeviceKind::Epoll | DeviceKind::Inotify) {
+                0o100600u32
+            } else if entry.kind() == DeviceKind::Memfd {
                 0o100600u32
             } else {
                 0o020620u32
@@ -1419,6 +1478,7 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u
         DeviceKind::Ashmem => ashmem_ioctl(machine, state, entry, request, argument),
         DeviceKind::Binder => binder_ioctl(machine, request, argument),
         DeviceKind::Console | DeviceKind::Properties | DeviceKind::EventFd | DeviceKind::Epoll | DeviceKind::Inotify => -ENOTTY,
+        DeviceKind::Memfd => -ENOTTY, // a shmem file has no ioctl the kernel answers here
     }
 }
 
@@ -1974,6 +2034,34 @@ fn epoll_pwait<H: Host>(machine: &mut Machine, host: &mut H, wait: &EpollWait) -
         }
     }
     Ok(reported as i64)
+}
+
+/// Creates one memfd descriptor, following `SYSCALL_DEFINE2(memfd_create)`: the flag word is validated first, the
+/// name is read and length-checked against the kernel's `MFD_NAME_MAX_LEN`, and the file is an anonymous inode this
+/// surface bounds like every other device.
+fn memfd_create<H: Host>(machine: &mut Machine, host: &mut H, address: u64, flags: u32) -> i64 {
+    match crate::emu::device::memfd_request(flags) {
+        crate::emu::device::MemfdRequest::Accepted => {}
+        crate::emu::device::MemfdRequest::UnknownFlags | crate::emu::device::MemfdRequest::ExecConflict => return -EINVAL,
+        crate::emu::device::MemfdRequest::HugetlbUnsupported => return -EOPNOTSUPP,
+    }
+    let name = match machine.mem.read_c_string(address, crate::emu::device::MFD_NAME_MAX_LEN + 1) {
+        Ok(name) => name,
+        Err(_) => return -EFAULT,
+    };
+    if name.len() > crate::emu::device::MFD_NAME_MAX_LEN {
+        return -EINVAL;
+    }
+    let fd = match host.create_memfd() {
+        Ok(fd) => fd,
+        Err(errno) => return errno,
+    };
+    let region = host.device_entry(fd as u64).and_then(|entry| entry.region()).unwrap_or(0) as u64;
+    if machine.devices.ensure_memfd(region, name, flags).is_err() {
+        let _ = host.close(fd as u64); // the instance was never created, so the lease goes back
+        return -ENOSPC;
+    }
+    fd
 }
 
 /// Adds one watch, following the kernel's ordering: the mask bits are refused before the descriptor is inspected,
@@ -2559,6 +2647,7 @@ pub struct StdHost {
     fds: FdAllocator,
     next_ashmem_region: usize,
     next_epoll_region: usize,
+    next_memfd_region: usize,
 }
 
 impl StdHost {
@@ -2573,6 +2662,7 @@ impl StdHost {
             fds: FdAllocator::new(),
             next_ashmem_region: 0,
             next_epoll_region: 0,
+            next_memfd_region: 0,
         }
     }
 }
@@ -2658,6 +2748,25 @@ fn open_inotify(
     devices.insert(fd, DeviceEntry::new(DeviceKind::Inotify, DeviceAccess::ReadOnly));
     inotifys.insert(fd, crate::emu::device::InotifyState::new());
     fd as i64
+}
+
+/// Allocates one `memfd_create` descriptor on a host. The bytes live in the device bus, so the host only binds a
+/// read/write lease to a fresh instance region and reports `ENOSPC` or `ENOMEM` from its own bounds.
+fn open_memfd(devices: &mut HashMap<u64, DeviceEntry>, fds: &mut FdAllocator, next_region: &mut usize) -> std::result::Result<i64, i64> {
+    if *next_region >= crate::emu::device::MAX_MEMFDS {
+        return Err(-ENOSPC);
+    }
+    let fd = match fds.allocate() {
+        Ok(fd) => fd,
+        Err(_) => return Err(-ENOMEM),
+    };
+    let region = *next_region as u64;
+    *next_region += 1;
+    devices.insert(
+        fd,
+        DeviceEntry::with_region(DeviceKind::Memfd, DeviceAccess::ReadWrite, region as usize),
+    );
+    Ok(fd as i64)
 }
 
 /// Delivers one event to every inotify instance on this host. An instance with no matching watch simply drops it,
@@ -3069,6 +3178,10 @@ impl Host for StdHost {
         }
     }
 
+    fn create_memfd(&mut self) -> std::result::Result<i64, i64> {
+        open_memfd(&mut self.devices, &mut self.fds, &mut self.next_memfd_region)
+    }
+
     fn poll_ready(&mut self, fd: u64) -> std::result::Result<u32, i64> {
         // An eventfd counter answers both sides of the readiness question exactly like the kernel's eventfd_poll.
         if let Some(state) = self.eventfds.get(&fd) {
@@ -3112,6 +3225,7 @@ pub struct MemoryHost {
     fds: FdAllocator,
     next_ashmem_region: usize,
     next_epoll_region: usize,
+    next_memfd_region: usize,
 }
 
 impl MemoryHost {
@@ -3375,6 +3489,10 @@ impl Host for MemoryHost {
         }
     }
 
+    fn create_memfd(&mut self) -> std::result::Result<i64, i64> {
+        open_memfd(&mut self.devices, &mut self.fds, &mut self.next_memfd_region)
+    }
+
     fn poll_ready(&mut self, fd: u64) -> std::result::Result<u32, i64> {
         // An inotify instance answers from its own queue, exactly like the kernel's inotify_poll.
         if let Some(state) = self.inotifys.get(&fd) {
@@ -3448,6 +3566,7 @@ mod tests {
         assert_eq!(26, NR_INOTIFY_INIT1);
         assert_eq!(27, NR_INOTIFY_ADD_WATCH);
         assert_eq!(28, NR_INOTIFY_RM_WATCH);
+        assert_eq!(279, NR_MEMFD_CREATE);
         assert_eq!(29, NR_IOCTL);
         assert_eq!(56, NR_OPENAT);
         assert_eq!(57, NR_CLOSE);
@@ -5062,6 +5181,128 @@ mod tests {
         );
         let mut buffer = [0u8; 16];
         assert_eq!((-EAGAIN), host.inotify_read(fd as u64, &mut buffer));
+    }
+
+    #[test]
+    fn memfd_create_validates_the_flags_and_the_name_like_the_kernel() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        machine.mem.map(0x4000, 0x1000, READ | WRITE).unwrap();
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, flags: u64| -> u64 {
+            machine.regs.set_x(8, NR_MEMFD_CREATE);
+            machine.regs.set_x(0, 0x3000);
+            machine.regs.set_x(1, flags);
+            handle_syscall(machine, host, state).unwrap();
+            machine.regs.x(0)
+        };
+        let write_name = |machine: &mut Machine, text: &str| {
+            machine.mem.initialize(0x3000, text.as_bytes()).unwrap();
+            machine.mem.write_u8(0x3000 + text.len() as u64, 0).unwrap();
+        };
+
+        // An unknown flag is EINVAL, and MFD_EXEC with MFD_NOEXEC_SEAL is EINVAL as the kernel answers it.
+        write_name(&mut machine, "witness");
+        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x20));
+        let conflict = crate::emu::device::MFD_EXEC | crate::emu::device::MFD_NOEXEC_SEAL;
+        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, conflict as u64));
+        // A huge-page file needs a backing store this surface does not have, so it is refused loudly.
+        assert_eq!(
+            (-EOPNOTSUPP) as u64,
+            call(&mut machine, &mut host, &mut state, crate::emu::device::MFD_HUGETLB as u64)
+        );
+        // An unreadable name is EFAULT and a name past MFD_NAME_MAX_LEN is EINVAL.
+        assert_eq!(
+            (-EFAULT) as u64,
+            call(&mut machine, &mut host, &mut state, crate::emu::device::MFD_CLOEXEC as u64)
+        );
+        write_name(&mut machine, &"x".repeat(crate::emu::device::MFD_NAME_MAX_LEN + 1));
+        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0));
+
+        // The accepted request creates an anonymous inode the guest can stat, and no ioctl belongs to it.
+        write_name(&mut machine, "witness");
+        let fd = call(&mut machine, &mut host, &mut state, crate::emu::device::MFD_CLOEXEC as u64);
+        assert!(fd > 2, "the memfd takes a free descriptor");
+        assert_eq!(0, write_stat(&mut machine, &mut host, fd, 0x4000));
+        let mut stat = [0u8; 128];
+        machine.mem.read(0x4000, &mut stat).unwrap();
+        assert_eq!(0o100600u32, u32::from_le_bytes(stat[16..20].try_into().unwrap()));
+        assert_eq!(0, u64::from_le_bytes(stat[48..56].try_into().unwrap()));
+        assert_eq!((-ENOTTY) as u64, ioctl(&mut machine, &mut host, &state, fd, 0x5424, 0x4100));
+    }
+
+    #[test]
+    fn memfd_bytes_read_write_and_seek_like_a_shmem_file() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        let fd = host.create_memfd().expect("the instance is allocated");
+        let region = host.device_entry(fd as u64).and_then(|entry| entry.region()).unwrap_or(0) as u64;
+        machine.devices.ensure_memfd(region, "witness".to_string(), 0).unwrap();
+
+        // A write at the start is readable back, and the descriptor moves like a file position.
+        assert_eq!(4, device_write(&mut machine, &mut host, &state, fd as u64, b"abcd"));
+        let mut contents = [0u8; 4];
+        assert_eq!(4, device_read(&mut machine, &mut host, &state, fd as u64, &mut contents));
+        assert_eq!(b"abcd", &contents[..]);
+
+        // A write past the end zero-fills the gap the way shmem does, and the size follows the bytes.
+        assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, 8, 0));
+        assert_eq!(2, device_write(&mut machine, &mut host, &state, fd as u64, b"xy"));
+        assert_eq!(10, machine.devices.memfd(region).size());
+        assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, 0, 0));
+        let mut contents = [0u8; 10];
+        assert_eq!(10, device_read(&mut machine, &mut host, &state, fd as u64, &mut contents));
+        assert_eq!(b"abcd\0\0\0\0xy", &contents[..]);
+
+        // pread reads at an offset without moving the lease, and a read past the end is short.
+        machine.regs.set_x(8, NR_PREAD64);
+        machine.regs.set_x(0, fd as u64);
+        machine.regs.set_x(1, 0x3000);
+        machine.regs.set_x(2, 2);
+        machine.regs.set_x(3, 2);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        assert_eq!(2, machine.regs.x(0));
+        let mut pread = [0u8; 2];
+        machine.mem.read(0x3000, &mut pread).unwrap();
+        assert_eq!(b"cd", &pread[..]);
+        assert_eq!(10, lseek(&mut machine, &mut host, fd as u64, 0, 1), "pread leaves the position alone");
+        assert_eq!(10, lseek(&mut machine, &mut host, fd as u64, 0, 2), "SEEK_END lands on the size");
+        assert_eq!(0, device_read(&mut machine, &mut host, &state, fd as u64, &mut [0u8; 4]), "a read at the end is short");
+
+        // A write past the bound is EFBIG, the errno a shmem file gives for it.
+        assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, crate::emu::device::MAX_MEMFD_BYTES as u64 - 2, 0));
+        assert_eq!((-EFBIG) as i64, device_write(&mut machine, &mut host, &state, fd as u64, b"abcd"));
+    }
+
+    #[test]
+    fn memfd_state_survives_a_snapshot_round_trip() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut host = MemoryHost::new();
+        let mut state = LinuxState::new(0x5000);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        machine.mem.initialize(0x3000, b"witness").unwrap();
+        machine.mem.write_u8(0x3007, 0).unwrap();
+        machine.regs.set_x(8, NR_MEMFD_CREATE);
+        machine.regs.set_x(0, 0x3000);
+        machine.regs.set_x(1, crate::emu::device::MFD_ALLOW_SEALING as u64);
+        handle_syscall(&mut machine, &mut host, &mut state).unwrap();
+        let fd = machine.regs.x(0);
+        assert!(fd > 2, "the memfd takes a free descriptor");
+        assert_eq!(5, device_write(&mut machine, &mut host, &state, fd, b"hello"));
+
+        let snapshot = crate::emu::snapshot::CoreSnapshot::new(&machine, &state).unwrap();
+        let mut restored = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        let mut restored_state = LinuxState::new(0);
+        snapshot.restore(&mut restored, &mut restored_state).expect("a snapshot with a memfd restores");
+        assert_eq!(1, restored.devices.memfds.len());
+        let region = restored.devices.memfds.keys().next().copied().expect("the restored instance keeps its region");
+        assert_eq!("witness", restored.devices.memfd(region).name());
+        assert_eq!(crate::emu::device::MFD_ALLOW_SEALING, restored.devices.memfd(region).flags());
+        assert_eq!(b"hello", restored.devices.memfd(region).data());
+        assert_eq!(5, restored.devices.memfd(region).size());
     }
 
     #[test]

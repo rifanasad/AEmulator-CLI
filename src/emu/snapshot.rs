@@ -24,7 +24,7 @@ pub const MAX_SNAPSHOT_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SNAPSHOT_THREADS: usize = 1024;
 /// Snapshot file magic and format version; any other prefix is rejected before parsing state.
 pub const SNAPSHOT_FILE_MAGIC: [u8; 8] = *b"AUEMSNP1";
-pub const SNAPSHOT_FILE_VERSION: u32 = 8;
+pub const SNAPSHOT_FILE_VERSION: u32 = 9;
 /// A snapshot file carries the same bounded core bytes plus a small fixed header and length prefixes.
 pub const MAX_SNAPSHOT_FILE_BYTES: usize = MAX_SNAPSHOT_TOTAL_BYTES + 1024 * 1024;
 pub const MAX_SNAPSHOT_NAME_BYTES: usize = 64;
@@ -174,6 +174,13 @@ fn encode_devices(devices: &crate::emu::device::Devices, out: &mut Writer) -> Re
         out.bytes(region.data());
     }
     devices.binder.encode(out)?;
+    out.u32(devices.memfds.len() as u32);
+    for (region, state) in &devices.memfds {
+        out.u64(*region);
+        out.bytes(state.name().as_bytes());
+        out.u32(state.flags());
+        out.bytes(state.data());
+    }
     out.u32(devices.epolls.len() as u32);
     for (region, state) in &devices.epolls {
         out.u64(*region);
@@ -316,6 +323,27 @@ fn decode_devices(input: &mut Reader<'_>) -> Result<crate::emu::device::Devices>
         epolls.insert(region, state);
     }
     devices.epolls = epolls;
+
+    let memfd_count = usize::try_from(input.u32()?).map_err(|_| Error::new("snapshot memfd count exceeds the address space"))?;
+    if memfd_count > crate::emu::device::MAX_MEMFDS {
+        return bail(format!(
+            "snapshot has {memfd_count} memfds, exceeding the {}-instance limit",
+            crate::emu::device::MAX_MEMFDS
+        ));
+    }
+    let mut memfds = std::collections::BTreeMap::new();
+    for _ in 0..memfd_count {
+        let region = input.u64()?;
+        if memfds.contains_key(&region) {
+            return bail(format!("snapshot repeats memfd instance {region}"));
+        }
+        let name = String::from_utf8(input.bytes()?).map_err(|_| Error::new("snapshot memfd name is not valid UTF-8"))?;
+        let flags = input.u32()?;
+        let mut state = crate::emu::device::MemfdState::new(name, flags);
+        state.replace_data(&input.bytes()?)?;
+        memfds.insert(region, state);
+    }
+    devices.memfds = memfds;
     Ok(devices)
 }
 
@@ -667,7 +695,7 @@ mod tests {
         file[4] ^= 0xFF;
         assert!(CoreSnapshot::from_bytes(&file).is_err(), "a foreign magic must not decode");
         file[4] ^= 0xFF;
-        for version in [0u32, 1, 2, 3, 4, 5, 6, 7, 9, u32::MAX] {
+        for version in [0u32, 1, 2, 3, 4, 5, 6, 7, 8, u32::MAX] {
             file[8..12].copy_from_slice(&version.to_le_bytes());
             assert!(CoreSnapshot::from_bytes(&file).is_err(), "version {version} must not decode");
         }
