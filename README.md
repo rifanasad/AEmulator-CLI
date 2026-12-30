@@ -373,7 +373,15 @@ directive, a duplicate service name, an over-long table, or a service line witho
 starts each service in order as its own guest program with its own `MemoryHost` and `LinuxState`, records the name,
 exit code, steps, and stdout of each one, and stops on a missing program or a guest error instead of continuing the
 chain. A report counts as a completed chain only when it is non-empty and every service exited zero; the supervisor
-does not boot an OS or claim a boot beyond that.
+does not boot an OS or claim a boot beyond that. The supervisor now carries one binder broker across the whole
+service chain, green in run
+[52669177180](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52669177180) at commit `ab11fe4`, bringing
+the suite to 290 tests: a service that registers `/dev/binder` through the guest ioctl ABI is visible to a service
+started after it, and a lookup with no prior registration is still `ENOENT` in a fresh run. Each service keeps its
+own address space, host, and descriptor table; only the broker is shared, and `run_with_binder` leaves it observable
+after the chain returns so a host or a later service can inspect registrations, links, and transactions. A service
+that exits without `BINDER_CLOSE` leaves its registrations in place, which is a documented bounded-adapter
+simplification rather than the kernel's binder death cleanup.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

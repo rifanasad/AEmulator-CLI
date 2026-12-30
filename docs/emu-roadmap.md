@@ -318,6 +318,13 @@ akan menjadi kernel yang benar.
   dan stdout tiap layanan, lalu berhenti pada program yang hilang atau error guest alih-alih melanjutkan rantai.
   Report dianggap rantai selesai hanya bila tidak kosong dan semua layanan keluar dengan kode nol; supervisor ini
   belum mem-boot OS maupun mengklaim boot di luar itu; total test 288, binary 3.162.816 byte.
+  Supervisor kini membawa satu broker binder sepanjang rantai layanan, hijau pada run **52669177180** (commit
+  `ab11fe4`): layanan yang meregistrasi `/dev/binder` lewat ABI ioctl guest terlihat oleh layanan yang dijalankan
+  sesudahnya, sedangkan lookup tanpa registrasi tetap `ENOENT` di run baru. Setiap layanan tetap punya ruang alamat,
+  host, dan tabel deskriptor sendiri; hanya broker yang dibagi, dan `run_with_binder` membiarkannya dapat diamati
+  setelah rantai kembali sehingga host atau layanan berikutnya bisa memeriksa registrasi, link, dan transaksi.
+  Layanan yang keluar tanpa `BINDER_CLOSE` meninggalkan registrasinya, sebuah penyederhanaan adapter bounded yang
+  terdokumentasi dan bukan pembersihan kematian binder ala kernel; total test 290, binary 3.162.816 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
