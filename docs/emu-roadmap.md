@@ -403,6 +403,13 @@ akan menjadi kernel yang benar.
   `com.android.launcher/.Launcher`, dan guest launcher drain balasan lalu membaca jawabannya. Karena supervisor
   menjalankan layanan berurutan sampai selesai, transaksi menunggu sampai run guest pemiliknya di-drain; supervisor
   tetap belum mem-boot OS; total test 316, binary 3.166.912 byte.
+  Ketiga elemen E7 bounded juga terbukti dalam satu rantai terpadu, hijau pada run **52699624679** (commit
+  `9965319`): guest servicemanager mendaftarkan handle 1, guest surfaceflinger melukis frame boot, guest
+  system_server mendaftarkan service `package` sekaligus men-set `sys.boot_completed=1`, lalu trigger properti
+  menjalankan guest package client, package manager yang drain dan membalas `com.android.launcher/.Launcher`, dan
+  guest launcher yang membaca balasan, membaca snapshot properti, lalu melukis frame-nya menimpa frame boot.
+  Supervisor tetap menjalankan program guest berurutan sampai selesai dan belum mem-boot OS; total test 317,
+  binary 3.166.912 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

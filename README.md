@@ -471,6 +471,13 @@ transacts a `com.android.launcher` query, a package_manager guest drains the que
 `com.android.launcher/.Launcher`, and the launcher guest drains the reply and reads the answer. Because the
 supervisor runs services to completion sequentially, the transaction waits until the owner's later guest run drains
 it; the supervisor still does not boot an OS.
+One integrated run now chains all three E7 elements, green in run
+[52699624679](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52699624679) at commit `9965319`, bringing
+the suite to 317 tests: a servicemanager guest registers handle 1, a surfaceflinger guest paints a boot frame, and a
+system_server guest registers the `package` service and sets `sys.boot_completed=1`; the property trigger then runs
+the package client, the package manager that drains the query and replies `com.android.launcher/.Launcher`, and a
+launcher guest that reads the reply and the property snapshot and paints its own frame over the boot frame. The
+supervisor still runs guest programs to completion sequentially rather than booting an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
