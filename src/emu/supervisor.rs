@@ -2310,7 +2310,10 @@ mod tests {
             .run("boot", &ghost_programs, 10_000)
             .expect_err("an unknown ctl.start service fails closed")
             .to_string();
-        assert!(error.contains("service `controller` ctl.start names unknown service `ghost`"), "{error}");
+        assert!(
+            error.contains("service `controller` ctl.start names unknown service `ghost`"),
+            "{error}"
+        );
 
         let init_ghost =
             Supervisor::parse("service worker /system/bin/worker\non boot\n\tsetprop ctl.start ghost\n").expect("the subset parses");
@@ -2324,8 +2327,7 @@ mod tests {
     #[test]
     fn run_trigger_refuses_control_names_other_than_ctl_start() {
         for name in ["ctl.stop", "ctl.restart", "sys.powerctl"] {
-            let supervisor =
-                Supervisor::parse("service setter /system/bin/setter\non boot\n\tstart setter\n").expect("the subset parses");
+            let supervisor = Supervisor::parse("service setter /system/bin/setter\non boot\n\tstart setter\n").expect("the subset parses");
             let mut programs = BTreeMap::new();
             programs.insert("setter".to_string(), property_setter_elf(name, "worker"));
             let mut binder = BinderBroker::new();
