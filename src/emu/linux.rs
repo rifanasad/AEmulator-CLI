@@ -5255,17 +5255,13 @@ mod tests {
 
         // A write at the start is readable back, and the descriptor moves like a file position.
         assert_eq!(4, device_write(&mut machine, &mut host, &state, fd as u64, b"abcd"));
-        assert_eq!(
-            0,
-            lseek(&mut machine, &mut host, fd as u64, 0, 0),
-            "the write moved the position to the end"
-        );
+        assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, 0, 0), "the write left the position at the end");
         let mut contents = [0u8; 4];
         assert_eq!(4, device_read(&mut machine, &mut host, &state, fd as u64, &mut contents));
         assert_eq!(b"abcd", &contents[..]);
 
         // A write past the end zero-fills the gap the way shmem does, and the size follows the bytes.
-        assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, 8, 0));
+        assert_eq!(8, lseek(&mut machine, &mut host, fd as u64, 8, 0), "SEEK_SET moves to the offset");
         assert_eq!(2, device_write(&mut machine, &mut host, &state, fd as u64, b"xy"));
         assert_eq!(10, machine.devices.memfd(region).size());
         assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, 0, 0));
