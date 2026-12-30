@@ -562,6 +562,14 @@ property-only wildcard action runs when the named property changes to any value,
 condition on another property requires that property to be set, so an unset property satisfies no condition. The
 CI E7 chain still runs the same six clang-built services to zero exits with the same output and launcher frame,
 and the supervisor still does not boot an OS.
+The supervisor now accepts multiple class names on a service's `class` option, green in run
+[52708610475](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52708610475) at commit `342ccd3`, with 338
+tests across 15 test binaries and the release binary at 3.242.272 bytes. A `class` option takes one or more names
+(up to eight), replaces any earlier class list for that service, and deduplicates the names into sorted order,
+mirroring init's class set; a service with no `class` option remains in `default`. `class_start <class>` now matches
+a service when any of its class names equals the target, and validation still fails closed on unknown classes. The
+CI E7 chain still runs the same six clang-built services to zero exits with the same output and launcher frame, and
+the supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

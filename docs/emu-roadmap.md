@@ -472,6 +472,13 @@ akan menjadi kernel yang benar.
   mensyaratkan properti itu terisi sehingga properti yang belum diset tidak memenuhi kondisi apa pun. Rantai E7 CI
   tetap menjalankan keenam layanan guest clang sampai exit 0 dengan output dan frame launcher yang sama, dan
   supervisor belum mem-boot OS; total test 336 (15 binary test), binary 3.237.024 byte.
+  Opsi `class` layanan init.rc kini menerima beberapa nama kelas, hijau pada run **52708610475** (commit `342ccd3`):
+  satu opsi `class` memuat satu sampai delapan nama, menggantikan daftar kelas sebelumnya untuk layanan itu, dan
+  dideduplikasi menjadi urutan terurut seperti set kelas init; layanan tanpa opsi `class` tetap di kelas `default`.
+  `class_start <class>` mencocokkan layanan saat salah satu nama kelasnya sama dengan target, dan validasi tetap
+  gagal tertutup untuk kelas tak dikenal. Rantai E7 CI tetap menjalankan keenam layanan guest clang sampai exit 0
+  dengan output dan frame launcher yang sama, dan supervisor belum mem-boot OS; total test 338 (15 binary test),
+  binary 3.242.272 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
