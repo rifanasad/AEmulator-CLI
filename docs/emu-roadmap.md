@@ -368,6 +368,13 @@ akan menjadi kernel yang benar.
   event lama; aksi khusus properti berjalan saat perubahan `setprop` yang diantrekan cocok dengan salah satu
   kondisinya memakai nilai tertangkap event itu dan kondisi lain dicek ke store live, berurutan sesuai file bersama
   aksi polos. Supervisor tetap belum mem-boot OS; total test 307, binary 3.162.816 byte.
+  Supervisor kini membagi satu framebuffer di seluruh rantai layanan, hijau pada run **52684989108** (commit `bc58c87`):
+  `run_trigger_with_framebuffer` membawa `FrameBuffer` milik pemanggil antar-layanan dengan serah-terima `mem::take`
+  yang sama seperti binder broker, sehingga layanan yang menggambar ke `/dev/graphics/fb0` terlihat oleh layanan
+  berikutnya dan oleh pemanggil setelah run selesai; `run_trigger_with_properties` mempertahankan signature dan
+  mendelegasi dengan framebuffer internal. Fixture surfaceflinger hand-assembled menulis pola RGB565 dan launcher
+  membacanya kembali dalam satu rantai ber-urutan boot, membuktikan leg display dari urutan layanan E7; supervisor
+  tetap belum mem-boot OS; total test 308, binary 3.162.816 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

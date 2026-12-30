@@ -431,6 +431,13 @@ runs only when its event is processed with every property condition satisfied by
 later does not revive a past event; a property-only compound action runs when a queued `setprop` change matches one
 of its conditions with the captured value while the rest are checked against the live store, in file order with
 plain actions. The supervisor still does not boot an OS.
+The supervisor now shares one framebuffer across the whole service chain, green in run
+[52684989108](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52684989108) at commit `bc58c87`, bringing
+the suite to 308 tests: `run_trigger_with_framebuffer` carries a caller-owned `FrameBuffer` between services with
+the same `mem::take` hand-off the binder broker uses, so a service that draws to `/dev/graphics/fb0` is visible to
+the next service and to the caller after the run; `run_trigger_with_properties` keeps its signature and delegates
+with an internal framebuffer. A hand-assembled surfaceflinger writes an RGB565 pattern and a launcher reads it back
+in one boot-ordered chain, proving the display leg of the E7 service order; the supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
