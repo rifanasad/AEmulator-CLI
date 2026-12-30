@@ -553,6 +553,15 @@ prints `aemu: framebuffer <width>x<height> <format> fnv1a64=<hex>` on stderr wit
 the raw framebuffer bytes, so a run reports up to 64 MiB of display state compactly. The CI E7 step now also checks
 that the final frame is exactly the launcher frame, `fnv1a64=fbd613ec258af0cd` for its four bytes on the 2x1 RGB565
 surface, alongside the unchanged stdout of all six services, and the supervisor still does not boot an OS.
+The supervisor now accepts wildcard init.rc property triggers, green in run
+[52707608050](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52707608050) at commit `5125962`, with 336
+tests across 15 test binaries and the release binary at 3.237.024 bytes. `property:<name>=*` uses `*` as the whole
+value to match any value of a set property, while exact values keep the property store's validation; an empty
+name or value, a wildcard anywhere other than the whole value, and duplicate property names still fail closed. A
+property-only wildcard action runs when the named property changes to any value, and in a `&&` compound a wildcard
+condition on another property requires that property to be set, so an unset property satisfies no condition. The
+CI E7 chain still runs the same six clang-built services to zero exits with the same output and launcher frame,
+and the supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

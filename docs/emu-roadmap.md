@@ -464,6 +464,14 @@ akan menjadi kernel yang benar.
   64 MiB secara ringkas. Step CI E7 kini juga memeriksa frame akhir persis frame launcher, `fnv1a64=fbd613ec258af0cd`
   untuk empat byte-nya pada surface 2x1 RGB565, di samping stdout keenam layanan yang tidak berubah, dan supervisor
   belum mem-boot OS; total test 333 (15 binary test), binary 3.236.704 byte.
+  Trigger properti wildcard init.rc kini didukung supervisor, hijau pada run **52707608050** (commit `5125962`):
+  `property:<name>=*` memakai `*` sebagai seluruh nilai untuk mencocokkan nilai apa pun dari properti yang terisi,
+  sedangkan nilai eksak tetap divalidasi aturan property store; nama atau nilai kosong, wildcard di posisi selain
+  seluruh nilai, dan nama properti ganda tetap gagal tertutup. Aksi khusus properti dengan wildcard berjalan saat
+  properti bernama itu berubah ke nilai apa pun, dan dalam gabungan `&&` kondisi wildcard pada properti lain
+  mensyaratkan properti itu terisi sehingga properti yang belum diset tidak memenuhi kondisi apa pun. Rantai E7 CI
+  tetap menjalankan keenam layanan guest clang sampai exit 0 dengan output dan frame launcher yang sama, dan
+  supervisor belum mem-boot OS; total test 336 (15 binary test), binary 3.237.024 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
