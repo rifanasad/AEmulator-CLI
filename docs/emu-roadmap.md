@@ -310,6 +310,14 @@ akan menjadi kernel yang benar.
   zero-fill celah seperti shmem, `pread64` membaca pada offset tanpa memindah lease, `lseek` dapat dipindah ke mana pun
   dari awal file, dan write lewat batas 16 MiB adalah `EFBIG`. Snapshot versi 9 membawa tabel memfd sehingga restore
   mempertahankan nama, flag, dan byte-nya; total test 284, binary 3.162.752 byte.
+  Supervisor init.rc bertingkat pertama hijau pada run **52668167823** (commit `7473036`): `emu::supervisor`
+  mem-parse subset `service` dari `init.rc` (baris `service` sesuai urutan file, komentar, baris kosong, dan baris
+  opsi ber-indent yang dihitung tetapi tidak dijalankan) dan gagal tertutup pada direktif lain, nama layanan ganda,
+  tabel yang melebihi batas, atau baris `service` tanpa command. `Supervisor::run` menjalankan tiap layanan berurutan
+  sebagai program guest sendiri dengan `MemoryHost` dan `LinuxState` sendiri, mencatat nama, exit code, jumlah steps,
+  dan stdout tiap layanan, lalu berhenti pada program yang hilang atau error guest alih-alih melanjutkan rantai.
+  Report dianggap rantai selesai hanya bila tidak kosong dan semua layanan keluar dengan kode nol; supervisor ini
+  belum mem-boot OS maupun mengklaim boot di luar itu; total test 288, binary 3.162.816 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

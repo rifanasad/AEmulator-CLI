@@ -365,6 +365,15 @@ an anonymous inode reported by `fstat` as a 0600 regular file whose size is the 
 end, a write past the end zero-fills the gap the way shmem does, `pread64` reads at an offset without moving the
 lease, `lseek` moves anywhere from the start, and a write past the 16 MiB bound is `EFBIG`. Snapshot version 9 carries
 the memfd table, so a restore keeps the name, the flags, and the bytes.
+A first bounded init.rc supervisor is green in run
+[52668167823](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52668167823) at commit `7473036`, bringing
+the suite to 288 tests: `emu::supervisor` parses the `service` subset of `init.rc` (service lines in file order,
+comments, blank lines, and indented option lines that are counted but not acted on) and fails closed on any other
+directive, a duplicate service name, an over-long table, or a service line without a command. `Supervisor::run`
+starts each service in order as its own guest program with its own `MemoryHost` and `LinuxState`, records the name,
+exit code, steps, and stdout of each one, and stops on a missing program or a guest error instead of continuing the
+chain. A report counts as a completed chain only when it is non-empty and every service exited zero; the supervisor
+does not boot an OS or claim a boot beyond that.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
