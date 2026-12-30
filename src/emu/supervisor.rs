@@ -1585,7 +1585,11 @@ mod tests {
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tenable\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tenable a b\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\n\tenable a\n").is_err());
-        assert!(Supervisor::parse(&format!("service a /bin/a\non boot\n\tenable {}\n", "n".repeat(MAX_SERVICE_NAME + 1))).is_err());
+        assert!(Supervisor::parse(&format!(
+            "service a /bin/a\non boot\n\tenable {}\n",
+            "n".repeat(MAX_SERVICE_NAME + 1)
+        ))
+        .is_err());
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tsetprop onlyname\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tsetprop name value extra\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tsetprop bad!name value\n").is_err());
