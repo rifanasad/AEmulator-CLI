@@ -85,7 +85,6 @@ const ENOSYS: i64 = 38;
 const EEXIST: i64 = 17;
 const ENOTDIR: i64 = 20;
 const ELOOP: i64 = 40;
-const EFBIG: i64 = 27;
 const EOPNOTSUPP: i64 = 95;
 /// The AArch64 minimum signal stack a guest must request, from `asm/signal.h`; below it the kernel answers ENOMEM.
 const MINSIGSTKSZ: u64 = 5120;
@@ -5243,6 +5242,8 @@ mod tests {
 
     #[test]
     fn memfd_bytes_read_write_and_seek_like_a_shmem_file() {
+        // The errno a shmem file gives for a write past its bound; only this proof needs it, so it stays local.
+        const EFBIG: i64 = 27;
         let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
         let mut host = MemoryHost::new();
         let mut state = LinuxState::new(0x5000);
