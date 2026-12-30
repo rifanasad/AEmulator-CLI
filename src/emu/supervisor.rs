@@ -2090,10 +2090,7 @@ mod tests {
         let answer = "com.android.launcher/.Launcher";
         let mut programs = BTreeMap::new();
         programs.insert("system_server".to_string(), binder_service_elf(11, "package", true));
-        programs.insert(
-            "package_client".to_string(),
-            binder_lookup_transact_elf(20, "package", 1, query),
-        );
+        programs.insert("package_client".to_string(), binder_lookup_transact_elf(20, "package", 1, query));
         programs.insert("package_manager".to_string(), binder_package_manager_elf(11, answer));
         programs.insert("launcher".to_string(), binder_reply_reader_elf(20));
         let mut binder = BinderBroker::new();
