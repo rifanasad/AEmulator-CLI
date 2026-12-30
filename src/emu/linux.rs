@@ -11,7 +11,7 @@ use crate::emu::device::{
     FB_VAR_SCREENINFO_SIZE,
 };
 use crate::emu::device::{InputDevice, EVIOCGID, EVIOCGNAME, EVIOCGPROP, EVIOCGVERSION, EV_VERSION, INPUT_DEVICE_NAME};
-use crate::emu::device::{PropertyStore, MAX_PROPERTY_SETS, PROPERTY_NAME_MAX, PROPERTY_VALUE_MAX, PROP_SET};
+use crate::emu::device::{PropertyStore, MAX_PROPERTY_SETS, PROPERTY_NAME_MAX, PROPERTY_VALUE_MAX, PROP_GET, PROP_SET};
 use crate::emu::device::{ASHMEM_GET_NAME, ASHMEM_GET_SIZE, ASHMEM_NAME_LEN, ASHMEM_SET_NAME, ASHMEM_SET_SIZE};
 use crate::emu::device::{ASHMEM_GET_PROT_MASK, ASHMEM_SET_PROT_MASK};
 use crate::emu::device::{
@@ -2174,21 +2174,21 @@ fn binder_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
     }
 }
 
-/// One property-set call argument: 32 bytes of name pointer, name length, value pointer, and value length. Every
+/// One property-service call record: 32 bytes of name pointer, name length, value pointer, and value length. Every
 /// byte is read so a truncated struct faults with EFAULT, mirroring the binder call record.
-struct PropertySetCall {
+struct PropertyCall {
     name_ptr: u64,
     name_len: u64,
     value_ptr: u64,
     value_len: u64,
 }
 
-fn read_property_set_call(machine: &Machine, argument: u64) -> std::result::Result<PropertySetCall, i64> {
+fn read_property_call(machine: &Machine, argument: u64) -> std::result::Result<PropertyCall, i64> {
     let name_ptr = machine.mem.read_u64(argument).map_err(|_| -EFAULT)?;
     let name_len = machine.mem.read_u64(argument + 8).map_err(|_| -EFAULT)?;
     let value_ptr = machine.mem.read_u64(argument + 16).map_err(|_| -EFAULT)?;
     let value_len = machine.mem.read_u64(argument + 24).map_err(|_| -EFAULT)?;
-    Ok(PropertySetCall {
+    Ok(PropertyCall {
         name_ptr,
         name_len,
         value_ptr,
@@ -2199,16 +2199,24 @@ fn read_property_set_call(machine: &Machine, argument: u64) -> std::result::Resu
 /// The bounded guest property-service ioctl. `PROP_SET` validates the property with AOSP's `PropertySet` rules and
 /// rejects the operations this surface does not implement; an accepted set is queued on the device for the supervisor
 /// to apply to the caller's store after the service exits, while `ctl.start` is queued as a control message the
-/// supervisor turns into a service start instead of storing it. The return is a bounded errno outcome: `0` on
-/// success, `-EINVAL` for an illegal name or value, `-EACCES` for a read-only property that is already set,
-/// `-EOPNOTSUPP` for any other `ctl.*`, `sys.powerctl`, `persist.*`, or `next_boot.*` property, `-EFAULT` for an
-/// unreadable record, and `-ENOMEM` when the pending queue is full. The AOSP property service is an AF_UNIX socket
-/// with its own wire protocol; this node is a bounded ioctl adapter, not that transport.
+/// supervisor turns into a service start instead of storing it. `PROP_GET` validates the name with the same rules,
+/// then copies the NUL-terminated value from the guest's own store clone into its buffer and returns the value
+/// length. Returns are bounded errno outcomes: `PROP_SET` returns `0` on success, `-EINVAL` for an illegal name or
+/// value, `-EACCES` for a read-only property that is already set, `-EOPNOTSUPP` for any other `ctl.*`,
+/// `sys.powerctl`, `persist.*`, or `next_boot.*` property, `-EFAULT` for an unreadable record, and `-ENOMEM` when
+/// the pending queue is full; `PROP_GET` returns the value length on success, `-EINVAL` for an illegal name,
+/// `-ENOENT` for a property the store does not hold, `-ENOSPC` when the value plus NUL does not fit `value_len`,
+/// and `-EFAULT` for an unreadable record or unwritable buffer. Any other request is `-ENOTTY`. The AOSP property
+/// service is an AF_UNIX socket with its own wire protocol; this node is a bounded ioctl adapter, not that
+/// transport.
 fn property_service_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
+    if request == PROP_GET {
+        return property_service_get(machine, argument);
+    }
     if request != PROP_SET {
         return -ENOTTY;
     }
-    let Ok(call) = read_property_set_call(machine, argument) else {
+    let Ok(call) = read_property_call(machine, argument) else {
         return -EFAULT;
     };
     let name = match read_binder_payload(machine, call.name_ptr, call.name_len, PROPERTY_NAME_MAX) {
@@ -2250,6 +2258,42 @@ fn property_service_ioctl(machine: &mut Machine, request: u64, argument: u64) ->
     }
     machine.devices.pending_property_sets.push_back((name, value));
     0
+}
+
+/// Copies one named property out of the guest's own store clone as a NUL-terminated string. The name is validated
+/// before the lookup and the capacity is checked after it, so a missing property is `-ENOENT` even with an
+/// unwritable buffer, and a short buffer is `-ENOSPC` before any byte is written.
+fn property_service_get(machine: &mut Machine, argument: u64) -> i64 {
+    let Ok(call) = read_property_call(machine, argument) else {
+        return -EFAULT;
+    };
+    let bytes = match read_binder_payload(machine, call.name_ptr, call.name_len, PROPERTY_NAME_MAX) {
+        Ok(bytes) => bytes,
+        Err(errno) => return errno,
+    };
+    let Ok(name) = String::from_utf8(bytes) else {
+        return -EINVAL;
+    };
+    if PropertyStore::check_name(&name).is_err() {
+        return -EINVAL;
+    }
+    let Some(value) = machine.devices.properties.get(&name) else {
+        return -ENOENT;
+    };
+    let value = value.as_bytes().to_vec();
+    if call.value_len < (value.len() + 1) as u64 {
+        return -ENOSPC;
+    }
+    let Some(terminator) = call.value_ptr.checked_add(value.len() as u64) else {
+        return -EFAULT;
+    };
+    if machine.mem.write(call.value_ptr, &value).is_err() {
+        return -EFAULT;
+    }
+    if machine.mem.write(terminator, &[0]).is_err() {
+        return -EFAULT;
+    }
+    value.len() as i64
 }
 
 fn binder_drain_incoming(machine: &mut Machine, argument: u64) -> i64 {
@@ -3688,6 +3732,60 @@ mod tests {
         assert_eq!(261, NR_PRLIMIT64);
         assert_eq!(278, NR_GETRANDOM);
         assert_eq!(293, NR_RSEQ);
+    }
+
+    #[test]
+    fn property_service_get_copies_a_named_value_and_reports_bounded_errors() {
+        let mut machine = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
+        machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
+        machine.devices.properties.set("sys.boot_completed", "1").unwrap();
+        machine.devices.properties.set("ro.demo", "abc").unwrap();
+        // The call record sits at 0x3000, the name at 0x3040, and the value buffer at 0x3080.
+        let setup = |machine: &mut Machine, name: &[u8], value_ptr: u64, value_len: u64| {
+            machine.mem.write_u64(0x3000, 0x3040).unwrap();
+            machine.mem.write_u64(0x3008, name.len() as u64).unwrap();
+            machine.mem.write_u64(0x3010, value_ptr).unwrap();
+            machine.mem.write_u64(0x3018, value_len).unwrap();
+            machine.mem.write(0x3040, name).unwrap();
+        };
+        let value_bytes = |machine: &Machine, count: usize| -> Vec<u8> {
+            let mut bytes = vec![0u8; count];
+            machine.mem.read(0x3080, &mut bytes).unwrap();
+            bytes
+        };
+
+        machine.mem.initialize(0x3080, &[0xAA; 8]).unwrap();
+        setup(&mut machine, b"sys.boot_completed", 0x3080, 8);
+        assert_eq!(1, property_service_ioctl(&mut machine, PROP_GET, 0x3000));
+        assert_eq!(vec![b'1', 0, 0xAA], value_bytes(&machine, 3), "the value plus NUL only touches its own bytes");
+
+        machine.mem.initialize(0x3080, &[0xAA; 8]).unwrap();
+        setup(&mut machine, b"ro.demo", 0x3080, 5);
+        assert_eq!(3, property_service_ioctl(&mut machine, PROP_GET, 0x3000));
+        assert_eq!(b"abc\0".to_vec(), value_bytes(&machine, 4));
+
+        machine.mem.initialize(0x3080, &[0xAA; 8]).unwrap();
+        setup(&mut machine, b"ro.demo", 0x3080, 4);
+        assert_eq!(-ENOSPC, property_service_ioctl(&mut machine, PROP_GET, 0x3000), "no room for the NUL");
+        assert_eq!(vec![0xAA; 8], value_bytes(&machine, 8), "a short buffer is rejected before any byte is written");
+
+        setup(&mut machine, b"demo.missing", 0xDEAD_0000, 0);
+        assert_eq!(
+            -ENOENT,
+            property_service_ioctl(&mut machine, PROP_GET, 0x3000),
+            "a missing property is ENOENT before the buffer is checked"
+        );
+        setup(&mut machine, b"bad!name", 0x3080, 8);
+        assert_eq!(-EINVAL, property_service_ioctl(&mut machine, PROP_GET, 0x3000));
+        setup(&mut machine, &[b'a'; PROPERTY_NAME_MAX + 1], 0x3080, 8);
+        assert_eq!(-EINVAL, property_service_ioctl(&mut machine, PROP_GET, 0x3000));
+        setup(&mut machine, &[0xFF], 0x3080, 8);
+        assert_eq!(-EINVAL, property_service_ioctl(&mut machine, PROP_GET, 0x3000));
+        assert_eq!(-EFAULT, property_service_ioctl(&mut machine, PROP_GET, 0xDEAD_0000));
+
+        setup(&mut machine, b"ro.demo", 0xDEAD_0000, 8);
+        assert_eq!(-EFAULT, property_service_ioctl(&mut machine, PROP_GET, 0x3000));
+        assert_eq!(-ENOTTY, property_service_ioctl(&mut machine, PROP_GET + 1, 0x3000));
     }
 
     #[test]

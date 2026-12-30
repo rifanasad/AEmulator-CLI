@@ -9,8 +9,9 @@
 //   5 package_manager: drains the incoming transaction for pid 11, checks its fields and payload, replies
 //     "com.android.launcher/.Launcher", then sets ctl.start=launcher through /dev/aemu/property_service so the
 //     supervisor starts the launcher from that control message.
-//   6 launcher: drains the reply for pid 20 to stdout, checks the property snapshot, stdout-copies it, then paints
-//     the launcher frame {0xAB,0xCD,0xEF,0x01} on /dev/graphics/fb0 and reads it back through a fresh lease.
+//   6 launcher: drains the reply for pid 20 to stdout, reads sys.boot_completed by name through
+//     /dev/aemu/property_service (PROP_GET) and prints it, then paints the launcher frame {0xAB,0xCD,0xEF,0x01}
+//     on /dev/graphics/fb0 and reads it back through a fresh lease.
 // The ioctl numbers and record layouts are the bounded guest adapter encodings documented in src/emu/device.rs
 // and src/emu/linux.rs, not the full AOSP binder or property protocol. Every role exits 0 on success and a
 // distinct nonzero code when an expectation fails.
@@ -103,10 +104,10 @@ static void clear_bytes(unsigned char *bytes, unsigned long count) {
 #define BINDER_DRAIN_INCOMING 0xC0104207UL
 #define BINDER_DRAIN_REPLIES 0xC0104208UL
 #define PROP_SET 0x40205001UL
+#define PROP_GET 0xC0205002UL
 
 static const char binder_path[] = "/dev/binder";
 static const char property_service_path[] = "/dev/aemu/property_service";
-static const char properties_path[] = "/dev/__properties__";
 static const char framebuffer_path[] = "/dev/graphics/fb0";
 static const char servicemanager_name[] = "servicemanager";
 static const char package_name[] = "package";
@@ -116,7 +117,8 @@ static const char boot_property[] = "sys.boot_completed";
 static const char boot_value[] = "1";
 static const char start_property[] = "ctl.start";
 static const char launcher_name[] = "launcher";
-static const char property_snapshot[] = "sys.boot_completed=1\n";
+static const char boot_prefix[] = "sys.boot_completed=";
+static const char newline[] = "\n";
 static const unsigned char boot_frame[4] = {0x00, 0x11, 0x22, 0x33};
 static const unsigned char launcher_frame[4] = {0xAB, 0xCD, 0xEF, 0x01};
 
@@ -291,35 +293,48 @@ static long role_launcher(void) {
     if (syscall3(64, 1, (long)(out + 24), (long)text_len(answer)) != (long)text_len(answer)) {
         return 6;
     }
-    long properties = open_path(properties_path, 0);
+    long properties = open_path(property_service_path, 0);
     if (properties < 0) {
         return 7;
     }
-    long property_bytes = syscall3(63, properties, (long)prop_buf, (long)sizeof(prop_buf));
-    if (property_bytes != (long)text_len(property_snapshot) ||
-        !bytes_equal(prop_buf, property_snapshot, (unsigned long)property_bytes)) {
+    clear_bytes(prop_call, sizeof(prop_call));
+    put_u64(prop_call, 0, (unsigned long)boot_property);
+    put_u64(prop_call, 8, text_len(boot_property));
+    put_u64(prop_call, 16, (unsigned long)prop_buf);
+    put_u64(prop_call, 24, sizeof(prop_buf));
+    long property_bytes = syscall3(29, properties, (long)PROP_GET, (long)prop_call);
+    if (property_bytes != (long)text_len(boot_value)) {
         return 8;
     }
-    if (syscall3(64, 1, (long)prop_buf, property_bytes) != property_bytes) {
+    if (!bytes_equal(prop_buf, boot_value, (unsigned long)property_bytes) || prop_buf[property_bytes] != '\0') {
         return 9;
+    }
+    if (syscall3(64, 1, (long)boot_prefix, (long)text_len(boot_prefix)) != (long)text_len(boot_prefix)) {
+        return 10;
+    }
+    if (syscall3(64, 1, (long)prop_buf, property_bytes) != property_bytes) {
+        return 11;
+    }
+    if (syscall3(64, 1, (long)newline, 1) != 1) {
+        return 12;
     }
     long framebuffer = open_path(framebuffer_path, 2);
     if (framebuffer < 0) {
-        return 10;
+        return 13;
     }
     if (syscall3(64, framebuffer, (long)launcher_frame, 4) != 4) {
-        return 11;
+        return 14;
     }
     (void)syscall3(57, framebuffer, 0, 0);
     long reader = open_path(framebuffer_path, 0);
     if (reader < 0) {
-        return 12;
+        return 15;
     }
     if (syscall3(63, reader, (long)readback, 4) != 4) {
-        return 13;
+        return 16;
     }
     if (!bytes_equal(readback, (const char *)launcher_frame, 4)) {
-        return 14;
+        return 17;
     }
     (void)syscall3(57, reader, 0, 0);
     (void)syscall3(57, properties, 0, 0);

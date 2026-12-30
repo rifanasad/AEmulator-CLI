@@ -732,14 +732,14 @@ impl Supervisor {
     /// first. At most `MAX_TRIGGER_EVENTS` events are processed and at most that many may wait in the queue. A
     /// `setprop` updates the store immediately and queues a property event even when the value is unchanged; initial
     /// properties already in the caller's store do not queue anything by themselves. Each service starts with a copy
-    /// of the store as it stands at its `start`, and a guest reads properties through `/dev/__properties__` while a
-    /// set through the bounded property-service node is validated at request time and applied to the caller's store
-    /// after the service exits. A `ctl.start` set, whether from an init.rc `setprop` command or the guest property
-    /// node, is not stored: its value names a service to start and an unknown service fails closed. A `class_start`
-    /// skips `disabled` services and an explicit `start` may launch them; planning the same service twice across the
-    /// whole run is a no-op. Each service gets its own address space, host, and descriptor table; the caller's binder
-    /// broker, property store, and framebuffer are carried between them, so a framebuffer draw by one service is
-    /// visible to the next and to the caller after the run.
+    /// of the store as it stands at its `start`, and a guest reads the snapshot through `/dev/__properties__` or one
+    /// named value through `PROP_GET` on the bounded property-service node, while a set through that node is validated
+    /// at request time and applied to the caller's store after the service exits. A `ctl.start` set, whether from an
+    /// init.rc `setprop` command or the guest property node, is not stored: its value names a service to start and an
+    /// unknown service fails closed. A `class_start` skips `disabled` services and an explicit `start` may launch
+    /// them; planning the same service twice across the whole run is a no-op. Each service gets its own address
+    /// space, host, and descriptor table; the caller's binder broker, property store, and framebuffer are carried
+    /// between them, so a framebuffer draw by one service is visible to the next and to the caller after the run.
     pub fn run_trigger_with_framebuffer(
         &self,
         trigger: &str,
@@ -1081,6 +1081,45 @@ mod tests {
         bytes[0x2018..0x2020].copy_from_slice(&(value.len() as u64).to_le_bytes());
         bytes[0x2040..0x2040 + name.len()].copy_from_slice(name.as_bytes());
         bytes[0x2080..0x2080 + value.len()].copy_from_slice(value.as_bytes());
+        bytes[0x2100..0x211B].copy_from_slice(b"/dev/aemu/property_service\0");
+        bytes
+    }
+
+    /// One hand-assembled guest: opens `/dev/aemu/property_service`, issues one `PROP_GET` for `name` into the
+    /// 64-byte buffer at virtual `0x3080`, writes the returned value bytes to fd 1, and exits zero. The record sits
+    /// at `0x3000`, the name at `0x3040`, and the path at `0x3100`; the MOVZ/MOVK pair builds `PROP_GET` =
+    /// `0xC020_5002`. This fixture assumes the lookup succeeds so the ioctl length can drive the stdout write.
+    fn property_getter_elf(name: &str) -> Vec<u8> {
+        assert!(name.len() <= 0x40, "the name must fit its guest buffer");
+        let mut bytes = service_elf_skeleton();
+        let program: [u32; 18] = [
+            0x92800C60, // movn x0, #99               ; AT_FDCWD (-100)
+            0xD2862001, // movz x1, #0x3100           ; "/dev/aemu/property_service"
+            0xD2800042, // movz x2, #2                ; O_RDWR
+            0xD2800708, // movz x8, #56               ; openat
+            0xD4000001, // svc  #0                    ; x0 = fd
+            0xD2B80401, // movz x1, #0xC020, lsl #16  ; PROP_GET high half
+            0xF28A0041, // movk x1, #0x5002           ; PROP_GET low half
+            0xD2860002, // movz x2, #0x3000           ; PropertyCall record
+            0xD28003A8, // movz x8, #29               ; ioctl
+            0xD4000001, // svc  #0                    ; x0 = value length
+            0xAA0003E2, // mov  x2, x0                ; write length = value length
+            0xD2800020, // movz x0, #1                ; fd 1
+            0xD2861001, // movz x1, #0x3080           ; value buffer
+            0xD2800808, // movz x8, #64               ; write
+            0xD4000001, // svc  #0                    ; stdout gets the property value
+            0xD2800000, // movz x0, #0                ; exit 0
+            0xD2800BA8, // movz x8, #93               ; exit
+            0xD4000001, // svc  #0
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes[0x2000..0x2008].copy_from_slice(&0x3040u64.to_le_bytes());
+        bytes[0x2008..0x2010].copy_from_slice(&(name.len() as u64).to_le_bytes());
+        bytes[0x2010..0x2018].copy_from_slice(&0x3080u64.to_le_bytes());
+        bytes[0x2018..0x2020].copy_from_slice(&64u64.to_le_bytes());
+        bytes[0x2040..0x2040 + name.len()].copy_from_slice(name.as_bytes());
         bytes[0x2100..0x211B].copy_from_slice(b"/dev/aemu/property_service\0");
         bytes
     }
@@ -2200,6 +2239,53 @@ mod tests {
         assert_eq!("setter", report.started()[0].name());
         assert_eq!("witness", report.started()[1].name());
         assert_eq!(Some("1"), properties.get("demo.guest"), "the guest set reached the caller's store");
+    }
+
+    #[test]
+    fn run_trigger_reads_a_property_through_the_guest_property_get() {
+        let supervisor = Supervisor::parse(concat!(
+            "service reader /system/bin/reader\n",
+            "on boot\n",
+            "\tsetprop demo.answer 42\n",
+            "\tstart reader\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("reader".to_string(), property_getter_elf("demo.answer"));
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the chain runs");
+        assert_eq!(1, report.started().len());
+        assert_eq!(0, report.started()[0].exit());
+        assert_eq!(b"42", report.started()[0].stdout());
+        assert_eq!(Some("42"), properties.get("demo.answer"), "PROP_GET does not mutate the store");
+    }
+
+    #[test]
+    fn run_trigger_reads_a_drained_guest_property_set_through_property_get() {
+        let supervisor = Supervisor::parse(concat!(
+            "service setter /system/bin/setter\n",
+            "service reader /system/bin/reader\n",
+            "on boot\n",
+            "\tstart setter\n",
+            "\tstart reader\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("setter".to_string(), property_setter_elf("demo.guest", "yes"));
+        programs.insert("reader".to_string(), property_getter_elf("demo.guest"));
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the chain runs");
+        assert_eq!(2, report.started().len());
+        assert_eq!(0, report.started()[0].exit());
+        assert_eq!(0, report.started()[1].exit());
+        assert_eq!(b"yes", report.started()[1].stdout());
+        assert_eq!(Some("yes"), properties.get("demo.guest"));
     }
 
     #[test]

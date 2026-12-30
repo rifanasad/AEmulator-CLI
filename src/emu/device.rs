@@ -297,9 +297,8 @@ impl PropertyStore {
         Self::default()
     }
 
-    /// Validates a property name and value with the same bounded rules AOSP's `PropertySet` applies, without storing
-    /// anything. The host-side `setprop` path and a guest property set are both checked with it.
-    pub fn check(name: &str, value: &str) -> Result<()> {
+    /// Validates a property name with the same bounded rules AOSP's `PropertySet` applies, without a value.
+    pub fn check_name(name: &str) -> Result<()> {
         if name.is_empty() || name.len() > PROPERTY_NAME_MAX {
             return bail("property name is empty or longer than 32 bytes");
         }
@@ -309,6 +308,13 @@ impl PropertyStore {
         {
             return bail("property name contains an unsupported character");
         }
+        Ok(())
+    }
+
+    /// Validates a property name and value with the same bounded rules AOSP's `PropertySet` applies, without storing
+    /// anything. The host-side `setprop` path and a guest property set are both checked with it.
+    pub fn check(name: &str, value: &str) -> Result<()> {
+        Self::check_name(name)?;
         if value.is_empty() || value.len() > PROPERTY_VALUE_MAX {
             return bail("property value is empty or longer than 92 bytes");
         }
@@ -543,6 +549,10 @@ pub const PROPERTY_SERVICE_PATH: &str = "/dev/aemu/property_service";
 /// `{name_ptr, name_len, value_ptr, value_len}` record, and the node validates the property and queues it. The
 /// ioctl return is a bounded errno outcome, not an AOSP socket wire result code.
 pub const PROP_SET: u64 = 0x4020_5001;
+/// `PROP_GET` = `_IOWR('P', 2, 32)` on the same ABI: the same 32-byte record names a property and gives the guest
+/// value buffer as `{value_ptr, value_len}` with `value_len` the capacity including the trailing NUL. On success the
+/// node writes the NUL-terminated value and returns its length, so the reply is a bounded errno outcome as well.
+pub const PROP_GET: u64 = 0xC020_5002;
 
 /// `BINDER_REGISTER` = `_IOWR('B', 1, 48)` on the AArch64 LP64 ABI.
 pub const BINDER_REGISTER: u64 = 0xC030_4201;
