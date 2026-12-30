@@ -179,12 +179,7 @@ impl Supervisor {
     /// from one service to the next and remain observable after the chain returns. The broker is put into the
     /// service's machine for the duration of its run and taken back before the next service, which keeps each
     /// service's address space and descriptor table separate while the broker stays system-wide.
-    pub fn run_with_binder(
-        &self,
-        programs: &BTreeMap<String, Vec<u8>>,
-        max_steps: u64,
-        binder: &mut BinderBroker,
-    ) -> Result<Report> {
+    pub fn run_with_binder(&self, programs: &BTreeMap<String, Vec<u8>>, max_steps: u64, binder: &mut BinderBroker) -> Result<Report> {
         let mut started = Vec::new();
         for service in &self.services {
             let bytes = programs
@@ -354,9 +349,8 @@ mod tests {
 
     #[test]
     fn run_shares_the_binder_broker_across_services() {
-        let supervisor =
-            Supervisor::parse("service servicemanager /system/bin/servicemanager\nservice native /system/bin/native\n")
-                .expect("the subset parses");
+        let supervisor = Supervisor::parse("service servicemanager /system/bin/servicemanager\nservice native /system/bin/native\n")
+            .expect("the subset parses");
         let mut programs = BTreeMap::new();
         programs.insert("servicemanager".to_string(), binder_service_elf(10, "servicemanager", true));
         programs.insert("native".to_string(), binder_service_elf(20, "servicemanager", false));
