@@ -8,7 +8,7 @@
 //! a trigger outside the bound, or a failing service fails closed instead of continuing.
 
 use crate::binder::BinderBroker;
-use crate::emu::device::PropertyStore;
+use crate::emu::device::{FrameBuffer, PropertyStore};
 use crate::emu::linux::{self, LinuxState, MemoryHost};
 use crate::emu::machine::Machine;
 use crate::error::{bail, Error, Result};
@@ -677,15 +677,16 @@ impl Supervisor {
     /// of the store as it stands at its `start`, and a guest reads properties through `/dev/__properties__` without
     /// changing the caller's store. A `class_start` skips `disabled` services and an explicit `start` may launch
     /// them; planning the same service twice across the whole run is a no-op. Each service gets its own address
-    /// space, host, and descriptor table; only the caller's binder broker and property store are carried between
-    /// them.
-    pub fn run_trigger_with_properties(
+    /// space, host, and descriptor table; the caller's binder broker, property store, and framebuffer are carried
+    /// between them, so a framebuffer draw by one service is visible to the next and to the caller after the run.
+    pub fn run_trigger_with_framebuffer(
         &self,
         trigger: &str,
         programs: &BTreeMap<String, Vec<u8>>,
         max_steps: u64,
         binder: &mut BinderBroker,
         properties: &mut PropertyStore,
+        framebuffer: &mut FrameBuffer,
     ) -> Result<Report> {
         enum Step {
             SetProp(String, String),
@@ -757,10 +758,13 @@ impl Supervisor {
                         let (mut machine, initial_brk) = Machine::from_elf_with_args(bytes, &service.argv())?;
                         machine.devices.binder = std::mem::take(binder);
                         machine.devices.properties = properties.clone();
+                        // Move the caller's framebuffer into the guest and take it back before the exit check.
+                        machine.devices.framebuffer = std::mem::replace(framebuffer, FrameBuffer::default());
                         let mut host = MemoryHost::new();
                         let mut state = LinuxState::new(initial_brk);
                         let outcome = linux::run(&mut machine, &mut host, &mut state, max_steps);
                         *binder = std::mem::take(&mut machine.devices.binder);
+                        *framebuffer = std::mem::replace(&mut machine.devices.framebuffer, FrameBuffer::default());
                         let exit = outcome.map_err(|error| Error::new(format!("service `{}` failed: {error}", service.name())))?;
                         started.push(ServiceReport {
                             name: service.name().to_string(),
@@ -774,11 +778,26 @@ impl Supervisor {
         }
         Ok(Report { started })
     }
+
+    /// Runs every action matching the initial bare `trigger` with a fresh property store and an internal framebuffer,
+    /// delegating to [`Self::run_trigger_with_framebuffer`]; `setprop` commands do not survive to another call.
+    pub fn run_trigger_with_properties(
+        &self,
+        trigger: &str,
+        programs: &BTreeMap<String, Vec<u8>>,
+        max_steps: u64,
+        binder: &mut BinderBroker,
+        properties: &mut PropertyStore,
+    ) -> Result<Report> {
+        let mut framebuffer = FrameBuffer::default();
+        self.run_trigger_with_framebuffer(trigger, programs, max_steps, binder, properties, &mut framebuffer)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::emu::device::PixelFormat;
 
     /// One fixed ET_EXEC skeleton: a single RWX PT_LOAD maps file bytes 0..0x3000 onto virtual 0x1000..0x4000, so a
     /// virtual address `V` lives at file offset `V - 0x1000` and the entry at virtual `0x2000` is file offset `0x1000`.
@@ -890,6 +909,62 @@ mod tests {
             bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
         }
         bytes[0x2040..0x2054].copy_from_slice(b"/dev/__properties__\0");
+        bytes
+    }
+
+    /// One hand-assembled guest: opens `/dev/graphics/fb0` read-write, writes `pixels` at offset zero, exits zero.
+    fn framebuffer_writer_elf(pixels: &[u8]) -> Vec<u8> {
+        assert!(!pixels.is_empty() && pixels.len() <= 0x40, "the pixel buffer must fit below the device path");
+        let mut bytes = service_elf_skeleton();
+        let length_word = 0xD2800002 | ((pixels.len() as u32) << 5); // movz x2, #len ; write count
+        let program: [u32; 12] = [
+            0x92800C60,  // movn x0, #99     ; AT_FDCWD (-100)
+            0xD2861001,  // movz x1, #0x3080 ; "/dev/graphics/fb0"
+            0xD2800042,  // movz x2, #2      ; O_RDWR
+            0xD2800708,  // movz x8, #56     ; openat
+            0xD4000001,  // svc  #0          ; x0 = fd
+            0xD2860801,  // movz x1, #0x3040 ; pixel buffer
+            length_word, // movz x2, #len    ; write count
+            0xD2800808,  // movz x8, #64     ; write
+            0xD4000001,  // svc  #0          ; write(fd, buffer, len)
+            0xD2800000,  // movz x0, #0      ; exit 0
+            0xD2800BA8,  // movz x8, #93     ; exit
+            0xD4000001, // svc  #0
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes[0x2080..0x2092].copy_from_slice(b"/dev/graphics/fb0\0");
+        bytes[0x2040..0x2040 + pixels.len()].copy_from_slice(pixels);
+        bytes
+    }
+
+    /// One hand-assembled guest: opens `/dev/graphics/fb0` read-only, writes the bytes it read to fd 1, exits zero.
+    fn framebuffer_reader_elf() -> Vec<u8> {
+        let mut bytes = service_elf_skeleton();
+        let program: [u32; 17] = [
+            0x92800C60, // movn x0, #99              ; AT_FDCWD (-100)
+            0xD2860801, // movz x1, #0x3040          ; "/dev/graphics/fb0"
+            0xD2800002, // movz x2, #0               ; O_RDONLY
+            0xD2800708, // movz x8, #56              ; openat
+            0xD4000001, // svc  #0
+            0xD2861001, // movz x1, #0x3080          ; read buffer
+            0xD2800802, // movz x2, #64              ; read count
+            0xD28007E8, // movz x8, #63              ; read
+            0xD4000001, // svc  #0
+            0x91000002, // add  x2, x0, #0           ; write length = bytes read
+            0xD2800020, // movz x0, #1               ; fd 1
+            0xD2861001, // movz x1, #0x3080          ; read buffer
+            0xD2800808, // movz x8, #64              ; write
+            0xD4000001, // svc  #0
+            0xD2800000, // movz x0, #0               ; exit 0
+            0xD2800BA8, // movz x8, #93              ; exit
+            0xD4000001, // svc  #0
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes[0x2040..0x2052].copy_from_slice(b"/dev/graphics/fb0\0");
         bytes
     }
 
@@ -1528,5 +1603,31 @@ mod tests {
         programs.insert("native".to_string(), binder_service_elf(20, "servicemanager", false));
         let report = supervisor.run(&programs, 10_000).expect("the chain runs");
         assert_eq!(-2, report.started()[0].exit(), "an unregistered binder name is ENOENT");
+    }
+
+    #[test]
+    fn run_trigger_shares_one_framebuffer_across_the_service_chain() {
+        let supervisor = Supervisor::parse(concat!(
+            "service surfaceflinger /system/bin/surfaceflinger\n",
+            "service launcher /system/bin/launcher\n",
+            "on boot\n\tstart surfaceflinger\n\tstart launcher\n",
+        ))
+        .expect("the subset parses");
+        let pixels = [0x12u8, 0x34, 0x56, 0x78];
+        let mut programs = BTreeMap::new();
+        programs.insert("surfaceflinger".to_string(), framebuffer_writer_elf(&pixels));
+        programs.insert("launcher".to_string(), framebuffer_reader_elf());
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let mut framebuffer = FrameBuffer::new(2, 1, PixelFormat::Rgb565).expect("a 2x1 RGB565 framebuffer is in bounds");
+        let report = supervisor
+            .run_trigger_with_framebuffer("boot", &programs, 10_000, &mut binder, &mut properties, &mut framebuffer)
+            .expect("the chain runs");
+        assert!(report.all_succeeded());
+        assert_eq!(2, report.started().len());
+        assert_eq!("surfaceflinger", report.started()[0].name());
+        assert_eq!("launcher", report.started()[1].name());
+        assert_eq!(pixels.as_slice(), framebuffer.bytes(), "the writer's pixels landed in the shared framebuffer");
+        assert_eq!(pixels.as_slice(), report.started()[1].stdout(), "the launcher read the framebuffer back");
     }
 }

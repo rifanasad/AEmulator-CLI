@@ -1524,6 +1524,14 @@ impl Default for AshmemRegion {
     }
 }
 
+/// A single-pixel RGB565 framebuffer. The supervisor leaves one behind as the placeholder while a caller's shared
+/// framebuffer is moved into a guest, mirroring `BinderBroker`'s `Default`.
+impl Default for FrameBuffer {
+    fn default() -> Self {
+        Self::new(1, 1, PixelFormat::Rgb565).expect("a 1x1 RGB565 framebuffer is within bounds")
+    }
+}
+
 /// The virtual devices the machine owns. The guest reaches them through syscalls; the shell reads the framebuffer here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Devices {
