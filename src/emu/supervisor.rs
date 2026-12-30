@@ -1,17 +1,17 @@
 //! The bounded E7 supervisor that replaces the guest init with a service table and an action subset.
 //!
 //! It parses the `service`, `on <trigger>`, and top-level `import` subset of `init.rc`, plans the services selected
-//! by an action (`start` and `class_start`) in file order with `setprop` commands applied in textual order, runs each
-//! as its own guest program with its own host, and reports each one's exit and stdout. It never claims a boot; a
-//! missing program, an unsupported directive or command, an import outside the literal-path subset, an invalid
-//! property, or a failing service fails closed instead of continuing.
+//! by an action (`start` and `class_start`) in file order with `setprop` and deferred `trigger` commands in textual
+//! order, runs each service as its own guest program with its own host, and reports each one's exit and stdout. It
+//! never claims a boot; a missing program, an unsupported directive or command, an import outside the literal-path
+//! subset, an invalid property, a trigger outside the bound, or a failing service fails closed instead of continuing.
 
 use crate::binder::BinderBroker;
 use crate::emu::device::PropertyStore;
 use crate::emu::linux::{self, LinuxState, MemoryHost};
 use crate::emu::machine::Machine;
 use crate::error::{bail, Error, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Bounded supervisor limits that stand in for the kernel's service table.
 pub const MAX_SERVICES: usize = 16;
@@ -24,6 +24,7 @@ pub const MAX_ACTION_COMMANDS: usize = 32;
 pub const MAX_IMPORT_FILES: usize = 16;
 pub const MAX_IMPORT_DEPTH: usize = 8;
 pub const MAX_IMPORT_PATH: usize = 256;
+pub const MAX_TRIGGER_EVENTS: usize = 64;
 
 /// One `service` line of the init.rc subset: `service <name> <command> [argument...]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +83,8 @@ pub enum Command {
     ClassStart(String),
     /// `setprop <name> <value>`: apply one bounded property to the supervisor's property store.
     SetProp { name: String, value: String },
+    /// `trigger <trigger>`: queue another bare trigger to run after the current event finishes.
+    Trigger(String),
 }
 
 /// One `on <trigger>` action block: a bare trigger and its commands in file order.
@@ -198,6 +201,15 @@ fn validate_import_path(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// A trigger name is a short bare ASCII word shared by `on <trigger>` lines and `trigger <name>` commands.
+fn validate_trigger_name(name: &str) -> Result<()> {
+    if name.len() > MAX_SERVICE_TOKEN || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return bail(format!("trigger `{name}` is outside the supported bare-trigger subset"));
+    }
+    Ok(())
+}
+
 impl<'a> ParseSession<'a> {
     fn parse_source(&mut self, text: &str, label: &str, depth: usize) -> Result<()> {
         let mut section: Option<Section> = None;
@@ -235,7 +247,7 @@ impl<'a> ParseSession<'a> {
                                 return bail("the oneshot option takes no argument");
                             }
                             service.oneshot = true;
-                        } else if matches!(keyword, "start" | "class_start" | "setprop") {
+                        } else if matches!(keyword, "start" | "class_start" | "setprop" | "trigger") {
                             return bail(format!("init.rc action command `{keyword}` cannot appear in a service block"));
                         } else if keyword == "import" {
                             return bail("init.rc import is only supported as a top-level line");
@@ -279,6 +291,14 @@ impl<'a> ParseSession<'a> {
                                     name: name.to_string(),
                                     value: value.to_string(),
                                 }
+                            }
+                            "trigger" => {
+                                let name = tokens.next().ok_or_else(|| Error::new("a trigger command needs a name"))?;
+                                if tokens.next().is_some() {
+                                    return bail("a trigger command takes exactly one name");
+                                }
+                                validate_trigger_name(name)?;
+                                Command::Trigger(name.to_string())
                             }
                             _ => return bail(format!("init.rc action command `{keyword}` is outside the supported subset")),
                         };
@@ -331,13 +351,7 @@ impl<'a> ParseSession<'a> {
                     if tokens.next().is_some() {
                         return bail("an on line takes a single bare trigger in this subset");
                     }
-                    if trigger.len() > MAX_SERVICE_TOKEN
-                        || !trigger
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-                    {
-                        return bail(format!("trigger `{trigger}` is outside the supported bare-trigger subset"));
-                    }
+                    validate_trigger_name(trigger)?;
                     if self.actions.len() >= MAX_ACTIONS {
                         return bail(format!("init.rc has more than {MAX_ACTIONS} actions"));
                     }
@@ -394,6 +408,11 @@ impl<'a> ParseSession<'a> {
                         }
                     }
                     Command::SetProp { .. } => {}
+                    Command::Trigger(name) => {
+                        if !self.actions.iter().any(|action| action.trigger == name.as_str()) {
+                            return bail(format!("action `{}` triggers unknown trigger `{name}`", action.trigger));
+                        }
+                    }
                 }
             }
         }
@@ -411,9 +430,10 @@ impl<'a> ParseSession<'a> {
 
 impl Supervisor {
     /// Parses the init.rc subset: `service` lines with their indented options (`class`, `disabled`, `oneshot`, and
-    /// inert option lines that are counted), `on <trigger>` lines with indented `start`/`class_start`/`setprop`
-    /// commands, comments, and blank lines. Top-level `import` lines need a file map, so this entry point rejects
-    /// them. Property names and values are validated with the same bounded rules as the guest property store.
+    /// inert option lines that are counted), `on <trigger>` lines with indented `start`/`class_start`/`setprop`/
+    /// `trigger` commands, comments, and blank lines. Top-level `import` lines need a file map, so this entry point
+    /// rejects them. Property names and values are validated with the same bounded rules as the guest property store,
+    /// and a `trigger` command must name a trigger that has an `on` action somewhere in the merged file set.
     /// Unknown directives, unknown action commands, repeated service names or class options, over-long tables, and
     /// references to unknown services or classes all fail closed.
     pub fn parse(text: &str) -> Result<Self> {
@@ -493,12 +513,15 @@ impl Supervisor {
         self.run_trigger_with_properties(trigger, programs, max_steps, binder, &mut properties)
     }
 
-    /// Runs the commands of every `on <trigger>` action matching `trigger` in file order: `setprop` updates the
-    /// caller's property store immediately, and each service starts with a copy of the store as it stands at that
-    /// point in the sequence. A guest reads properties through `/dev/__properties__` and cannot change the caller's
-    /// store. A `class_start` skips `disabled` services and an explicit `start` may launch them; planning the same
-    /// service twice is a no-op. Each service gets its own address space, host, and descriptor table; only the
-    /// caller's binder broker and property store are carried between them.
+    /// Runs every `on <trigger>` action matching `trigger` and every action reached through `trigger` commands,
+    /// all sharing the caller's property store and binder broker. The initial trigger is processed first, and a
+    /// `trigger` command queues another trigger to run after the current event's remaining commands and actions
+    /// finish, matching init's deferred event queue in this bounded form; at most `MAX_TRIGGER_EVENTS` events are
+    /// processed. `setprop` updates the store immediately, each service starts with a copy of the store as it stands
+    /// at that point, and a guest reads properties through `/dev/__properties__` without changing the caller's store.
+    /// A `class_start` skips `disabled` services and an explicit `start` may launch them; planning the same service
+    /// twice across the whole run is a no-op. Each service gets its own address space, host, and descriptor table;
+    /// only the caller's binder broker and property store are carried between them.
     pub fn run_trigger_with_properties(
         &self,
         trigger: &str,
@@ -510,69 +533,88 @@ impl Supervisor {
         enum Step {
             SetProp(String, String),
             Start(usize),
+            Trigger(String),
         }
-        let mut matched = false;
-        let mut steps: Vec<Step> = Vec::new();
+        if !self.actions.iter().any(|action| action.trigger == trigger) {
+            return bail(format!("init.rc has no `on {trigger}` action"));
+        }
+        let mut queue: VecDeque<String> = VecDeque::new();
+        queue.push_back(trigger.to_string());
+        let mut processed_events = 0usize;
         let mut scheduled = vec![false; self.services.len()];
-        for action in self.actions.iter().filter(|action| action.trigger == trigger) {
-            matched = true;
-            for command in &action.commands {
-                match command {
-                    Command::Start(name) => {
-                        let index = self
-                            .services
-                            .iter()
-                            .position(|service| service.name == name.as_str())
-                            .ok_or_else(|| Error::new(format!("unknown service `{name}`")))?;
-                        if !scheduled[index] {
-                            scheduled[index] = true;
-                            steps.push(Step::Start(index));
-                        }
-                    }
-                    Command::ClassStart(class_name) => {
-                        for (index, service) in self.services.iter().enumerate() {
-                            if service.class_name() == class_name.as_str() && !service.disabled && !scheduled[index] {
+        let mut started = Vec::new();
+        while let Some(event) = queue.pop_front() {
+            processed_events += 1;
+            if processed_events > MAX_TRIGGER_EVENTS {
+                return bail(format!("init.rc trigger queue processed more than {MAX_TRIGGER_EVENTS} events"));
+            }
+            if !self.actions.iter().any(|action| action.trigger == event) {
+                return bail(format!("init.rc has no `on {event}` action"));
+            }
+            let mut steps: Vec<Step> = Vec::new();
+            for action in self.actions.iter().filter(|action| action.trigger == event) {
+                for command in &action.commands {
+                    match command {
+                        Command::Start(name) => {
+                            let index = self
+                                .services
+                                .iter()
+                                .position(|service| service.name == name.as_str())
+                                .ok_or_else(|| Error::new(format!("unknown service `{name}`")))?;
+                            if !scheduled[index] {
                                 scheduled[index] = true;
                                 steps.push(Step::Start(index));
                             }
                         }
+                        Command::ClassStart(class_name) => {
+                            for (index, service) in self.services.iter().enumerate() {
+                                if service.class_name() == class_name.as_str() && !service.disabled && !scheduled[index] {
+                                    scheduled[index] = true;
+                                    steps.push(Step::Start(index));
+                                }
+                            }
+                        }
+                        Command::SetProp { name, value } => steps.push(Step::SetProp(name.clone(), value.clone())),
+                        Command::Trigger(name) => steps.push(Step::Trigger(name.clone())),
                     }
-                    Command::SetProp { name, value } => steps.push(Step::SetProp(name.clone(), value.clone())),
                 }
             }
-        }
-        if !matched {
-            return bail(format!("init.rc has no `on {trigger}` action"));
-        }
-        let mut started = Vec::new();
-        for step in steps {
-            let index = match step {
-                Step::SetProp(name, value) => {
-                    properties
-                        .set(&name, &value)
-                        .map_err(|error| Error::new(format!("action `{trigger}` setprop `{name}`: {error}")))?;
-                    continue;
+            for step in steps {
+                match step {
+                    Step::SetProp(name, value) => {
+                        properties
+                            .set(&name, &value)
+                            .map_err(|error| Error::new(format!("action `{event}` setprop `{name}`: {error}")))?;
+                    }
+                    Step::Trigger(name) => {
+                        if queue.len() >= MAX_TRIGGER_EVENTS {
+                            return bail(format!("init.rc trigger queue holds more than {MAX_TRIGGER_EVENTS} pending events"));
+                        }
+                        queue.push_back(name);
+                    }
+                    Step::Start(index) => {
+                        let service = &self.services[index];
+                        let bytes = programs
+                            .get(service.name())
+                            .ok_or_else(|| Error::new(format!("service `{}` has no program to start", service.name())))?;
+                        let (mut machine, initial_brk) = Machine::from_elf_with_args(bytes, &service.argv())?;
+                        machine.devices.binder = std::mem::take(binder);
+                        machine.devices.properties = properties.clone();
+                        let mut host = MemoryHost::new();
+                        let mut state = LinuxState::new(initial_brk);
+                        let outcome = linux::run(&mut machine, &mut host, &mut state, max_steps);
+                        *binder = std::mem::take(&mut machine.devices.binder);
+                        let exit =
+                            outcome.map_err(|error| Error::new(format!("service `{}` failed: {error}", service.name())))?;
+                        started.push(ServiceReport {
+                            name: service.name().to_string(),
+                            exit: exit.code,
+                            steps: exit.steps,
+                            stdout: host.stdout(),
+                        });
+                    }
                 }
-                Step::Start(index) => index,
-            };
-            let service = &self.services[index];
-            let bytes = programs
-                .get(service.name())
-                .ok_or_else(|| Error::new(format!("service `{}` has no program to start", service.name())))?;
-            let (mut machine, initial_brk) = Machine::from_elf_with_args(bytes, &service.argv())?;
-            machine.devices.binder = std::mem::take(binder);
-            machine.devices.properties = properties.clone();
-            let mut host = MemoryHost::new();
-            let mut state = LinuxState::new(initial_brk);
-            let outcome = linux::run(&mut machine, &mut host, &mut state, max_steps);
-            *binder = std::mem::take(&mut machine.devices.binder);
-            let exit = outcome.map_err(|error| Error::new(format!("service `{}` failed: {error}", service.name())))?;
-            started.push(ServiceReport {
-                name: service.name().to_string(),
-                exit: exit.code,
-                steps: exit.steps,
-                stdout: host.stdout(),
-            });
+            }
         }
         Ok(Report { started })
     }
@@ -741,6 +783,12 @@ mod tests {
             ],
             sets.actions()[0].commands().to_vec()
         );
+        let nested =
+            Supervisor::parse("on boot\n\ttrigger late\non late\n\tstart a\nservice a /bin/a\n").expect("a trigger action parses");
+        assert_eq!(
+            vec![Command::Trigger("late".to_string())],
+            nested.actions()[0].commands().to_vec()
+        );
         let empty = Supervisor::parse("on boot\n").expect("a bare trigger parses");
         assert!(empty.services().is_empty());
         assert_eq!(1, empty.actions().len());
@@ -778,6 +826,11 @@ mod tests {
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tsetprop bad!name value\n").is_err());
         assert!(Supervisor::parse(&format!("service a /bin/a\non boot\n\tsetprop name {}\n", "x".repeat(93))).is_err());
         assert!(Supervisor::parse("service a /bin/a\n\tsetprop name value\n").is_err());
+        assert!(Supervisor::parse("service a /bin/a\n\ttrigger late\n").is_err());
+        assert!(Supervisor::parse("on boot\n\ttrigger missing\n").is_err());
+        assert!(Supervisor::parse("on boot\n\ttrigger\n").is_err());
+        assert!(Supervisor::parse("on boot\n\ttrigger late extra\n").is_err());
+        assert!(Supervisor::parse("on boot\n\ttrigger bad!\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\n\tstart a\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\n\tclass_start default\n").is_err());
         let commands = "\tstart a\n".repeat(MAX_ACTION_COMMANDS + 1);
@@ -895,6 +948,59 @@ mod tests {
             Supervisor::parse_files(&files, "/f0").is_ok(),
             "a chain of MAX_IMPORT_DEPTH imports is allowed"
         );
+    }
+
+    #[test]
+    fn run_trigger_queues_nested_triggers_after_the_current_event() {
+        let text = concat!(
+            "service first /system/bin/first\n",
+            "service second /system/bin/second\n",
+            "on boot\n\tsetprop boot.step 1\n\ttrigger late\n\tstart first\n",
+            "on late\n\tsetprop late.step 2\n\tstart second\n\tstart first\n",
+        );
+        let supervisor = Supervisor::parse(text).expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("first".to_string(), property_reader_elf());
+        programs.insert("second".to_string(), property_reader_elf());
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the nested triggers run");
+        let names: Vec<&str> = report.started().iter().map(ServiceReport::name).collect();
+        assert_eq!(vec!["first", "second"], names, "a repeated start across events is a no-op");
+        assert_eq!(
+            b"boot.step=1\n",
+            report.started()[0].stdout(),
+            "late setprop is still queued while first runs"
+        );
+        assert_eq!(b"boot.step=1\nlate.step=2\n", report.started()[1].stdout());
+        assert_eq!(Some("1"), properties.get("boot.step"));
+        assert_eq!(Some("2"), properties.get("late.step"));
+    }
+
+    #[test]
+    fn run_trigger_fails_closed_on_a_trigger_cycle() {
+        let supervisor = Supervisor::parse("on boot\n\ttrigger loop\non loop\n\ttrigger boot\n").expect("the subset parses");
+        let error = supervisor.run(&BTreeMap::new(), 10_000).unwrap_err().to_string();
+        assert!(error.contains("trigger queue"), "the trigger bound is named: {error}");
+    }
+
+    #[test]
+    fn run_trigger_fails_closed_when_the_pending_trigger_queue_is_full() {
+        // Three `on boot` blocks each stay within MAX_ACTION_COMMANDS; together they queue more than
+        // MAX_TRIGGER_EVENTS pending `loop` events before the first one is popped.
+        let mut text = String::new();
+        for _ in 0..3 {
+            text.push_str("on boot\n");
+            for _ in 0..MAX_ACTION_COMMANDS {
+                text.push_str("\ttrigger loop\n");
+            }
+        }
+        text.push_str("on loop\n");
+        let supervisor = Supervisor::parse(&text).expect("the subset parses");
+        let error = supervisor.run(&BTreeMap::new(), 10_000).unwrap_err().to_string();
+        assert!(error.contains("pending events"), "the queue bound is named: {error}");
     }
 
     #[test]
