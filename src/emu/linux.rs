@@ -5192,9 +5192,9 @@ mod tests {
         let mut state = LinuxState::new(0x5000);
         machine.mem.map(0x3000, 0x1000, READ | WRITE).unwrap();
         machine.mem.map(0x4000, 0x1000, READ | WRITE).unwrap();
-        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, flags: u64| -> u64 {
+        let call = |machine: &mut Machine, host: &mut MemoryHost, state: &mut LinuxState, address: u64, flags: u64| -> u64 {
             machine.regs.set_x(8, NR_MEMFD_CREATE);
-            machine.regs.set_x(0, 0x3000);
+            machine.regs.set_x(0, address);
             machine.regs.set_x(1, flags);
             handle_syscall(machine, host, state).unwrap();
             machine.regs.x(0)
@@ -5206,29 +5206,29 @@ mod tests {
 
         // An unknown flag is EINVAL, and MFD_EXEC with MFD_NOEXEC_SEAL is EINVAL as the kernel answers it.
         write_name(&mut machine, "witness");
-        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x20));
+        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x3000, 0x20));
         let conflict = crate::emu::device::MFD_EXEC | crate::emu::device::MFD_NOEXEC_SEAL;
-        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, conflict as u64));
+        assert_eq!((-EINVAL) as u64, call(&mut machine, &mut host, &mut state, 0x3000, conflict as u64));
         // A huge-page file needs a backing store this surface does not have, so it is refused loudly.
         assert_eq!(
             (-EOPNOTSUPP) as u64,
-            call(&mut machine, &mut host, &mut state, crate::emu::device::MFD_HUGETLB as u64)
+            call(&mut machine, &mut host, &mut state, 0x3000, crate::emu::device::MFD_HUGETLB as u64)
         );
-        // An unreadable name is EFAULT and a name past MFD_NAME_MAX_LEN is EINVAL.
+        // An unreadable name is EFAULT, exactly as the kernel's copy_from_user answers it.
         assert_eq!(
             (-EFAULT) as u64,
-            call(&mut machine, &mut host, &mut state, crate::emu::device::MFD_CLOEXEC as u64)
+            call(&mut machine, &mut host, &mut state, 0x2ff1, crate::emu::device::MFD_CLOEXEC as u64)
         );
         // A name with no terminator inside the kernel's 250-byte window is EFAULT, exactly as strnlen_user answers.
         write_name(&mut machine, &"x".repeat(crate::emu::device::MFD_NAME_MAX_LEN + 1));
-        assert_eq!((-EFAULT) as u64, call(&mut machine, &mut host, &mut state, 0));
+        assert_eq!((-EFAULT) as u64, call(&mut machine, &mut host, &mut state, 0x3000, 0));
         // The longest name the kernel accepts is MFD_NAME_MAX_LEN bytes plus its terminator.
         write_name(&mut machine, &"x".repeat(crate::emu::device::MFD_NAME_MAX_LEN));
-        assert!(call(&mut machine, &mut host, &mut state, 0) > 2, "the longest name is accepted");
+        assert!(call(&mut machine, &mut host, &mut state, 0x3000, 0) > 2, "the longest name is accepted");
 
         // The accepted request creates an anonymous inode the guest can stat, and no ioctl belongs to it.
         write_name(&mut machine, "witness");
-        let fd = call(&mut machine, &mut host, &mut state, crate::emu::device::MFD_CLOEXEC as u64);
+        let fd = call(&mut machine, &mut host, &mut state, 0x3000, crate::emu::device::MFD_CLOEXEC as u64);
         assert!(fd > 2, "the memfd takes a free descriptor");
         assert_eq!(0, write_stat(&mut machine, &mut host, fd, 0x4000));
         let mut stat = [0u8; 128];
