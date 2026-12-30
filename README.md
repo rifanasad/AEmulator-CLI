@@ -72,8 +72,9 @@ musl dynamic linker as a guest; that linker maps and relocates the dynamic progr
 whitespace-separated `pause`, `resume`, `step`, and `stop` commands from stdin and executes one instruction per
 `step` through the bounded console state machine. `aemu supervisor` parses the bounded init.rc subset from a file,
 resolves each declared service's absolute normalized command path under the root directory, runs the chosen trigger
-with shared binder, property, and framebuffer state, forwards each started service's stdout, and fails closed on
-unsafe paths, missing programs, empty runs, or non-zero exits. Top-level `import` lines are resolved from files
+with shared binder, property, and framebuffer state, forwards each started service's stdout, reports the final
+framebuffer dimensions, format, and FNV-1a 64-bit fingerprint on stderr, and fails closed on unsafe paths, missing
+programs, empty runs, or non-zero exits. Top-level `import` lines are resolved from files
 under the same root, depth-first at the import line, with the same absolute literal normalized path, file-count,
 depth, and cycle bounds as the core parser, and fail closed on missing or unsafe imports. A `ctl.start` property set
 from the guest property node or an init.rc `setprop` command is not stored: the supervisor treats it as a bounded
@@ -543,7 +544,15 @@ and clears its `disabled` flag for the rest of the run, so a later `class_start`
 before the `enable` still skips it; an explicit `start` may launch a disabled service at any time, an unknown name or
 misplaced command fails closed, and the flag is runtime state that starts fresh on each run. In the CI E7 chain the
 six clang-built services still exit zero with the same answer and `sys.boot_completed=1` output, and the supervisor
-still does not boot an OS.
+still does not boot an OS. The init.rc `disable` command remains outside the subset and fails closed, so a service's
+runtime enabled state only ever clears.
+The supervisor CLI now reports the final display state, green in run
+[52707058341](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52707058341) at commit `0804b96`, with 333
+tests across 15 test binaries and the release binary at 3.236.704 bytes. After the services exit, `aemu supervisor`
+prints `aemu: framebuffer <width>x<height> <format> fnv1a64=<hex>` on stderr with the FNV-1a 64-bit fingerprint of
+the raw framebuffer bytes, so a run reports up to 64 MiB of display state compactly. The CI E7 step now also checks
+that the final frame is exactly the launcher frame, `fnv1a64=fbd613ec258af0cd` for its four bytes on the 2x1 RGB565
+surface, alongside the unchanged stdout of all six services, and the supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

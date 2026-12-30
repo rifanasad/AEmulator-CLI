@@ -456,7 +456,14 @@ akan menjadi kernel yang benar.
   `start` eksplisit tetap boleh menjalankan service disabled kapan pun, nama tak dikenal atau perintah salah tempat
   gagal tertutup, dan flag ini state runtime yang mulai bersih tiap run. Di rantai E7 CI keenam layanan guest clang
   tetap exit 0 dengan stdout yang sama, dan supervisor belum mem-boot OS; total test 332 (15 binary test), binary
-  3.236.448 byte.
+  3.236.448 byte. Perintah init.rc `disable` tetap di luar subset dan gagal tertutup, sehingga state enabled suatu
+  layanan hanya pernah dibuka.
+  CLI `aemu supervisor` kini melaporkan keadaan akhir framebuffer, hijau pada run **52707058341** (commit `0804b96`):
+  sesudah layanan selesai, CLI mencetak `aemu: framebuffer <lebar>x<tinggi> <format> fnv1a64=<hex>` ke stderr berisi
+  fingerprint FNV-1a 64-bit dari byte mentah framebuffer, sehingga satu run melaporkan keadaan display hingga batas
+  64 MiB secara ringkas. Step CI E7 kini juga memeriksa frame akhir persis frame launcher, `fnv1a64=fbd613ec258af0cd`
+  untuk empat byte-nya pada surface 2x1 RGB565, di samping stdout keenam layanan yang tidak berubah, dan supervisor
+  belum mem-boot OS; total test 333 (15 binary test), binary 3.236.704 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
