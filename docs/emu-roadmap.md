@@ -389,6 +389,10 @@ akan menjadi kernel yang benar.
   `ro.*` write-once (set kedua `EACCES`), `ctl.*`/`sys.powerctl`/`persist.*`/`next_boot.*` ditolak `EOPNOTSUPP`, dan
   nama/nilai cacat `EINVAL`; property service AOSP yang asli adalah socket AF_UNIX yang sengaja tidak diimplementasi
   permukaan ini. Supervisor tetap belum mem-boot OS; total test 313, binary 3.166.912 byte.
+  Supervisor kini menautkan loop `boot_completed` yang digerakkan guest, hijau pada run **52694875792** (commit
+  `cd37922`): guest system_server men-set `sys.boot_completed=1` lewat node property-service bounded, memicu aksi
+  `on property:sys.boot_completed=1` yang memulai launcher, dan guest launcher membaca `sys.boot_completed=1` kembali
+  dari clone store properti. Supervisor tetap belum mem-boot OS; total test 314, binary 3.166.912 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

@@ -454,6 +454,11 @@ to apply to the caller's store after the service exits, firing its `on property:
 properties are write-once (a second set is `EACCES`), `ctl.*`, `sys.powerctl`, `persist.*`, and `next_boot.*` are
 refused as `EOPNOTSUPP`, and an illegal name or value is `EINVAL`; AOSP's real property service is an AF_UNIX socket
 that this bounded surface deliberately does not implement. The supervisor still does not boot an OS.
+The supervisor now closes the guest-driven `boot_completed` loop, green in run
+[52694875792](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52694875792) at commit `cd37922`, bringing
+the suite to 314 tests: a system_server guest sets `sys.boot_completed=1` through the bounded property-service
+node, which fires `on property:sys.boot_completed=1` to start the launcher, and the launcher guest reads
+`sys.boot_completed=1` back from the cloned property store. The supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
