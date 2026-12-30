@@ -215,13 +215,13 @@ mod tests {
         bytes[104..112].copy_from_slice(&0x3000u64.to_le_bytes()); // p_memsz
         bytes[112..120].copy_from_slice(&0x1000u64.to_le_bytes()); // p_align
         let program: [u32; 8] = [
-            0xD2800021,             // movz x0, #1                 ; fd 1
-            0xD2E00001,             // movz x1, #0x3000            ; buffer
+            0xD2800020,             // movz x0, #1                 ; fd 1
+            0xD2860001,             // movz x1, #0x3000            ; buffer
             0xD2800082,             // movz x2, #4                 ; four bytes
             0xD2800808,             // movz x8, #64                ; write
             0xD4000001,             // svc  #0
             0xD2800000 | code << 5, // movz x0, #code
-            0xD2800BA0,             // movz x8, #93                ; exit
+            0xD2800BA8,             // movz x8, #93                ; exit
             0xD4000001,             // svc  #0
         ];
         for (index, word) in program.iter().enumerate() {
