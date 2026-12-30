@@ -124,14 +124,18 @@ impl Supervisor {
             if services.len() >= MAX_SERVICES {
                 bail(format!("init.rc has more than {MAX_SERVICES} services"));
             }
-            let name = tokens.next().ok_or_else(|| crate::error::Error::new("a service line needs a name"))?;
+            let name = tokens
+                .next()
+                .ok_or_else(|| crate::error::Error::new("a service line needs a name"))?;
             if name.len() > MAX_SERVICE_NAME {
                 bail(format!("service name `{name}` exceeds {MAX_SERVICE_NAME} bytes"));
             }
             if services.iter().any(|service: &ServiceSpec| service.name == name) {
                 bail(format!("init.rc repeats the service name `{name}`"));
             }
-            let command = tokens.next().ok_or_else(|| crate::error::Error::new("a service line needs a command"))?;
+            let command = tokens
+                .next()
+                .ok_or_else(|| crate::error::Error::new("a service line needs a command"))?;
             if command.len() > MAX_SERVICE_TOKEN {
                 bail(format!("service command exceeds {MAX_SERVICE_TOKEN} bytes"));
             }
@@ -151,10 +155,7 @@ impl Supervisor {
                 arguments,
             });
         }
-        Ok(Self {
-            services,
-            option_lines,
-        })
+        Ok(Self { services, option_lines })
     }
 
     pub fn services(&self) -> &[ServiceSpec] {
@@ -170,9 +171,9 @@ impl Supervisor {
     pub fn run(&self, programs: &BTreeMap<String, Vec<u8>>, max_steps: u64) -> Result<Report> {
         let mut started = Vec::new();
         for service in &self.services {
-            let bytes = programs.get(service.name()).ok_or_else(|| {
-                crate::error::Error::new(format!("service `{}` has no program to start", service.name()))
-            })?;
+            let bytes = programs
+                .get(service.name())
+                .ok_or_else(|| crate::error::Error::new(format!("service `{}` has no program to start", service.name())))?;
             let (mut machine, initial_brk) = Machine::from_elf_with_args(bytes, &service.argv())?;
             let mut host = MemoryHost::new();
             let mut state = LinuxState::new(initial_brk);
@@ -214,14 +215,14 @@ mod tests {
         bytes[104..112].copy_from_slice(&0x3000u64.to_le_bytes()); // p_memsz
         bytes[112..120].copy_from_slice(&0x1000u64.to_le_bytes()); // p_align
         let program: [u32; 8] = [
-            0xD2800021, // movz x0, #1                 ; fd 1
-            0xD2E00021, // movz x1, #0x3000            ; buffer
-            0xD2800082, // movz x2, #4                 ; four bytes
-            0xD2800808, // movz x8, #64                ; write
-            0xD4000001, // svc  #0
+            0xD2800021,             // movz x0, #1                 ; fd 1
+            0xD2E00021,             // movz x1, #0x3000            ; buffer
+            0xD2800082,             // movz x2, #4                 ; four bytes
+            0xD2800808,             // movz x8, #64                ; write
+            0xD4000001,             // svc  #0
             0xD2800000 | code << 5, // movz x0, #code
-            0xD2800BA0, // movz x8, #93                ; exit
-            0xD4000001, // svc  #0
+            0xD2800BA0,             // movz x8, #93                ; exit
+            0xD4000001,             // svc  #0
         ];
         for (index, word) in program.iter().enumerate() {
             bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
@@ -232,7 +233,8 @@ mod tests {
 
     #[test]
     fn parse_keeps_the_service_order_and_ignores_option_lines() {
-        let text = "# the chain\n\nservice servicemanager /system/bin/servicemanager\n\tclass core\nservice witness /system/bin/witness one two\n";
+        let text =
+            "# the chain\n\nservice servicemanager /system/bin/servicemanager\n\tclass core\nservice witness /system/bin/witness one two\n";
         let supervisor = Supervisor::parse(text).expect("the subset parses");
         assert_eq!(2, supervisor.services().len());
         assert_eq!("servicemanager", supervisor.services()[0].name());
@@ -254,7 +256,9 @@ mod tests {
         assert!(Supervisor::parse("service onlyname\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\nservice a /bin/b\n").is_err());
         assert!(Supervisor::parse(&format!("service {} /bin/a\n", "n".repeat(MAX_SERVICE_NAME + 1))).is_err());
-        let many = (0..=MAX_SERVICES).map(|index| format!("service s{index} /bin/s{index}\n")).collect::<String>();
+        let many = (0..=MAX_SERVICES)
+            .map(|index| format!("service s{index} /bin/s{index}\n"))
+            .collect::<String>();
         assert!(Supervisor::parse(&many).is_err());
         let options = "\ta\n".repeat(MAX_OPTION_LINES + 1);
         assert!(Supervisor::parse(&format!("service a /bin/a\n{options}")).is_err());
@@ -262,8 +266,7 @@ mod tests {
 
     #[test]
     fn run_starts_each_service_in_order_and_reports_its_exit() {
-        let supervisor =
-            Supervisor::parse("service first /bin/first\nservice second /bin/second\n").expect("the subset parses");
+        let supervisor = Supervisor::parse("service first /bin/first\nservice second /bin/second\n").expect("the subset parses");
         let mut programs = BTreeMap::new();
         programs.insert("first".to_string(), service_elf(b"OK!\n", 3));
         programs.insert("second".to_string(), service_elf(b"OK!\n", 0));
@@ -279,8 +282,7 @@ mod tests {
 
     #[test]
     fn run_fails_closed_on_a_missing_program_before_starting_anything_later() {
-        let supervisor =
-            Supervisor::parse("service first /bin/first\nservice second /bin/second\n").expect("the subset parses");
+        let supervisor = Supervisor::parse("service first /bin/first\nservice second /bin/second\n").expect("the subset parses");
         let mut programs = BTreeMap::new();
         programs.insert("second".to_string(), service_elf(b"OK!\n", 0));
         let error = supervisor.run(&programs, 10_000).unwrap_err().to_string();
