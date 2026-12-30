@@ -914,7 +914,10 @@ mod tests {
 
     /// One hand-assembled guest: opens `/dev/graphics/fb0` read-write, writes `pixels` at offset zero, exits zero.
     fn framebuffer_writer_elf(pixels: &[u8]) -> Vec<u8> {
-        assert!(!pixels.is_empty() && pixels.len() <= 0x40, "the pixel buffer must fit below the device path");
+        assert!(
+            !pixels.is_empty() && pixels.len() <= 0x40,
+            "the pixel buffer must fit below the device path"
+        );
         let mut bytes = service_elf_skeleton();
         let length_word = 0xD2800002 | ((pixels.len() as u32) << 5); // movz x2, #len ; write count
         let program: [u32; 12] = [
@@ -929,7 +932,7 @@ mod tests {
             0xD4000001,  // svc  #0          ; write(fd, buffer, len)
             0xD2800000,  // movz x0, #0      ; exit 0
             0xD2800BA8,  // movz x8, #93     ; exit
-            0xD4000001, // svc  #0
+            0xD4000001,  // svc  #0
         ];
         for (index, word) in program.iter().enumerate() {
             bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
@@ -1627,7 +1630,15 @@ mod tests {
         assert_eq!(2, report.started().len());
         assert_eq!("surfaceflinger", report.started()[0].name());
         assert_eq!("launcher", report.started()[1].name());
-        assert_eq!(pixels.as_slice(), framebuffer.bytes(), "the writer's pixels landed in the shared framebuffer");
-        assert_eq!(pixels.as_slice(), report.started()[1].stdout(), "the launcher read the framebuffer back");
+        assert_eq!(
+            pixels.as_slice(),
+            framebuffer.bytes(),
+            "the writer's pixels landed in the shared framebuffer"
+        );
+        assert_eq!(
+            pixels.as_slice(),
+            report.started()[1].stdout(),
+            "the launcher read the framebuffer back"
+        );
     }
 }
