@@ -77,11 +77,13 @@ framebuffer dimensions, format, and FNV-1a 64-bit fingerprint on stderr, and fai
 programs, empty runs, or non-zero exits. Top-level `import` lines are resolved from files
 under the same root, depth-first at the import line, with the same absolute literal normalized path, file-count,
 depth, and cycle bounds as the core parser, and fail closed on missing or unsafe imports. A `ctl.start` property set
-from the guest property node or an init.rc `setprop` command is not stored: the supervisor treats it as a bounded
-control message, starts the named service at most once per run, and fails closed on an unknown name; other `ctl.*`
-names are still refused by the guest node. A `disabled` service is skipped by `class_start` until an `enable` action
-clears that flag for the rest of the run, while an explicit `start` may still launch it. This is not a Linux
-distribution or an Android system yet; devices,
+from the guest property node is not stored: the supervisor treats it as a bounded control message, starts the named
+service at most once per run, and fails closed on an unknown name. Init.rc `setprop` refuses special property names
+the bounded store cannot model (`ctl.*`, `selinux.restorecon_recursive`, `sys.powerctl`, `persist.*`,
+`next_boot.*`) at parse time; the guest node keeps `ctl.start` as its one control message and refuses any other
+`ctl.*`, `selinux.restorecon_recursive`, `sys.powerctl`, `persist.*`, or `next_boot.*` set. A `disabled` service is
+skipped by `class_start` until an `enable` action clears that flag for the rest of the run, while an explicit
+`start` may still launch it. This is not a Linux distribution or an Android system yet; devices,
 Android's bionic ABI and most syscalls are still ahead on the roadmap.
 
 ## Repository layout
@@ -570,6 +572,15 @@ mirroring init's class set; a service with no `class` option remains in `default
 a service when any of its class names equals the target, and validation still fails closed on unknown classes. The
 CI E7 chain still runs the same six clang-built services to zero exits with the same output and launcher frame, and
 the supervisor still does not boot an OS.
+The supervisor now rejects special init.rc `setprop` names, green in run
+[52709587519](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52709587519) at commit `5fc9833`, with 339
+tests across 15 test binaries and the release binary at 3.243.040 bytes. Init's `do_setprop` refuses every `ctl.*`
+name and `selinux.restorecon_recursive`, and the parser now fails closed on those at parse time plus `sys.powerctl`,
+`persist.*`, and `next_boot.*`, whose semantics the bounded store does not model; previously an init.rc
+`setprop ctl.start` was accepted, which did not match init. The guest property node still treats `ctl.start` as a
+bounded control message and now also refuses `selinux.restorecon_recursive` with `EOPNOTSUPP`. The CI E7 chain
+still runs the same six clang-built services to zero exits with the same output and launcher frame, and the
+supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

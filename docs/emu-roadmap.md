@@ -479,6 +479,14 @@ akan menjadi kernel yang benar.
   gagal tertutup untuk kelas tak dikenal. Rantai E7 CI tetap menjalankan keenam layanan guest clang sampai exit 0
   dengan output dan frame launcher yang sama, dan supervisor belum mem-boot OS; total test 338 (15 binary test),
   binary 3.242.272 byte.
+  Nama properti istimewa pada `setprop` init.rc kini ditolak saat parse, hijau pada run **52709587519** (commit
+  `5fc9833`): `do_setprop` init AOSP menolak semua `ctl.*` dan `selinux.restorecon_recursive`, sehingga parser
+  gagal tertutup untuk keduanya serta `sys.powerctl`, `persist.*`, dan `next_boot.*` yang semantiknya tidak dimodeli
+  store bounded; dukungan lama `setprop ctl.start` di init.rc yang tidak sesuai init dihapus. Node properti guest
+  tetap memperlakukan `ctl.start` sebagai control message dan kini juga menolak `selinux.restorecon_recursive`
+  dengan `EOPNOTSUPP`. Rantai E7 CI tetap menjalankan keenam layanan guest clang sampai exit 0 dengan output dan
+  frame launcher yang sama, dan supervisor belum mem-boot OS; total test 339 (15 binary test), binary 3.243.040
+  byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
