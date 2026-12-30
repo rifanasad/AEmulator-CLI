@@ -1,16 +1,20 @@
 //! Thin command-line shell for the from-scratch emulator.
 
+use aemu_cli::binder::BinderBroker;
 use aemu_cli::catalog::{Catalog, Rom, DEFAULT_CATALOG_URL};
 use aemu_cli::download::{download_to_cache, fetch_catalog, DownloadRequest, UreqClient};
 use aemu_cli::emu::console::{ConsoleEvent, ConsoleSession};
+use aemu_cli::emu::device::{FrameBuffer, PixelFormat, PropertyStore};
 use aemu_cli::emu::elf::Elf;
 use aemu_cli::emu::linux::{self, LinuxState, StdHost};
 use aemu_cli::emu::machine::Machine;
 use aemu_cli::emu::snapshot::{CoreSnapshot, MAX_SNAPSHOT_FILE_BYTES};
+use aemu_cli::emu::supervisor::Supervisor;
 use aemu_cli::error::bail;
 use aemu_cli::firmware::{import_firmware_with_options, ImportOptions, ImportedFirmware};
 use aemu_cli::{Error, Result};
-use std::io::BufRead;
+use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 const DEFAULT_MAX_STEPS: u64 = 10_000_000;
@@ -90,6 +94,7 @@ fn dispatch(arguments: Vec<String>) -> Result<i32> {
             eprintln!("aemu: guest exited with code {} after {} instructions", exit.code, exit.steps);
             Ok(exit.code)
         }
+        "supervisor" => supervisor_command(&arguments[1..]),
         "console" => console_command(&arguments[1..]),
         "rom" => rom_command(&arguments[1..]),
         "help" | "--help" | "-h" => {
@@ -426,6 +431,178 @@ fn download_cache_dir() -> PathBuf {
         .join("downloads")
 }
 
+struct SupervisorOptions {
+    trigger: String,
+    max_steps: u64,
+    framebuffer: Option<(u32, u32)>,
+    init_rc: PathBuf,
+    root: PathBuf,
+}
+
+fn supervisor_usage() -> &'static str {
+    "usage: aemu supervisor [--trigger NAME] [--max-steps N] [--fb WIDTHxHEIGHT] <init.rc> <root-dir>"
+}
+
+fn supervisor_command(arguments: &[String]) -> Result<i32> {
+    let options = parse_supervisor_arguments(arguments)?;
+    let text = std::fs::read_to_string(&options.init_rc)
+        .map_err(|error| Error::new(format!("cannot read `{}`: {error}", options.init_rc.display())))?;
+    let supervisor = Supervisor::parse(&text)?;
+    let programs = load_supervisor_programs(&supervisor, &options.root)?;
+    let mut binder = BinderBroker::new();
+    let mut properties = PropertyStore::new();
+    let mut framebuffer = match options.framebuffer {
+        Some((width, height)) => FrameBuffer::new(width, height, PixelFormat::Rgb565)?,
+        None => FrameBuffer::default(),
+    };
+    let report = supervisor.run_trigger_with_framebuffer(
+        &options.trigger,
+        &programs,
+        options.max_steps,
+        &mut binder,
+        &mut properties,
+        &mut framebuffer,
+    )?;
+    let mut stdout = std::io::stdout().lock();
+    for service in report.started() {
+        stdout
+            .write_all(service.stdout())
+            .map_err(|error| Error::new(format!("cannot write `{}` output: {error}", service.name())))?;
+        eprintln!("aemu: service {} exited {} after {} instructions", service.name(), service.exit(), service.steps());
+    }
+    stdout
+        .flush()
+        .map_err(|error| Error::new(format!("cannot flush guest output: {error}")))?;
+    if report.started().is_empty() {
+        return bail(format!("trigger `{}` started no services", options.trigger));
+    }
+    if !report.all_succeeded() {
+        let failed: Vec<String> = report
+            .started()
+            .iter()
+            .filter(|service| service.exit() != 0)
+            .map(|service| format!("`{}` exited {}", service.name(), service.exit()))
+            .collect();
+        return bail(format!("supervisor services did not all exit zero: {}", failed.join(", ")));
+    }
+    Ok(0)
+}
+
+fn parse_supervisor_arguments(arguments: &[String]) -> Result<SupervisorOptions> {
+    let mut trigger = "boot".to_string();
+    let mut max_steps = DEFAULT_MAX_STEPS;
+    let mut framebuffer = None;
+    let mut positional = Vec::new();
+    let mut index = 0usize;
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "--trigger" => {
+                index += 1;
+                let value = arguments.get(index).ok_or_else(|| Error::new("--trigger needs a value"))?;
+                if value.is_empty() {
+                    return bail("--trigger must not be empty");
+                }
+                trigger = value.clone();
+            }
+            "--max-steps" => {
+                index += 1;
+                let value = arguments.get(index).ok_or_else(|| Error::new("--max-steps needs a value"))?;
+                max_steps = value
+                    .parse::<u64>()
+                    .map_err(|_| Error::new("--max-steps must be a positive integer"))?;
+                if max_steps == 0 {
+                    return bail("--max-steps must be a positive integer");
+                }
+            }
+            "--fb" => {
+                index += 1;
+                let value = arguments.get(index).ok_or_else(|| Error::new("--fb needs a value"))?;
+                framebuffer = Some(parse_framebuffer_size(value)?);
+            }
+            value if value.starts_with('-') => return Err(Error::new(supervisor_usage())),
+            value => positional.push(value.to_string()),
+        }
+        index += 1;
+    }
+    if positional.len() != 2 {
+        return Err(Error::new(supervisor_usage()));
+    }
+    Ok(SupervisorOptions {
+        trigger,
+        max_steps,
+        framebuffer,
+        init_rc: PathBuf::from(&positional[0]),
+        root: PathBuf::from(&positional[1]),
+    })
+}
+
+fn parse_framebuffer_size(text: &str) -> Result<(u32, u32)> {
+    let Some((width, height)) = text.split_once('x') else {
+        return bail("--fb must be WIDTHxHEIGHT, for example 2x1");
+    };
+    let width = width
+        .parse::<u32>()
+        .map_err(|_| Error::new("--fb width must be a positive integer"))?;
+    let height = height
+        .parse::<u32>()
+        .map_err(|_| Error::new("--fb height must be a positive integer"))?;
+    if width == 0 || height == 0 {
+        return bail("--fb dimensions must be nonzero");
+    }
+    Ok((width, height))
+}
+
+fn load_supervisor_programs(supervisor: &Supervisor, root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    if !root.is_dir() {
+        return bail(format!("program root `{}` is not a directory", root.display()));
+    }
+    let mut programs = BTreeMap::new();
+    for service in supervisor.services() {
+        let path = supervisor_program_path(root, service.name(), service.command())?;
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                programs.insert(service.name().to_string(), bytes);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return bail(format!(
+                    "service `{}` program `{}` cannot be read: {error}",
+                    service.name(),
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(programs)
+}
+
+fn supervisor_program_path(root: &Path, service: &str, command: &str) -> Result<PathBuf> {
+    let Some(relative) = command.strip_prefix('/') else {
+        return bail(format!("service `{service}` command `{command}` must be an absolute path"));
+    };
+    if !relative
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-'))
+    {
+        return bail(format!(
+            "service `{service}` command `{command}` contains characters outside the literal-path subset"
+        ));
+    }
+    if relative
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return bail(format!(
+            "service `{service}` command `{command}` must be normalized without empty, `.` or `..` segments"
+        ));
+    }
+    let mut path = root.to_path_buf();
+    for segment in relative.split('/') {
+        path.push(segment);
+    }
+    Ok(path)
+}
+
 fn console_usage() -> &'static str {
     "usage: aemu console <elf-path> [stdin commands: pause resume step stop]"
 }
@@ -444,6 +621,7 @@ fn usage() -> &'static str {
         "  aemu info\n",
         "  aemu elf <path>\n",
         "  aemu exec [--max-steps N] <path> [guest arguments...]\n",
+        "  aemu supervisor [--trigger NAME] [--max-steps N] [--fb WIDTHxHEIGHT] <init.rc> <root-dir>\n",
         "  aemu console <elf-path> [stdin commands: pause resume step stop]\n",
         "  aemu snapshot save <elf-path> <file>\n",
         "  aemu snapshot load <file>\n",
