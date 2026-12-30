@@ -382,6 +382,13 @@ akan menjadi kernel yang benar.
   binder bertahan setelah run, dan frame surfaceflinger ada di framebuffer bersama. Ini urutan layanan E7 terbukti
   end-to-end di atas state binder/properti/framebuffer bersama; supervisor tetap belum mem-boot OS; total test 309,
   binary 3.162.816 byte.
+  Supervisor kini memungkinkan guest men-set properti melalui node property-service bounded, hijau pada run
+  **52693715329** (commit `e5728f1`): guest membuka node ioctl-only `/dev/aemu/property_service` dan mengirim `PROP_SET`
+  dengan record nama/nilai, yang divalidasi saat request dengan aturan `PropertySet` AOSP dan diantrekan untuk
+  diterapkan supervisor ke store pemanggil setelah layanan exit, memicu aksi `on property:` di run yang sama. Properti
+  `ro.*` write-once (set kedua `EACCES`), `ctl.*`/`sys.powerctl`/`persist.*`/`next_boot.*` ditolak `EOPNOTSUPP`, dan
+  nama/nilai cacat `EINVAL`; property service AOSP yang asli adalah socket AF_UNIX yang sengaja tidak diimplementasi
+  permukaan ini. Supervisor tetap belum mem-boot OS; total test 313, binary 3.166.912 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

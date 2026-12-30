@@ -446,6 +446,14 @@ only after `sys.boot_completed` is set; the launcher reads the property store ba
 while the binder registration outlives the run and surfaceflinger's frame is in the shared framebuffer. This is the
 E7 service order proven end to end over the shared binder, property, and framebuffer state; the supervisor still does
 not boot an OS.
+The supervisor now lets a guest set properties through a bounded property-service node, green in run
+[52693715329](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52693715329) at commit `e5728f1`, bringing
+the suite to 313 tests: a guest opens the ioctl-only `/dev/aemu/property_service` node and issues `PROP_SET` with a
+name/value record, which is validated at request time with AOSP's `PropertySet` rules and queued for the supervisor
+to apply to the caller's store after the service exits, firing its `on property:` action in the same run. `ro.*`
+properties are write-once (a second set is `EACCES`), `ctl.*`, `sys.powerctl`, `persist.*`, and `next_boot.*` are
+refused as `EOPNOTSUPP`, and an illegal name or value is `EINVAL`; AOSP's real property service is an AF_UNIX socket
+that this bounded surface deliberately does not implement. The supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
