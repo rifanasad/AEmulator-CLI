@@ -353,6 +353,13 @@ akan menjadi kernel yang benar.
   polos pendek yang sama; pekerjaan tertunda dibatasi 64 event dan 64 trigger tertunda, siklus trigger atau antrean
   penuh gagal tertutup. `trigger` yang salah tempat di blok service ditolak, dan supervisor tetap belum mem-boot OS;
   total test 299, binary 3.162.816 byte.
+  Supervisor kini menjalankan aksi `property:<name>=<value>` init.rc yang dipicu `setprop`, hijau pada run
+  **52673299760** (commit `3211ac6`): `on property:<name>=<value>` menerima tepat satu pasangan nama/nilai yang
+  divalidasi aturan property store, menolak wildcard, nilai kosong, dan nama cacat, dan berbeda dari trigger polos;
+  `setprop` yang nama dan nilai barunya cocok mengantrekan event itu di belakang sisa event saat ini, termasuk saat
+  nilai tersimpan tidak berubah, dan semua blok aksi yang cocok berjalan sesuai urutan file. Properti awal di store
+  pemanggil tidak mengantrekan apa pun dengan sendirinya, perintah `trigger` hanya boleh menargetkan trigger polos,
+  dan siklus property trigger gagal tertutup pada batas 64 event yang sama; total test 302, binary 3.162.816 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
