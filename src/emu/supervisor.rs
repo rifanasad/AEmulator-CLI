@@ -187,7 +187,9 @@ fn validate_import_path(path: &str) -> Result<()> {
         .skip(1)
         .any(|segment| segment.is_empty() || segment == "." || segment == "..")
     {
-        return bail(format!("import path `{path}` must be normalized without empty, `.` or `..` segments"));
+        return bail(format!(
+            "import path `{path}` must be normalized without empty, `.` or `..` segments"
+        ));
     }
     Ok(())
 }
@@ -690,11 +692,7 @@ mod tests {
         );
         files.insert(
             "/system/etc/init/extra.rc".to_string(),
-            concat!(
-                "service beta /bin/beta\n\tclass later\n",
-                "on boot\n\tstart beta\n",
-            )
-            .to_string(),
+            concat!("service beta /bin/beta\n\tclass later\n", "on boot\n\tstart beta\n",).to_string(),
         );
         let supervisor = Supervisor::parse_files(&files, "/system/etc/init/hw/init.rc").expect("the files parse");
         let names: Vec<&str> = supervisor.services().iter().map(ServiceSpec::name).collect();
