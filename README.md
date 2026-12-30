@@ -459,6 +459,11 @@ The supervisor now closes the guest-driven `boot_completed` loop, green in run
 the suite to 314 tests: a system_server guest sets `sys.boot_completed=1` through the bounded property-service
 node, which fires `on property:sys.boot_completed=1` to start the launcher, and the launcher guest reads
 `sys.boot_completed=1` back from the cloned property store. The supervisor still does not boot an OS.
+The launcher leg is now painted on the shared display, green in run
+[52698015540](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52698015540) at commit `8e88920`, bringing
+the suite to 315 tests: after the system_server guest sets `sys.boot_completed=1`, the launcher guest reads its
+property snapshot back and paints its RGB565 frame into the shared framebuffer. The supervisor still does not boot
+an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
