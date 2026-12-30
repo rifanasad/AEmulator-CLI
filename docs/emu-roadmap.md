@@ -441,6 +441,15 @@ akan menjadi kernel yang benar.
   mengeset `ctl.start=launcher` setelah membalas, dan aksi `on property:` hanya memulai package_client dan
   package_manager; keenam layanan guest clang tetap exit 0 dengan stdout yang sama, dan supervisor belum mem-boot
   OS; total test 327 (15 binary test), binary 3.234.624 byte.
+  Node properti guest kini juga membaca satu properti berdasarkan nama, hijau pada run **52705180161** (commit
+  `718486a`): `PROP_GET` (`_IOWR('P', 2, 32)`) pada `/dev/aemu/property_service` memakai record 32 byte yang sama,
+  memvalidasi nama dengan aturan `PropertySet`, lalu menyalin nilai ber-NUL dari clone store guest ke buffer
+  pemanggil dan mengembalikan panjang nilai; properti hilang `ENOENT`, nama ilegal `EINVAL`, buffer lebih pendek
+  dari nilai plus NUL `ENOSPC` sebelum menulis byte apa pun, record tak terbaca atau buffer tak tertulis `EFAULT`,
+  dan request asing tetap `ENOTTY`. Di rantai E7 CI, launcher (1292 instruksi) kini membaca `sys.boot_completed`
+  berdasarkan nama lewat `PROP_GET`, bukan snapshot `/dev/__properties__`, lalu mencetak `sys.boot_completed=1` dari
+  nilai itu; keenam layanan guest clang tetap exit 0 dengan stdout yang sama, dan supervisor belum mem-boot OS;
+  total test 330 (15 binary test), binary 3.235.584 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

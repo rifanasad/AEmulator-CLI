@@ -523,6 +523,17 @@ the guest node. In the CI E7 chain package_manager (1440 instructions) now hands
 `ctl.start=launcher` after replying, and the `on property:` action starts only package_client and package_manager;
 all six clang-built guest services still exit zero with the same answer and property snapshot, and the supervisor
 still does not boot an OS.
+The guest property node now also reads one property by name, green in run
+[52705180161](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52705180161) at commit `718486a`, with 330
+tests across 15 test binaries and the release binary at 3.235.584 bytes. `PROP_GET` (`_IOWR('P', 2, 32)`) on
+`/dev/aemu/property_service` takes the same 32-byte name/value record, validates the name with AOSP's `PropertySet`
+rules, and copies the NUL-terminated value from the guest's own store clone into the caller's buffer with the value
+length as return; a missing property is `ENOENT`, an illegal name `EINVAL`, a buffer shorter than the value plus NUL
+`ENOSPC` before any byte is written, and an unreadable record or unwritable buffer `EFAULT`, while an unknown
+request stays `ENOTTY`. In the CI E7 chain the launcher (1292 instructions) now reads `sys.boot_completed` by name
+through `PROP_GET` instead of the `/dev/__properties__` snapshot and prints `sys.boot_completed=1` from that value;
+all six clang-built guest services still exit zero with the same answer and property output, and the supervisor
+still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
