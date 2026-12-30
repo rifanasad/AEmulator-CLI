@@ -72,7 +72,8 @@ impl ServiceSpec {
         self.class_names.iter().any(|name| name == class_name)
     }
 
-    /// True when the service carries the `disabled` option, which keeps `class_start` from starting it.
+    /// True when the service carries the `disabled` option, which keeps `class_start` from starting it directly and
+    /// records a pending start instead.
     pub const fn disabled(&self) -> bool {
         self.disabled
     }
@@ -88,10 +89,11 @@ impl ServiceSpec {
 pub enum Command {
     /// `start <service>`: plan that service unless it is already planned.
     Start(String),
-    /// `class_start <class>`: plan every non-disabled service of that class in declaration order.
+    /// `class_start <class>`: plan every non-disabled service of that class in declaration order, and record a
+    /// pending start for each disabled one, mirroring init's `SVC_DISABLED_START`.
     ClassStart(String),
-    /// `enable <service>`: clear the service's `disabled` flag for the rest of the run so a later `class_start`
-    /// may plan it.
+    /// `enable <service>`: clear the service's `disabled` flag for the rest of the run; a pending start recorded by an
+    /// earlier `class_start` fires now, while without one a later `class_start` may plan the service.
     Enable(String),
     /// `setprop <name> <value>`: apply one bounded property to the supervisor's property store.
     SetProp { name: String, value: String },
@@ -829,10 +831,12 @@ impl Supervisor {
     /// named value through `PROP_GET` on the bounded property-service node, while a set through that node is validated
     /// at request time and applied to the caller's store after the service exits. A `ctl.start` set from the guest
     /// property node is not stored: its value names a service to start and an unknown service fails closed; an init.rc
-    /// `setprop ctl.*` command is rejected at parse time, as init's own `setprop` rejects it. A `class_start` skips
-    /// `disabled` services, while an `enable` command clears that flag for the rest of the run so a later
-    /// `class_start` can plan the service; an explicit `start` may launch a disabled service at any time. Planning the
-    /// same service twice across the whole run is a no-op. Each service gets its own address space, host, and
+    /// `setprop ctl.*` command is rejected at parse time, as init's own `setprop` rejects it. A `class_start` plans
+    /// the non-disabled services of its class and records a pending start for each `disabled` one, mirroring init's
+    /// `SVC_DISABLED_START`; an `enable` clears the disabled flag and starts a service that holds such a pending
+    /// start, while without one it only marks the service enabled for a later `class_start`. An explicit `start` may
+    /// launch a disabled service at any time and clears its disabled state. Planning the same service twice across
+    /// the whole run is a no-op. Each service gets its own address space, host, and
     /// descriptor table; the caller's binder broker, property store, and framebuffer are carried between them, so a
     /// framebuffer draw by one service is visible to the next and to the caller after the run.
     pub fn run_trigger_with_framebuffer(
@@ -852,6 +856,7 @@ impl Supervisor {
         let mut processed_events = 0usize;
         let mut scheduled = vec![false; self.services.len()];
         let mut disabled: Vec<bool> = self.services.iter().map(|service| service.disabled).collect();
+        let mut pending_start = vec![false; self.services.len()];
         let mut started = Vec::new();
         while let Some(event) = queue.pop_front() {
             processed_events += 1;
@@ -873,6 +878,9 @@ impl Supervisor {
                                 .iter()
                                 .position(|service| service.name == name.as_str())
                                 .ok_or_else(|| Error::new(format!("unknown service `{name}`")))?;
+                            // init's `Start` resets the disabled and pending-start flags before planning.
+                            disabled[index] = false;
+                            pending_start[index] = false;
                             if !scheduled[index] {
                                 scheduled[index] = true;
                                 steps.push_back(Step::Start(index));
@@ -880,9 +888,18 @@ impl Supervisor {
                         }
                         Command::ClassStart(class_name) => {
                             for (index, service) in self.services.iter().enumerate() {
-                                if service.has_class(class_name.as_str()) && !disabled[index] && !scheduled[index] {
-                                    scheduled[index] = true;
-                                    steps.push_back(Step::Start(index));
+                                if !service.has_class(class_name.as_str()) {
+                                    continue;
+                                }
+                                if disabled[index] {
+                                    // `StartIfNotDisabled` records `SVC_DISABLED_START` instead of starting.
+                                    pending_start[index] = true;
+                                } else {
+                                    pending_start[index] = false;
+                                    if !scheduled[index] {
+                                        scheduled[index] = true;
+                                        steps.push_back(Step::Start(index));
+                                    }
                                 }
                             }
                         }
@@ -893,6 +910,15 @@ impl Supervisor {
                                 .position(|service| service.name == name.as_str())
                                 .ok_or_else(|| Error::new(format!("unknown service `{name}`")))?;
                             disabled[index] = false;
+                            // `Service::Enable` starts the service only when a skipped `class_start` left a pending
+                            // start; otherwise the flag change waits for a later `class_start`.
+                            if pending_start[index] {
+                                pending_start[index] = false;
+                                if !scheduled[index] {
+                                    scheduled[index] = true;
+                                    steps.push_back(Step::Start(index));
+                                }
+                            }
                         }
                         Command::SetProp { name, value } => steps.push_back(Step::SetProp(name.clone(), value.clone())),
                         Command::Trigger(name) => steps.push_back(Step::Trigger(name.clone())),
@@ -902,16 +928,12 @@ impl Supervisor {
             while let Some(step) = steps.pop_front() {
                 match step {
                     Step::SetProp(name, value) => {
-                        if name == "ctl.start" {
-                            schedule_control_start(&self.services, &value, &mut scheduled, &mut steps)
-                                .map_err(|error| Error::new(format!("action `{event_label}` {error}")))?;
-                        } else {
-                            properties
-                                .set(&name, &value)
-                                .map_err(|error| Error::new(format!("action `{event_label}` setprop `{name}`: {error}")))?;
-                            if self.actions.iter().any(|action| action.watches_property(&name, &value)) {
-                                enqueue_event(&mut queue, Event::Property { name, value })?;
-                            }
+                        // The parser rejects `ctl.*` at parse time, so an init.rc `setprop` always stores its value.
+                        properties
+                            .set(&name, &value)
+                            .map_err(|error| Error::new(format!("action `{event_label}` setprop `{name}`: {error}")))?;
+                        if self.actions.iter().any(|action| action.watches_property(&name, &value)) {
+                            enqueue_event(&mut queue, Event::Property { name, value })?;
                         }
                     }
                     Step::Trigger(name) => enqueue_event(&mut queue, Event::Bare(name))?,
@@ -2319,20 +2341,66 @@ mod tests {
     }
 
     #[test]
-    fn run_trigger_enables_a_disabled_service_for_a_later_class_start() {
+    fn run_trigger_enable_starts_a_disabled_service_pending_from_class_start() {
         let supervisor = Supervisor::parse(concat!(
             "service hidden /bin/hidden\n\tclass core\n\tdisabled\n",
             "service worker /bin/worker\n\tclass core\n",
-            "on boot\n\tclass_start core\n\tenable hidden\n\tclass_start core\n",
+            "service tail /bin/tail\n",
+            "on boot\n\tclass_start core\n\tenable hidden\n\tstart tail\n",
         ))
         .expect("the subset parses");
         let mut programs = BTreeMap::new();
         programs.insert("hidden".to_string(), service_elf(b"HDN\n", 0));
         programs.insert("worker".to_string(), service_elf(b"WRK\n", 0));
+        programs.insert("tail".to_string(), service_elf(b"TAI\n", 0));
         let report = supervisor.run(&programs, 10_000).expect("the chain runs");
         let names: Vec<&str> = report.started().iter().map(ServiceReport::name).collect();
-        assert_eq!(vec!["worker", "hidden"], names, "only the class_start after enable plans hidden");
+        assert_eq!(
+            vec!["worker", "hidden", "tail"],
+            names,
+            "enable starts the pending hidden service at the enable command, before tail"
+        );
         assert!(report.all_succeeded());
+    }
+
+    #[test]
+    fn run_trigger_enable_starts_a_pending_disabled_service_once_and_explicit_start_clears_it() {
+        let repeated = Supervisor::parse(concat!(
+            "service hidden /bin/hidden\n\tclass core\n\tdisabled\n",
+            "on boot\n\tclass_start core\n\tclass_start core\n\tenable hidden\n\tclass_start core\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("hidden".to_string(), service_elf(b"HDN\n", 0));
+        let report = repeated.run(&programs, 10_000).expect("the chain runs");
+        assert_eq!(1, report.started().len(), "hidden starts once, at enable");
+        assert_eq!("hidden", report.started()[0].name());
+
+        let explicit = Supervisor::parse(concat!(
+            "service hidden /bin/hidden\n\tclass core\n\tdisabled\n",
+            "service worker /bin/worker\n\tclass core\n",
+            "on boot\n\tclass_start core\n\tstart hidden\n\tenable hidden\n\tclass_start core\n",
+        ))
+        .expect("the subset parses");
+        let mut explicit_programs = BTreeMap::new();
+        explicit_programs.insert("hidden".to_string(), service_elf(b"HDN\n", 0));
+        explicit_programs.insert("worker".to_string(), service_elf(b"WRK\n", 0));
+        let report = explicit.run(&explicit_programs, 10_000).expect("the chain runs");
+        let names: Vec<&str> = report.started().iter().map(ServiceReport::name).collect();
+        assert_eq!(
+            vec!["worker", "hidden"],
+            names,
+            "explicit start clears the pending flag so enable does not start hidden again"
+        );
+
+        let plain = Supervisor::parse("service plain /bin/plain\non boot\n\tenable plain\n").expect("the subset parses");
+        let mut plain_programs = BTreeMap::new();
+        plain_programs.insert("plain".to_string(), service_elf(b"PLN\n", 0));
+        let report = plain.run(&plain_programs, 10_000).expect("the chain runs");
+        assert!(
+            report.started().is_empty(),
+            "enable without a pending class_start does not start a service"
+        );
     }
 
     #[test]
