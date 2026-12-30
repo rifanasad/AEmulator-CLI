@@ -3764,12 +3764,16 @@ mod tests {
         );
 
         machine.mem.initialize(0x3080, &[0xAA; 8]).unwrap();
-        setup(&mut machine, b"ro.demo", 0x3080, 5);
+        setup(&mut machine, b"ro.demo", 0x3080, 4);
         assert_eq!(3, property_service_ioctl(&mut machine, PROP_GET, 0x3000));
-        assert_eq!(b"abc\0".to_vec(), value_bytes(&machine, 4));
+        assert_eq!(
+            b"abc\0".to_vec(),
+            value_bytes(&machine, 4),
+            "a buffer of value length plus NUL fits exactly"
+        );
 
         machine.mem.initialize(0x3080, &[0xAA; 8]).unwrap();
-        setup(&mut machine, b"ro.demo", 0x3080, 4);
+        setup(&mut machine, b"ro.demo", 0x3080, 3);
         assert_eq!(
             -ENOSPC,
             property_service_ioctl(&mut machine, PROP_GET, 0x3000),
