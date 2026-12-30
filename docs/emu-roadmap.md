@@ -346,6 +346,13 @@ akan menjadi kernel yang benar.
   berjalan, dan guest tidak dapat mengubah store pemanggil. `run_trigger_with_properties` memakai store milik
   pemanggil, sedangkan `run`, `run_with_binder`, dan `run_trigger` memakai store baru per panggilan; perintah aksi
   yang salah tempat di blok service gagal tertutup; total test 296, binary 3.162.816 byte.
+  Supervisor kini menerima perintah `trigger <name>` init.rc, hijau pada run **52672249648** (commit `6456b2f`):
+  perintah `trigger` mengantrekan bare trigger lain untuk dijalankan setelah sisa perintah dan aksi event saat ini
+  selesai, sehingga `setprop` yang diantrekan tetap terjadi setelah layanan event saat ini dan `start` layanan yang
+  sama lintas event tetap no-op. Target trigger wajib ada di antara aksi `on` yang diurai dan mengikuti aturan kata
+  polos pendek yang sama; pekerjaan tertunda dibatasi 64 event dan 64 trigger tertunda, siklus trigger atau antrean
+  penuh gagal tertutup. `trigger` yang salah tempat di blok service ditolak, dan supervisor tetap belum mem-boot OS;
+  total test 299, binary 3.162.816 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

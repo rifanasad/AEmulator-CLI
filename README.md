@@ -405,6 +405,14 @@ it stands at its `start`, so it reads those properties through `/dev/__propertie
 is not visible to the service already run, and a guest cannot mutate the caller's store.
 `run_trigger_with_properties` exposes a caller-owned store, while `run`, `run_with_binder`, and `run_trigger` use
 a fresh store per call; action commands misplaced in a service block fail closed.
+The supervisor now accepts init.rc `trigger <name>` commands as well, green in run
+[52672249648](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52672249648) at commit `6456b2f`, bringing
+the suite to 299 tests: a `trigger` command queues another bare trigger to run after the current event's remaining
+commands and actions finish, so a queued `setprop` is still later than the current event's services and a repeated
+`start` across events is a no-op. The trigger target must exist among the parsed `on` actions and obey the same
+short bare-word rule; deferred work is bounded at 64 events and 64 pending triggers, and a trigger cycle or a full
+queue fails closed. `trigger` misplaced in a service block is rejected, and the supervisor still does not boot an
+OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
