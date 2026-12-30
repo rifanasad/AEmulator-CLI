@@ -468,7 +468,12 @@ fn supervisor_command(arguments: &[String]) -> Result<i32> {
         stdout
             .write_all(service.stdout())
             .map_err(|error| Error::new(format!("cannot write `{}` output: {error}", service.name())))?;
-        eprintln!("aemu: service {} exited {} after {} instructions", service.name(), service.exit(), service.steps());
+        eprintln!(
+            "aemu: service {} exited {} after {} instructions",
+            service.name(),
+            service.exit(),
+            service.steps()
+        );
     }
     stdout
         .flush()

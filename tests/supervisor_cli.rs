@@ -52,14 +52,14 @@ fn service_elf(text: &[u8], code: u32) -> Vec<u8> {
     bytes[104..112].copy_from_slice(&0x3000u64.to_le_bytes()); // p_memsz
     bytes[112..120].copy_from_slice(&0x1000u64.to_le_bytes()); // p_align
     let program: [u32; 8] = [
-        0xD2800020, // movz x0, #1 ; fd 1
-        0xD2860001, // movz x1, #0x3000 ; text buffer
+        0xD2800020,                              // movz x0, #1 ; fd 1
+        0xD2860001,                              // movz x1, #0x3000 ; text buffer
         0xD2800002 | ((text.len() as u32) << 5), // movz x2, #len ; write count
-        0xD2800808, // movz x8, #64 ; write
-        0xD4000001, // svc #0
-        0xD2800000 | (code << 5), // movz x0, #code ; exit status
-        0xD2800BA8, // movz x8, #93 ; exit
-        0xD4000001, // svc #0
+        0xD2800808,                              // movz x8, #64 ; write
+        0xD4000001,                              // svc #0
+        0xD2800000 | (code << 5),                // movz x0, #code ; exit status
+        0xD2800BA8,                              // movz x8, #93 ; exit
+        0xD4000001,                              // svc #0
     ];
     for (index, word) in program.iter().enumerate() {
         bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
