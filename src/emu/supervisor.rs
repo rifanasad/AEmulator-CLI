@@ -1068,6 +1068,151 @@ mod tests {
         bytes
     }
 
+    /// One hand-assembled binder client: looks up `name`, patches the returned handle into the `BinderCall` record
+    /// at virtual `0x3000`, retargets its payload from the name buffer at `0x3060` to the query buffer at `0x3040`,
+    /// and transacts with `code`, exiting with the transaction id. The record's pid sits at `0x3000`, its handle at
+    /// `0x3004` (patched by `str w0, [x3, #4]`), its payload pointer at `0x3018`, and its payload length at `0x3020`.
+    fn binder_lookup_transact_elf(pid: u32, name: &str, code: u32, query: &str) -> Vec<u8> {
+        assert!(
+            name.len() <= 0x20 && query.len() <= 0x20 && !name.is_empty() && !query.is_empty(),
+            "the name and query must fit their guest buffers"
+        );
+        let mut bytes = service_elf_skeleton();
+        let length_word = 0xD2800004 | ((query.len() as u32) << 5); // movz x4, #len ; payload length
+        let program: [u32; 28] = [
+            0x92800C60,  // movn x0, #99               ; AT_FDCWD (-100)
+            0xD2861001,  // movz x1, #0x3080           ; "/dev/binder"
+            0xD2800042,  // movz x2, #2                ; O_RDWR
+            0xD2800708,  // movz x8, #56               ; openat
+            0xD4000001,  // svc  #0                    ; x0 = fd
+            0xD2B80601,  // movz x1, #0xC030, lsl #16  ; BINDER_LOOKUP high half
+            0xF2884041,  // movk x1, #0x4202           ; BINDER_LOOKUP low half
+            0xD2860002,  // movz x2, #0x3000           ; BinderCall record
+            0xD28003A8,  // movz x8, #29               ; ioctl
+            0xD4000001,  // svc  #0                    ; x0 = handle
+            0xD2860003,  // movz x3, #0x3000           ; record pointer after the syscall
+            0xB9000460,  // str  w0, [x3, #4]          ; handle = lookup result
+            0xD2860804,  // movz x4, #0x3040           ; query buffer
+            0xF9000C64,  // str  x4, [x3, #24]         ; payload_ptr = query
+            length_word, // movz x4, #len              ; query length
+            0xF9001064,  // str  x4, [x3, #32]         ; payload_len = query length
+            0x92800C60,  // movn x0, #99               ; AT_FDCWD (-100)
+            0xD2861001,  // movz x1, #0x3080           ; "/dev/binder"
+            0xD2800042,  // movz x2, #2                ; O_RDWR
+            0xD2800708,  // movz x8, #56               ; openat
+            0xD4000001,  // svc  #0                    ; x0 = fd for the transaction
+            0xD2B80601,  // movz x1, #0xC030, lsl #16  ; BINDER_TRANSACT high half
+            0xF2884061,  // movk x1, #0x4203           ; BINDER_TRANSACT low half
+            0xD2860002,  // movz x2, #0x3000           ; patched BinderCall record
+            0xD28003A8,  // movz x8, #29               ; ioctl
+            0xD4000001,  // svc  #0                    ; x0 = transaction id
+            0xD2800BA8,  // movz x8, #93               ; exit with the transaction id
+            0xD4000001,  // svc  #0
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes[0x2000..0x2004].copy_from_slice(&pid.to_le_bytes());
+        bytes[0x2008..0x200C].copy_from_slice(&code.to_le_bytes());
+        bytes[0x2018..0x2020].copy_from_slice(&0x3060u64.to_le_bytes()); // lookup payload: name
+        bytes[0x2020..0x2028].copy_from_slice(&(name.len() as u64).to_le_bytes());
+        bytes[0x2040..0x2040 + query.len()].copy_from_slice(query.as_bytes());
+        bytes[0x2060..0x2060 + name.len()].copy_from_slice(name.as_bytes());
+        bytes[0x2080..0x208C].copy_from_slice(b"/dev/binder\0");
+        bytes
+    }
+
+    /// One hand-assembled package-manager run: drains the first incoming binder transaction for `pid`, copies its
+    /// transaction id from the drain output at `0x30C0` into the `BinderCall` record's id slot at `0x3010`
+    /// (`ldr x3, [x1]` then `str x3, [x2, #16]`), replies with `answer`, and exits with the reply result. The record
+    /// sits at `0x3000`, the answer at `0x3040`, the device path at `0x3080`, and the 16-byte drain record at
+    /// `0x30A0` (`{pid, max, out}` with `out` = `0x30C0`).
+    fn binder_package_manager_elf(pid: u32, answer: &str) -> Vec<u8> {
+        assert!(
+            !answer.is_empty() && answer.len() <= 0x40,
+            "the answer must fit below the device path"
+        );
+        let mut bytes = service_elf_skeleton();
+        let program: [u32; 26] = [
+            0x92800C60, // movn x0, #99              ; AT_FDCWD (-100)
+            0xD2861001, // movz x1, #0x3080          ; "/dev/binder"
+            0xD2800042, // movz x2, #2               ; O_RDWR
+            0xD2800708, // movz x8, #56              ; openat
+            0xD4000001, // svc  #0                   ; x0 = fd
+            0xD2B80201, // movz x1, #0xC010, lsl #16 ; BINDER_DRAIN_INCOMING high half
+            0xF28840E1, // movk x1, #0x4207          ; BINDER_DRAIN_INCOMING low half
+            0xD2861402, // movz x2, #0x30A0          ; drain record
+            0xD28003A8, // movz x8, #29              ; ioctl
+            0xD4000001, // svc  #0                   ; x0 = transactions delivered
+            0xD2861801, // movz x1, #0x30C0          ; drain output buffer
+            0xF9400023, // ldr  x3, [x1]             ; transaction id at output + 0
+            0xD2860002, // movz x2, #0x3000          ; BinderCall record
+            0xF9000843, // str  x3, [x2, #16]        ; reply id = drained transaction id
+            0x92800C60, // movn x0, #99              ; AT_FDCWD (-100)
+            0xD2861001, // movz x1, #0x3080          ; "/dev/binder"
+            0xD2800042, // movz x2, #2               ; O_RDWR
+            0xD2800708, // movz x8, #56              ; openat
+            0xD4000001, // svc  #0                   ; x0 = fd for the reply
+            0xD2B80601, // movz x1, #0xC030, lsl #16 ; BINDER_REPLY high half
+            0xF28840A1, // movk x1, #0x4205          ; BINDER_REPLY low half
+            0xD2860002, // movz x2, #0x3000          ; patched BinderCall record
+            0xD28003A8, // movz x8, #29              ; ioctl
+            0xD4000001, // svc  #0                   ; x0 = reply result
+            0xD2800BA8, // movz x8, #93              ; exit with the reply result
+            0xD4000001, // svc  #0
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes[0x2000..0x2004].copy_from_slice(&pid.to_le_bytes());
+        bytes[0x2008..0x200C].copy_from_slice(&1u32.to_le_bytes()); // request code 1: resolve a package
+        bytes[0x2018..0x2020].copy_from_slice(&0x3040u64.to_le_bytes()); // reply payload: answer
+        bytes[0x2020..0x2028].copy_from_slice(&(answer.len() as u64).to_le_bytes());
+        bytes[0x2040..0x2040 + answer.len()].copy_from_slice(answer.as_bytes());
+        bytes[0x2080..0x208C].copy_from_slice(b"/dev/binder\0");
+        bytes[0x20A0..0x20A4].copy_from_slice(&pid.to_le_bytes());
+        bytes[0x20A4..0x20A8].copy_from_slice(&1u32.to_le_bytes()); // max = 1 record
+        bytes[0x20A8..0x20B0].copy_from_slice(&0x30C0u64.to_le_bytes()); // out = drain output
+        bytes
+    }
+
+    /// One hand-assembled binder client: drains the first reply for `pid`, then writes the reply payload to fd 1.
+    /// The drain record sits at `0x30A0` (`{pid, max, out}` with `out` = `0x30C0`); a reply record at `0x30C0` holds
+    /// its payload length at output + 20 (`ldr w2, [x1, #20]`) and its payload bytes at output + 24 (`add x1, x1,
+    /// #24`).
+    fn binder_reply_reader_elf(pid: u32) -> Vec<u8> {
+        let mut bytes = service_elf_skeleton();
+        let program: [u32; 19] = [
+            0x92800C60, // movn x0, #99              ; AT_FDCWD (-100)
+            0xD2861001, // movz x1, #0x3080          ; "/dev/binder"
+            0xD2800042, // movz x2, #2               ; O_RDWR
+            0xD2800708, // movz x8, #56              ; openat
+            0xD4000001, // svc  #0                   ; x0 = fd
+            0xD2B80201, // movz x1, #0xC010, lsl #16 ; BINDER_DRAIN_REPLIES high half
+            0xF2884101, // movk x1, #0x4208          ; BINDER_DRAIN_REPLIES low half
+            0xD2861402, // movz x2, #0x30A0          ; drain record
+            0xD28003A8, // movz x8, #29              ; ioctl
+            0xD4000001, // svc  #0                   ; x0 = replies delivered
+            0xD2861801, // movz x1, #0x30C0          ; drain output buffer
+            0xB9401422, // ldr  w2, [x1, #20]        ; reply payload length
+            0x91006021, // add  x1, x1, #24          ; reply payload pointer
+            0xD2800020, // movz x0, #1               ; fd 1
+            0xD2800808, // movz x8, #64              ; write
+            0xD4000001, // svc  #0                   ; stdout gets the package manager's answer
+            0xD2800000, // movz x0, #0               ; exit 0
+            0xD2800BA8, // movz x8, #93              ; exit
+            0xD4000001, // svc  #0
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes[0x2080..0x208C].copy_from_slice(b"/dev/binder\0");
+        bytes[0x20A0..0x20A4].copy_from_slice(&pid.to_le_bytes());
+        bytes[0x20A4..0x20A8].copy_from_slice(&1u32.to_le_bytes()); // max = 1 record
+        bytes[0x20A8..0x20B0].copy_from_slice(&0x30C0u64.to_le_bytes()); // out = drain output
+        bytes
+    }
+
     #[test]
     fn parse_keeps_service_order_options_and_action_commands() {
         let text = concat!(
@@ -1924,6 +2069,64 @@ mod tests {
             pixels.as_slice(),
             framebuffer.bytes(),
             "the launcher painted its frame onto the shared display"
+        );
+    }
+
+    #[test]
+    fn run_trigger_answers_a_launcher_package_query_through_the_binder_broker() {
+        let supervisor = Supervisor::parse(concat!(
+            "service system_server /system/bin/system_server\n",
+            "service package_client /system/bin/package_client\n",
+            "service package_manager /system/bin/package_manager\n",
+            "service launcher /system/bin/launcher\n",
+            "on boot\n",
+            "\tstart system_server\n",
+            "\tstart package_client\n",
+            "\tstart package_manager\n",
+            "\tstart launcher\n",
+        ))
+        .expect("the subset parses");
+        let query = "com.android.launcher";
+        let answer = "com.android.launcher/.Launcher";
+        let mut programs = BTreeMap::new();
+        programs.insert("system_server".to_string(), binder_service_elf(11, "package", true));
+        programs.insert(
+            "package_client".to_string(),
+            binder_lookup_transact_elf(20, "package", 1, query),
+        );
+        programs.insert("package_manager".to_string(), binder_package_manager_elf(11, answer));
+        programs.insert("launcher".to_string(), binder_reply_reader_elf(20));
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the chain runs");
+        assert_eq!(4, report.started().len());
+        assert_eq!("system_server", report.started()[0].name());
+        assert_eq!("package_client", report.started()[1].name());
+        assert_eq!("package_manager", report.started()[2].name());
+        assert_eq!("launcher", report.started()[3].name());
+        assert_eq!(
+            1,
+            report.started()[0].exit(),
+            "system_server registers the package service as handle 1"
+        );
+        assert_eq!(1, report.started()[1].exit(), "the client's query is queued as transaction 1");
+        assert_eq!(
+            0,
+            report.started()[2].exit(),
+            "the package manager drains the queued query and replies to it"
+        );
+        assert_eq!(0, report.started()[3].exit());
+        assert_eq!(
+            Some(1),
+            binder.lookup(30, "package").expect("the broker answers"),
+            "the package service outlives its registration run"
+        );
+        assert_eq!(
+            answer.as_bytes(),
+            report.started()[3].stdout(),
+            "the launcher reads the package manager's answer"
         );
     }
 }
