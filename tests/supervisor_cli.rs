@@ -148,9 +148,11 @@ fn supervisor_resolves_imported_init_rc_under_the_root() {
     assert_eq!(b"import ok\n", output.stdout.as_slice());
 }
 
+type ImportCase = (&'static str, &'static str, &'static [(&'static str, &'static str)], &'static str);
+
 #[test]
 fn supervisor_fails_closed_on_missing_unsafe_or_cyclic_imports() {
-    let cases: [(&str, &str, &[(&str, &str)], &str); 3] = [
+    let cases: [ImportCase; 3] = [
         ("import-missing", "import /system/etc/init/missing.rc\n", &[], "missing.rc"),
         ("import-escape", "import /system/../escape.rc\n", &[], "normalized without empty"),
         (
