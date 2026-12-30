@@ -174,13 +174,6 @@ fn encode_devices(devices: &crate::emu::device::Devices, out: &mut Writer) -> Re
         out.bytes(region.data());
     }
     devices.binder.encode(out)?;
-    out.u32(devices.memfds.len() as u32);
-    for (region, state) in &devices.memfds {
-        out.u64(*region);
-        out.bytes(state.name().as_bytes());
-        out.u32(state.flags());
-        out.bytes(state.data());
-    }
     out.u32(devices.epolls.len() as u32);
     for (region, state) in &devices.epolls {
         out.u64(*region);
@@ -191,6 +184,13 @@ fn encode_devices(devices: &crate::emu::device::Devices, out: &mut Writer) -> Re
             out.u64(interest.data());
             out.boolean(interest.oneshot_spent());
         }
+    }
+    out.u32(devices.memfds.len() as u32);
+    for (region, state) in &devices.memfds {
+        out.u64(*region);
+        out.bytes(state.name().as_bytes());
+        out.u32(state.flags());
+        out.bytes(state.data());
     }
     Ok(())
 }
