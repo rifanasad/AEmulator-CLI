@@ -1091,10 +1091,10 @@ mod tests {
         ))
         .expect("the subset parses");
         let mut programs = BTreeMap::new();
-        programs.insert("once".to_string(), service_elf(b"ONCE\n", 0));
+        programs.insert("once".to_string(), service_elf(b"ONCE", 0));
         let report = supervisor.run(&programs, 10_000).expect("the chain runs");
         assert_eq!(1, report.started().len());
-        assert_eq!(b"ONCE\n", report.started()[0].stdout());
+        assert_eq!(b"ONCE", report.started()[0].stdout());
     }
 
     #[test]
