@@ -163,9 +163,7 @@ impl Action {
 
     /// The `(name, value)` property conditions in file order, with `*` for a wildcard.
     pub fn property_triggers(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
-        self.properties
-            .iter()
-            .map(|trigger| (trigger.name.as_str(), trigger.value_text()))
+        self.properties.iter().map(|trigger| (trigger.name.as_str(), trigger.value_text()))
     }
 
     pub fn commands(&self) -> &[Command] {
@@ -372,8 +370,7 @@ fn parse_action_triggers(tokens: &[&str]) -> Result<(String, Option<String>, Vec
                 .split_once('=')
                 .ok_or_else(|| Error::new(format!("property trigger `{token}` needs a name=value pair")))?;
             let value = if value == "*" {
-                PropertyStore::check_name(name)
-                    .map_err(|error| Error::new(format!("property trigger `{token}`: {error}")))?;
+                PropertyStore::check_name(name).map_err(|error| Error::new(format!("property trigger `{token}`: {error}")))?;
                 PropertyValue::Wildcard
             } else {
                 if spec.contains('*') {
@@ -2012,7 +2009,9 @@ mod tests {
         let supervisor = Supervisor::parse(missing).expect("the subset parses");
         let mut programs = BTreeMap::new();
         programs.insert("combo".to_string(), service_elf(b"BAD!", 9));
-        let report = supervisor.run(&programs, 10_000).expect("the unsatisfied wildcard event is dropped");
+        let report = supervisor
+            .run(&programs, 10_000)
+            .expect("the unsatisfied wildcard event is dropped");
         assert!(report.started().is_empty());
         let both = concat!(
             "service combo /system/bin/combo\n",
