@@ -1,15 +1,15 @@
 //! The bounded E7 supervisor that replaces the guest init with a service table and an action subset.
 //!
-//! It parses the `service` and `on <trigger>` subset of `init.rc`, plans the services selected by an action
-//! (`start` and `class_start`) in file order, runs each as its own guest program with its own host, and reports
-//! each one's exit and stdout. It never claims a boot; a missing program, an unsupported directive or command, or
-//! a failing service fails closed instead of continuing.
+//! It parses the `service`, `on <trigger>`, and top-level `import` subset of `init.rc`, plans the services selected
+//! by an action (`start` and `class_start`) in file order, runs each as its own guest program with its own host, and
+//! reports each one's exit and stdout. It never claims a boot; a missing program, an unsupported directive or command,
+//! an import outside the literal-path subset, or a failing service fails closed instead of continuing.
 
 use crate::binder::BinderBroker;
 use crate::emu::linux::{self, LinuxState, MemoryHost};
 use crate::emu::machine::Machine;
 use crate::error::{bail, Error, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Bounded supervisor limits that stand in for the kernel's service table.
 pub const MAX_SERVICES: usize = 16;
@@ -19,6 +19,9 @@ pub const MAX_SERVICE_TOKEN: usize = 256;
 pub const MAX_OPTION_LINES: usize = 64;
 pub const MAX_ACTIONS: usize = 16;
 pub const MAX_ACTION_COMMANDS: usize = 32;
+pub const MAX_IMPORT_FILES: usize = 16;
+pub const MAX_IMPORT_DEPTH: usize = 8;
+pub const MAX_IMPORT_PATH: usize = 256;
 
 /// One `service` line of the init.rc subset: `service <name> <command> [argument...]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,15 +157,43 @@ impl Report {
     }
 }
 
-impl Supervisor {
-    /// Parses the init.rc subset: `service` lines with their indented options (`class`, `disabled`, `oneshot`, and
-    /// inert option lines that are counted), `on <trigger>` lines with indented `start`/`class_start` commands,
-    /// comments, and blank lines. Unknown directives, unknown action commands, repeated service names or class
-    /// options, over-long tables, and references to unknown services or classes all fail closed.
-    pub fn parse(text: &str) -> Result<Self> {
-        let mut services: Vec<ServiceSpec> = Vec::new();
-        let mut actions: Vec<Action> = Vec::new();
-        let mut ignored_option_lines = 0usize;
+/// One parse in progress: tables shared by the root file and every import, with the optional file map and the set of
+/// files already parsed so a repeated or cyclic import fails closed.
+struct ParseSession<'a> {
+    services: Vec<ServiceSpec>,
+    actions: Vec<Action>,
+    ignored_option_lines: usize,
+    files: Option<&'a BTreeMap<String, String>>,
+    visited: BTreeSet<String>,
+}
+
+/// An import path must be an absolute, literal, normalized ASCII path: property expansion, wildcards, relative
+/// paths, `.`/`..` segments, trailing slashes, and over-long paths are outside this bounded subset.
+fn validate_import_path(path: &str) -> Result<()> {
+    if path.len() > MAX_IMPORT_PATH {
+        return bail(format!("import path exceeds {MAX_IMPORT_PATH} bytes"));
+    }
+    if !path.starts_with('/') {
+        return bail(format!("import path `{path}` must be absolute"));
+    }
+    if !path
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-'))
+    {
+        return bail(format!("import path `{path}` contains characters outside the literal-path subset"));
+    }
+    if path
+        .split('/')
+        .skip(1)
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return bail(format!("import path `{path}` must be normalized without empty, `.` or `..` segments"));
+    }
+    Ok(())
+}
+
+impl<'a> ParseSession<'a> {
+    fn parse_source(&mut self, text: &str, label: &str, depth: usize) -> Result<()> {
         let mut section: Option<Section> = None;
         for line in text.lines() {
             let trimmed = line.trim_end();
@@ -175,7 +206,7 @@ impl Supervisor {
                 let keyword = tokens.next().unwrap_or_default();
                 match section {
                     Some(Section::Service(index)) => {
-                        let service = &mut services[index];
+                        let service = &mut self.services[index];
                         if keyword == "class" {
                             let class_name = tokens.next().ok_or_else(|| Error::new("a class option needs a class name"))?;
                             if tokens.next().is_some() {
@@ -198,15 +229,17 @@ impl Supervisor {
                                 return bail("the oneshot option takes no argument");
                             }
                             service.oneshot = true;
+                        } else if keyword == "import" {
+                            return bail("init.rc import is only supported as a top-level line");
                         } else {
-                            ignored_option_lines += 1;
-                            if ignored_option_lines > MAX_OPTION_LINES {
+                            self.ignored_option_lines += 1;
+                            if self.ignored_option_lines > MAX_OPTION_LINES {
                                 return bail(format!("init.rc has more than {MAX_OPTION_LINES} ignored option lines"));
                             }
                         }
                     }
                     Some(Section::Action(index)) => {
-                        let action = &mut actions[index];
+                        let action = &mut self.actions[index];
                         if action.commands.len() >= MAX_ACTION_COMMANDS {
                             return bail(format!("init.rc action has more than {MAX_ACTION_COMMANDS} commands"));
                         }
@@ -232,14 +265,14 @@ impl Supervisor {
             let directive = tokens.next().unwrap_or_default();
             match directive {
                 "service" => {
-                    if services.len() >= MAX_SERVICES {
+                    if self.services.len() >= MAX_SERVICES {
                         return bail(format!("init.rc has more than {MAX_SERVICES} services"));
                     }
                     let name = tokens.next().ok_or_else(|| Error::new("a service line needs a name"))?;
                     if name.len() > MAX_SERVICE_NAME {
                         return bail(format!("service name `{name}` exceeds {MAX_SERVICE_NAME} bytes"));
                     }
-                    if services.iter().any(|service: &ServiceSpec| service.name == name) {
+                    if self.services.iter().any(|service: &ServiceSpec| service.name == name) {
                         return bail(format!("init.rc repeats the service name `{name}`"));
                     }
                     let command = tokens.next().ok_or_else(|| Error::new("a service line needs a command"))?;
@@ -256,7 +289,7 @@ impl Supervisor {
                         }
                         arguments.push(argument.to_string());
                     }
-                    services.push(ServiceSpec {
+                    self.services.push(ServiceSpec {
                         name: name.to_string(),
                         command: command.to_string(),
                         arguments,
@@ -264,7 +297,7 @@ impl Supervisor {
                         disabled: false,
                         oneshot: false,
                     });
-                    section = Some(Section::Service(services.len() - 1));
+                    section = Some(Section::Service(self.services.len() - 1));
                 }
                 "on" => {
                     let trigger = tokens.next().ok_or_else(|| Error::new("an on line needs a trigger"))?;
@@ -278,39 +311,116 @@ impl Supervisor {
                     {
                         return bail(format!("trigger `{trigger}` is outside the supported bare-trigger subset"));
                     }
-                    if actions.len() >= MAX_ACTIONS {
+                    if self.actions.len() >= MAX_ACTIONS {
                         return bail(format!("init.rc has more than {MAX_ACTIONS} actions"));
                     }
-                    actions.push(Action {
+                    self.actions.push(Action {
                         trigger: trigger.to_string(),
                         commands: Vec::new(),
                     });
-                    section = Some(Section::Action(actions.len() - 1));
+                    section = Some(Section::Action(self.actions.len() - 1));
+                }
+                "import" => {
+                    let target = tokens.next().ok_or_else(|| Error::new("an import line needs a path"))?;
+                    if tokens.next().is_some() {
+                        return bail("an import line takes exactly one path");
+                    }
+                    let Some(files) = self.files else {
+                        return bail(format!("{label}: import `{target}` needs a file map; use parse_files"));
+                    };
+                    validate_import_path(target)?;
+                    if depth >= MAX_IMPORT_DEPTH {
+                        return bail(format!("init.rc import depth exceeds {MAX_IMPORT_DEPTH} at `{target}`"));
+                    }
+                    if self.visited.len() >= MAX_IMPORT_FILES {
+                        return bail(format!("init.rc parses more than {MAX_IMPORT_FILES} files"));
+                    }
+                    if self.visited.contains(target) {
+                        return bail(format!("import `{target}` repeats or cycles an already parsed file"));
+                    }
+                    let contents = files
+                        .get(target)
+                        .ok_or_else(|| Error::new(format!("imported init.rc `{target}` is not in the file map")))?;
+                    self.visited.insert(target.to_string());
+                    self.parse_source(contents, target, depth + 1)
+                        .map_err(|error| Error::new(format!("import `{target}`: {error}")))?;
+                    section = None;
                 }
                 _ => return bail(format!("init.rc directive `{directive}` is outside the supported subset")),
             }
         }
-        for action in &actions {
+        Ok(())
+    }
+
+    fn validate(&self) -> Result<()> {
+        for action in &self.actions {
             for command in &action.commands {
                 match command {
                     Command::Start(name) => {
-                        if !services.iter().any(|service| service.name == name.as_str()) {
+                        if !self.services.iter().any(|service| service.name == name.as_str()) {
                             return bail(format!("action `{}` starts unknown service `{name}`", action.trigger));
                         }
                     }
                     Command::ClassStart(class_name) => {
-                        if !services.iter().any(|service| service.class_name() == class_name.as_str()) {
+                        if !self.services.iter().any(|service| service.class_name() == class_name.as_str()) {
                             return bail(format!("action `{}` starts unknown class `{class_name}`", action.trigger));
                         }
                     }
                 }
             }
         }
-        Ok(Self {
-            services,
-            actions,
-            ignored_option_lines,
-        })
+        Ok(())
+    }
+
+    fn finish(self) -> Supervisor {
+        Supervisor {
+            services: self.services,
+            actions: self.actions,
+            ignored_option_lines: self.ignored_option_lines,
+        }
+    }
+}
+
+impl Supervisor {
+    /// Parses the init.rc subset: `service` lines with their indented options (`class`, `disabled`, `oneshot`, and
+    /// inert option lines that are counted), `on <trigger>` lines with indented `start`/`class_start` commands,
+    /// comments, and blank lines. Top-level `import` lines need a file map, so this entry point rejects them.
+    /// Unknown directives, unknown action commands, repeated service names or class options, over-long tables, and
+    /// references to unknown services or classes all fail closed.
+    pub fn parse(text: &str) -> Result<Self> {
+        let mut session = ParseSession {
+            services: Vec::new(),
+            actions: Vec::new(),
+            ignored_option_lines: 0,
+            files: None,
+            visited: BTreeSet::new(),
+        };
+        session.parse_source(text, "<init.rc>", 0)?;
+        session.validate()?;
+        Ok(session.finish())
+    }
+
+    /// Parses `root` and every top-level `import` reachable from it out of `files`, depth-first at the import line,
+    /// so imported services and actions keep their file order. Import paths must be absolute, literal, normalized,
+    /// and within the path, depth, and file-count bounds; a missing file, repeated or cyclic import, duplicate
+    /// service across files, or reference to an unknown service or class fails closed.
+    pub fn parse_files(files: &BTreeMap<String, String>, root: &str) -> Result<Self> {
+        validate_import_path(root)?;
+        let text = files
+            .get(root)
+            .ok_or_else(|| Error::new(format!("init.rc root `{root}` is not in the file map")))?;
+        let mut visited = BTreeSet::new();
+        visited.insert(root.to_string());
+        let mut session = ParseSession {
+            services: Vec::new(),
+            actions: Vec::new(),
+            ignored_option_lines: 0,
+            files: Some(files),
+            visited,
+        };
+        session.parse_source(text, root, 0)?;
+        session.validate()?;
+        Ok(session.finish())
     }
 
     pub fn services(&self) -> &[ServiceSpec] {
@@ -563,6 +673,121 @@ mod tests {
         assert!(Supervisor::parse(&format!("service a /bin/a\non boot\n{commands}")).is_err());
         let actions = "on boot\n".repeat(MAX_ACTIONS + 1);
         assert!(Supervisor::parse(&actions).is_err());
+    }
+
+    #[test]
+    fn parse_files_imports_in_place_and_validates_actions_across_files() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "/system/etc/init/hw/init.rc".to_string(),
+            concat!(
+                "service alpha /bin/alpha\n",
+                "on boot\n\tstart alpha\n\tclass_start later\n",
+                "import /system/etc/init/extra.rc\n",
+                "service omega /bin/omega\n",
+            )
+            .to_string(),
+        );
+        files.insert(
+            "/system/etc/init/extra.rc".to_string(),
+            concat!(
+                "service beta /bin/beta\n\tclass later\n",
+                "on boot\n\tstart beta\n",
+            )
+            .to_string(),
+        );
+        let supervisor = Supervisor::parse_files(&files, "/system/etc/init/hw/init.rc").expect("the files parse");
+        let names: Vec<&str> = supervisor.services().iter().map(ServiceSpec::name).collect();
+        assert_eq!(vec!["alpha", "beta", "omega"], names);
+        assert_eq!(2, supervisor.actions().len());
+        assert_eq!("boot", supervisor.actions()[1].trigger());
+        assert_eq!(
+            vec![Command::Start("beta".to_string())],
+            supervisor.actions()[1].commands().to_vec()
+        );
+        let mut programs = BTreeMap::new();
+        programs.insert("alpha".to_string(), service_elf(b"OK!\n", 0));
+        programs.insert("beta".to_string(), service_elf(b"OK!\n", 0));
+        programs.insert("omega".to_string(), service_elf(b"BAD\n", 9));
+        let report = supervisor.run(&programs, 10_000).expect("the chain runs");
+        let started: Vec<&str> = report.started().iter().map(ServiceReport::name).collect();
+        assert_eq!(vec!["alpha", "beta"], started);
+        assert!(report.all_succeeded());
+    }
+
+    #[test]
+    fn parse_files_rejects_malformed_and_missing_imports() {
+        let mut files = BTreeMap::new();
+        files.insert("/init.rc".to_string(), "import relative.rc\n".to_string());
+        assert!(Supervisor::parse_files(&files, "/init.rc").is_err());
+        files.insert("/init.rc".to_string(), "import /a/../b.rc\n".to_string());
+        assert!(Supervisor::parse_files(&files, "/init.rc").is_err());
+        files.insert("/init.rc".to_string(), "import /a/*.rc\n".to_string());
+        assert!(Supervisor::parse_files(&files, "/init.rc").is_err());
+        files.insert("/init.rc".to_string(), "import /a/${ro.hardware}.rc\n".to_string());
+        assert!(Supervisor::parse_files(&files, "/init.rc").is_err());
+        files.insert("/init.rc".to_string(), "import\n".to_string());
+        assert!(Supervisor::parse_files(&files, "/init.rc").is_err());
+        files.insert("/init.rc".to_string(), "import /a.rc /b.rc\n".to_string());
+        assert!(Supervisor::parse_files(&files, "/init.rc").is_err());
+        files.insert("/init.rc".to_string(), "service a /bin/a\n\timport /a.rc\n".to_string());
+        assert!(Supervisor::parse_files(&files, "/init.rc").is_err());
+        files.insert("/init.rc".to_string(), "import /missing.rc\n".to_string());
+        let error = Supervisor::parse_files(&files, "/init.rc").unwrap_err().to_string();
+        assert!(error.contains("/missing.rc"), "the missing import is named: {error}");
+        files.insert("/init.rc".to_string(), "import /a.rc\n".to_string());
+        files.insert("/a.rc".to_string(), "import /init.rc\n".to_string());
+        let error = Supervisor::parse_files(&files, "/init.rc").unwrap_err().to_string();
+        assert!(error.contains("repeats or cycles"), "the cycle is named: {error}");
+        files.insert("/init.rc".to_string(), "service a /bin/a\n".to_string());
+        assert!(Supervisor::parse("import /a.rc\n").is_err());
+        assert!(Supervisor::parse_files(&files, "relative/init.rc").is_err());
+        let error = Supervisor::parse_files(&files, "/absent.rc").unwrap_err().to_string();
+        assert!(error.contains("/absent.rc"), "the missing root is named: {error}");
+    }
+
+    #[test]
+    fn parse_files_enforces_file_count_and_import_depth_bounds() {
+        let mut files = BTreeMap::new();
+        let mut root = String::new();
+        for index in 0..MAX_IMPORT_FILES {
+            let path = format!("/import{index}.rc");
+            root.push_str(&format!("import {path}\n"));
+            files.insert(path, String::new());
+        }
+        files.insert("/init.rc".to_string(), root);
+        assert!(
+            Supervisor::parse_files(&files, "/init.rc").is_err(),
+            "root plus {MAX_IMPORT_FILES} imports exceeds the file bound"
+        );
+        let mut files = BTreeMap::new();
+        let mut root = String::new();
+        for index in 0..MAX_IMPORT_FILES - 1 {
+            let path = format!("/import{index}.rc");
+            root.push_str(&format!("import {path}\n"));
+            files.insert(path, String::new());
+        }
+        files.insert("/init.rc".to_string(), root);
+        assert!(
+            Supervisor::parse_files(&files, "/init.rc").is_ok(),
+            "root plus MAX_IMPORT_FILES - 1 imports stays within the bound"
+        );
+        let mut files = BTreeMap::new();
+        files.insert("/f0".to_string(), "import /f1\n".to_string());
+        for depth in 1..=MAX_IMPORT_DEPTH {
+            files.insert(format!("/f{depth}"), format!("import /f{}\n", depth + 1));
+        }
+        files.insert(format!("/f{}", MAX_IMPORT_DEPTH + 1), String::new());
+        assert!(
+            Supervisor::parse_files(&files, "/f0").is_err(),
+            "an import chain beyond MAX_IMPORT_DEPTH fails closed"
+        );
+        assert!(files.remove(&format!("/f{}", MAX_IMPORT_DEPTH + 1)).is_some());
+        files.insert(format!("/f{MAX_IMPORT_DEPTH}"), String::new());
+        assert!(
+            Supervisor::parse_files(&files, "/f0").is_ok(),
+            "a chain of MAX_IMPORT_DEPTH imports is allowed"
+        );
     }
 
     #[test]
