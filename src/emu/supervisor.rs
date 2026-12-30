@@ -239,13 +239,14 @@ impl Report {
     }
 }
 
-/// One parse in progress: tables shared by the root file and every import, with the optional file map and the set of
-/// files already parsed so a repeated or cyclic import fails closed.
+/// One parse in progress: tables shared by the root file and every import, with the optional file map or loader and
+/// the set of files already parsed so a repeated or cyclic import fails closed.
 struct ParseSession<'a> {
     services: Vec<ServiceSpec>,
     actions: Vec<Action>,
     ignored_option_lines: usize,
     files: Option<&'a BTreeMap<String, String>>,
+    loader: Option<&'a mut dyn FnMut(&str) -> Result<String>>,
     visited: BTreeSet<String>,
 }
 
@@ -514,9 +515,9 @@ impl<'a> ParseSession<'a> {
                     if tokens.next().is_some() {
                         return bail("an import line takes exactly one path");
                     }
-                    let Some(files) = self.files else {
+                    if self.files.is_none() && self.loader.is_none() {
                         return bail(format!("{label}: import `{target}` needs a file map; use parse_files"));
-                    };
+                    }
                     validate_import_path(target)?;
                     if depth >= MAX_IMPORT_DEPTH {
                         return bail(format!("init.rc import depth exceeds {MAX_IMPORT_DEPTH} at `{target}`"));
@@ -527,11 +528,17 @@ impl<'a> ParseSession<'a> {
                     if self.visited.contains(target) {
                         return bail(format!("import `{target}` repeats or cycles an already parsed file"));
                     }
-                    let contents = files
-                        .get(target)
-                        .ok_or_else(|| Error::new(format!("imported init.rc `{target}` is not in the file map")))?;
+                    let contents: String = if let Some(files) = self.files {
+                        files
+                            .get(target)
+                            .cloned()
+                            .ok_or_else(|| Error::new(format!("imported init.rc `{target}` is not in the file map")))?
+                    } else {
+                        let loader = self.loader.as_mut().ok_or_else(|| Error::new("import loader is missing"))?;
+                        loader(target).map_err(|error| Error::new(format!("imported init.rc `{target}`: {error}")))?
+                    };
                     self.visited.insert(target.to_string());
-                    self.parse_source(contents, target, depth + 1)
+                    self.parse_source(&contents, target, depth + 1)
                         .map_err(|error| Error::new(format!("import `{target}`: {error}")))?;
                     section = None;
                 }
@@ -593,6 +600,7 @@ impl Supervisor {
             actions: Vec::new(),
             ignored_option_lines: 0,
             files: None,
+            loader: None,
             visited: BTreeSet::new(),
         };
         session.parse_source(text, "<init.rc>", 0)?;
@@ -616,6 +624,32 @@ impl Supervisor {
             actions: Vec::new(),
             ignored_option_lines: 0,
             files: Some(files),
+            loader: None,
+            visited,
+        };
+        session.parse_source(text, root, 0)?;
+        session.validate()?;
+        Ok(session.finish())
+    }
+
+    /// Parses `root`'s `text` and every top-level `import` reachable from it, calling `load` for each imported
+    /// path depth-first at the import line so imported services and actions keep their file order. The loader sees
+    /// only absolute, literal, normalized import paths after the file-count and cycle bounds pass, and its error or
+    /// text fails closed; the root itself is never fetched by the loader. Import bounds and validation match
+    /// [`Self::parse_files`].
+    pub fn parse_loaded<F>(root: &str, text: &str, mut load: F) -> Result<Self>
+    where
+        F: FnMut(&str) -> Result<String>,
+    {
+        validate_import_path(root)?;
+        let mut visited = BTreeSet::new();
+        visited.insert(root.to_string());
+        let mut session = ParseSession {
+            services: Vec::new(),
+            actions: Vec::new(),
+            ignored_option_lines: 0,
+            files: None,
+            loader: Some(&mut load),
             visited,
         };
         session.parse_source(text, root, 0)?;
@@ -1566,6 +1600,65 @@ mod tests {
         assert!(Supervisor::parse_files(&files, "relative/init.rc").is_err());
         let error = Supervisor::parse_files(&files, "/absent.rc").unwrap_err().to_string();
         assert!(error.contains("/absent.rc"), "the missing root is named: {error}");
+    }
+
+    #[test]
+    fn parse_loaded_imports_depth_first_and_fails_closed() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "/system/etc/init/extra.rc".to_string(),
+            "service extra /system/bin/extra\n".to_string(),
+        );
+        let mut loaded = Vec::new();
+        let supervisor = Supervisor::parse_loaded(
+            "/init.rc",
+            "service first /system/bin/first\nimport /system/etc/init/extra.rc\non boot\n\tstart first\n\tstart extra\n",
+            |target| {
+                loaded.push(target.to_string());
+                files.get(target).cloned().ok_or_else(|| Error::new(format!("missing `{target}`")))
+            },
+        )
+        .expect("the loaded import parses");
+        assert_eq!(vec!["/system/etc/init/extra.rc".to_string()], loaded);
+        assert_eq!(2, supervisor.services().len());
+        assert_eq!("extra", supervisor.services()[1].name());
+        assert_eq!(vec!["/system/bin/extra".to_string()], supervisor.services()[1].argv());
+        assert_eq!(
+            vec![Command::Start("first".to_string()), Command::Start("extra".to_string())],
+            supervisor.actions()[0].commands().to_vec()
+        );
+
+        let mut calls = 0usize;
+        let error = Supervisor::parse_loaded("/init.rc", "import relative.rc\n", |_| {
+            calls += 1;
+            Ok(String::new())
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("must be absolute"), "{error}");
+        assert_eq!(0, calls, "an invalid import path never reaches the loader");
+
+        let mut seen = Vec::new();
+        let error = Supervisor::parse_loaded("/init.rc", "import /a.rc\n", |target| {
+            seen.push(target.to_string());
+            match target {
+                "/a.rc" => Ok("import /init.rc\n".to_string()),
+                _ => Ok(String::new()),
+            }
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(vec!["/a.rc".to_string()], seen);
+        assert!(error.contains("repeats or cycles"), "{error}");
+
+        let error = Supervisor::parse_loaded("/init.rc", "import /gone.rc\n", |target| {
+            let message = format!("no file {target}");
+            Err(Error::new(message))
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("imported init.rc `/gone.rc`"), "{error}");
+        assert!(error.contains("no file /gone.rc"), "{error}");
     }
 
     #[test]

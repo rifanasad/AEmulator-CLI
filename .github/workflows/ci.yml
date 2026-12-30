@@ -142,7 +142,11 @@ jobs:
               -o "guest-e7-root/system/bin/$name" tests/guest/e7_chain.c
           done
           llvm-objdump -d guest-e7-root/system/bin/launcher > guest-e7-launcher.disassembly
+          mkdir -p guest-e7-root/system/etc/init
           cat > guest-e7-init.rc <<'EOF'
+          import /system/etc/init/e7.rc
+          EOF
+          cat > guest-e7-root/system/etc/init/e7.rc <<'EOF'
           service servicemanager /system/bin/servicemanager
           service surfaceflinger /system/bin/surfaceflinger
           service system_server /system/bin/system_server
@@ -243,6 +247,8 @@ jobs:
             guest-e7-chain.out
             guest-e7-chain.run.log
             guest-e7-chain.expected
+            guest-e7-init.rc
+            guest-e7-root/system/etc/init/e7.rc
             guest-e7-launcher.disassembly
             guest-e5-dynamic.setup.log
             guest-e5-dynamic.out

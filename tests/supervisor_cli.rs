@@ -132,3 +132,46 @@ fn supervisor_reports_a_started_service_without_a_program() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("service `ghost` has no program to start"), "stderr: {stderr}");
 }
+
+#[test]
+fn supervisor_resolves_imported_init_rc_under_the_root() {
+    let (init, root) = write_case(
+        "import",
+        "import /system/etc/init/extra.rc\n",
+        &[("system/bin/greeter", service_elf(b"import ok\n", 0))],
+    );
+    let import_path = root.join("system/etc/init/extra.rc");
+    std::fs::create_dir_all(import_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &import_path,
+        "service greeter /system/bin/greeter\n\non boot\n\tstart greeter\n",
+    )
+    .unwrap();
+    let output = run_supervisor(&init, &root, &[]);
+    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(b"import ok\n", output.stdout.as_slice());
+}
+
+#[test]
+fn supervisor_fails_closed_on_missing_unsafe_or_cyclic_imports() {
+    let cases: [(&str, &str, &[(&str, &str)], &str); 3] = [
+        ("import-missing", "import /system/etc/init/missing.rc\n", &[], "missing.rc"),
+        ("import-escape", "import /system/../escape.rc\n", &[], "normalized without empty"),
+        ("import-cycle", "import /a.rc\n", &[("a.rc", "import /init.rc\n")], "repeats or cycles"),
+    ];
+    for (name, init_rc, extra_files, needle) in cases {
+        let (init, root) = write_case(name, init_rc, &[]);
+        for (relative, contents) in extra_files {
+            let path = root.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, contents).unwrap();
+        }
+        let output = run_supervisor(&init, &root, &[]);
+        assert_eq!(Some(1), output.status.code(), "case {name}");
+        assert!(output.stdout.is_empty(), "case {name}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(needle), "case {name}: {stderr}");
+    }
+}

@@ -445,9 +445,17 @@ fn supervisor_usage() -> &'static str {
 
 fn supervisor_command(arguments: &[String]) -> Result<i32> {
     let options = parse_supervisor_arguments(arguments)?;
+    if !options.root.is_dir() {
+        return bail(format!("program root `{}` is not a directory", options.root.display()));
+    }
     let text = std::fs::read_to_string(&options.init_rc)
         .map_err(|error| Error::new(format!("cannot read `{}`: {error}", options.init_rc.display())))?;
-    let supervisor = Supervisor::parse(&text)?;
+    let root = &options.root;
+    let supervisor = Supervisor::parse_loaded("/init.rc", &text, |target| {
+        let path = rooted_literal_path(root, target, "init.rc import")?;
+        std::fs::read_to_string(&path)
+            .map_err(|error| Error::new(format!("cannot read `{}`: {error}", path.display())))
+    })?;
     let programs = load_supervisor_programs(&supervisor, &options.root)?;
     let mut binder = BinderBroker::new();
     let mut properties = PropertyStore::new();
@@ -558,9 +566,6 @@ fn parse_framebuffer_size(text: &str) -> Result<(u32, u32)> {
 }
 
 fn load_supervisor_programs(supervisor: &Supervisor, root: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
-    if !root.is_dir() {
-        return bail(format!("program root `{}` is not a directory", root.display()));
-    }
     let mut programs = BTreeMap::new();
     for service in supervisor.services() {
         let path = supervisor_program_path(root, service.name(), service.command())?;
@@ -582,24 +587,24 @@ fn load_supervisor_programs(supervisor: &Supervisor, root: &Path) -> Result<BTre
 }
 
 fn supervisor_program_path(root: &Path, service: &str, command: &str) -> Result<PathBuf> {
-    let Some(relative) = command.strip_prefix('/') else {
-        return bail(format!("service `{service}` command `{command}` must be an absolute path"));
+    rooted_literal_path(root, command, &format!("service `{service}` command"))
+}
+
+fn rooted_literal_path(root: &Path, guest_path: &str, what: &str) -> Result<PathBuf> {
+    let Some(relative) = guest_path.strip_prefix('/') else {
+        return bail(format!("{what} `{guest_path}` must be an absolute path"));
     };
     if !relative
         .bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'_' | b'-'))
     {
-        return bail(format!(
-            "service `{service}` command `{command}` contains characters outside the literal-path subset"
-        ));
+        return bail(format!("{what} `{guest_path}` contains characters outside the literal-path subset"));
     }
     if relative
         .split('/')
         .any(|segment| segment.is_empty() || segment == "." || segment == "..")
     {
-        return bail(format!(
-            "service `{service}` command `{command}` must be normalized without empty, `.` or `..` segments"
-        ));
+        return bail(format!("{what} `{guest_path}` must be normalized without empty, `.` or `..` segments"));
     }
     let mut path = root.to_path_buf();
     for segment in relative.split('/') {
