@@ -487,6 +487,14 @@ akan menjadi kernel yang benar.
   dengan `EOPNOTSUPP`. Rantai E7 CI tetap menjalankan keenam layanan guest clang sampai exit 0 dengan output dan
   frame launcher yang sama, dan supervisor belum mem-boot OS; total test 339 (15 binary test), binary 3.243.040
   byte.
+  Supervisor kini mencerminkan `SVC_DISABLED_START` init untuk layanan `disabled`, hijau pada run **52710407362**
+  (commit `16670bf`): `class_start` merencanakan layanan non-disabled di kelasnya dan mencatat pending start untuk
+  tiap layanan `disabled`, bukan sekadar melewatinya; `enable` menghapus flag dan menjalankan layanan di titik itu
+  bila pending start ada, sedangkan tanpa pending start ia hanya menandai layanan enabled untuk `class_start`
+  berikutnya, dan `start` eksplisit menghapus status disabled yang dijalankannya. Cabang `ctl.start` mati di langkah
+  setprop supervisor juga dihapus karena parser sudah menolak `ctl.*`. Rantai E7 CI tetap menjalankan keenam
+  layanan guest clang sampai exit 0 dengan output dan frame launcher yang sama, dan supervisor belum mem-boot OS;
+  total test 340 (15 binary test), binary 3.243.488 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

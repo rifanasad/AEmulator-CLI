@@ -81,9 +81,11 @@ from the guest property node is not stored: the supervisor treats it as a bounde
 service at most once per run, and fails closed on an unknown name. Init.rc `setprop` refuses special property names
 the bounded store cannot model (`ctl.*`, `selinux.restorecon_recursive`, `sys.powerctl`, `persist.*`,
 `next_boot.*`) at parse time; the guest node keeps `ctl.start` as its one control message and refuses any other
-`ctl.*`, `selinux.restorecon_recursive`, `sys.powerctl`, `persist.*`, or `next_boot.*` set. A `disabled` service is
-skipped by `class_start` until an `enable` action clears that flag for the rest of the run, while an explicit
-`start` may still launch it. This is not a Linux distribution or an Android system yet; devices,
+`ctl.*`, `selinux.restorecon_recursive`, `sys.powerctl`, `persist.*`, or `next_boot.*` set. A `class_start` plans the
+non-disabled services of its class and records a pending start for each `disabled` one, mirroring init's
+`SVC_DISABLED_START`; an `enable` action clears the flag and starts a service that holds such a pending start, while
+an explicit `start` may launch a disabled service at any time and clears its disabled state. This is not a Linux
+distribution or an Android system yet; devices,
 Android's bionic ABI and most syscalls are still ahead on the roadmap.
 
 ## Repository layout
@@ -581,6 +583,15 @@ name and `selinux.restorecon_recursive`, and the parser now fails closed on thos
 bounded control message and now also refuses `selinux.restorecon_recursive` with `EOPNOTSUPP`. The CI E7 chain
 still runs the same six clang-built services to zero exits with the same output and launcher frame, and the
 supervisor still does not boot an OS.
+The supervisor now mirrors init's `SVC_DISABLED_START` for disabled services, green in run
+[52710407362](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52710407362) at commit `16670bf`, with 340
+tests across 15 test binaries and the release binary at 3.243.488 bytes. A `class_start` now plans the non-disabled
+services of its class and records a pending start for each `disabled` one instead of merely skipping it; a later
+`enable` clears the flag and starts the service at that point when a pending start exists, while without one it only
+marks the service enabled for a later `class_start`, and an explicit `start` clears the disabled state it launches.
+The dead init.rc `ctl.start` branch in the supervisor's property step was also removed, since the parser already
+rejects `ctl.*`. The CI E7 chain still runs the same six clang-built services to zero exits with the same output and
+launcher frame, and the supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
