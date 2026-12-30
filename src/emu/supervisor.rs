@@ -1213,6 +1213,129 @@ mod tests {
         bytes
     }
 
+    /// One hand-assembled system_server guest: registers `name` on `/dev/binder` as `pid`, then opens
+    /// `/dev/aemu/property_service` and issues one `PROP_SET` for `property` = `value`, exiting with the property
+    /// ioctl result. The binder call record sits at `0x3000` (`pid`, `payload_ptr` at `0x3018`, `payload_len` at
+    /// `0x3020`), `name` at `0x3040`, and the binder path at `0x3080`. The property record sits at `0x3100`
+    /// (`{name_ptr, name_len, value_ptr, value_len}`), `property` at `0x3140`, `value` at `0x3180`, and the
+    /// property-service path at `0x31C0`.
+    fn system_server_boot_elf(pid: u32, name: &str, property: &str, value: &str) -> Vec<u8> {
+        assert!(
+            !name.is_empty() && name.len() <= 0x3F && property.len() <= 0x40 && value.len() <= 0x40,
+            "the binder name, property name, and value must fit their guest buffers"
+        );
+        let mut bytes = service_elf_skeleton();
+        let program: [u32; 22] = [
+            0x92800C60, // movn x0, #99               ; AT_FDCWD (-100)
+            0xD2861001, // movz x1, #0x3080           ; "/dev/binder"
+            0xD2800042, // movz x2, #2                ; O_RDWR
+            0xD2800708, // movz x8, #56               ; openat
+            0xD4000001, // svc  #0                    ; x0 = fd
+            0xD2B80601, // movz x1, #0xC030, lsl #16  ; BINDER_REGISTER high half
+            0xF2884021, // movk x1, #0x4201           ; BINDER_REGISTER low half
+            0xD2860002, // movz x2, #0x3000           ; BinderCall record
+            0xD28003A8, // movz x8, #29               ; ioctl
+            0xD4000001, // svc  #0                    ; x0 = handle
+            0x92800C60, // movn x0, #99               ; AT_FDCWD (-100)
+            0xD2863801, // movz x1, #0x31C0           ; "/dev/aemu/property_service"
+            0xD2800042, // movz x2, #2                ; O_RDWR
+            0xD2800708, // movz x8, #56               ; openat
+            0xD4000001, // svc  #0                    ; x0 = fd
+            0xD2A80401, // movz x1, #0x4020, lsl #16  ; PROP_SET high half
+            0xF28A0021, // movk x1, #0x5001           ; PROP_SET low half
+            0xD2862002, // movz x2, #0x3100           ; PropertySetCall record
+            0xD28003A8, // movz x8, #29               ; ioctl
+            0xD4000001, // svc  #0                    ; x0 = property result
+            0xD2800BA8, // movz x8, #93               ; exit with the property result
+            0xD4000001, // svc  #0
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes[0x2000..0x2004].copy_from_slice(&pid.to_le_bytes());
+        bytes[0x2018..0x2020].copy_from_slice(&0x3040u64.to_le_bytes()); // binder payload: name
+        bytes[0x2020..0x2028].copy_from_slice(&(name.len() as u64).to_le_bytes());
+        bytes[0x2040..0x2040 + name.len()].copy_from_slice(name.as_bytes());
+        bytes[0x2080..0x208C].copy_from_slice(b"/dev/binder\0");
+        bytes[0x2100..0x2108].copy_from_slice(&0x3140u64.to_le_bytes()); // property name pointer
+        bytes[0x2108..0x2110].copy_from_slice(&(property.len() as u64).to_le_bytes());
+        bytes[0x2110..0x2118].copy_from_slice(&0x3180u64.to_le_bytes()); // property value pointer
+        bytes[0x2118..0x2120].copy_from_slice(&(value.len() as u64).to_le_bytes());
+        bytes[0x2140..0x2140 + property.len()].copy_from_slice(property.as_bytes());
+        bytes[0x2180..0x2180 + value.len()].copy_from_slice(value.as_bytes());
+        bytes[0x21C0..0x21DB].copy_from_slice(b"/dev/aemu/property_service\0");
+        bytes
+    }
+
+    /// One hand-assembled launcher guest: drains the first binder reply for `pid` and writes the reply payload to
+    /// fd 1, reads `/dev/__properties__` and writes that snapshot to fd 1 too, then paints `pixels` at offset zero
+    /// on `/dev/graphics/fb0`, and exits zero. The property path sits at `0x3040`, the fb0 path at `0x3060`, the
+    /// binder path at `0x3080`, the 16-byte drain record at `0x30A0` (output at `0x30C0`), the property read buffer
+    /// at `0x3100`, and the pixel buffer at `0x3140`.
+    fn launcher_display_elf(pixels: &[u8]) -> Vec<u8> {
+        assert!(
+            !pixels.is_empty() && pixels.len() <= 0x40,
+            "the pixel buffer must fit below the end of the segment"
+        );
+        let mut bytes = service_elf_skeleton();
+        let length_word = 0xD2800002 | ((pixels.len() as u32) << 5); // movz x2, #len ; write count
+        let program: [u32; 42] = [
+            0x92800C60,  // movn x0, #99              ; AT_FDCWD (-100)
+            0xD2861001,  // movz x1, #0x3080          ; "/dev/binder"
+            0xD2800042,  // movz x2, #2               ; O_RDWR
+            0xD2800708,  // movz x8, #56              ; openat
+            0xD4000001,  // svc  #0                   ; x0 = fd
+            0xD2B80201,  // movz x1, #0xC010, lsl #16 ; BINDER_DRAIN_REPLIES high half
+            0xF2884101,  // movk x1, #0x4208          ; BINDER_DRAIN_REPLIES low half
+            0xD2861402,  // movz x2, #0x30A0          ; drain record
+            0xD28003A8,  // movz x8, #29              ; ioctl
+            0xD4000001,  // svc  #0                   ; x0 = replies delivered
+            0xD2861801,  // movz x1, #0x30C0          ; drain output buffer
+            0xB9401422,  // ldr  w2, [x1, #20]        ; reply payload length
+            0x91006021,  // add  x1, x1, #24          ; reply payload pointer
+            0xD2800020,  // movz x0, #1               ; fd 1
+            0xD2800808,  // movz x8, #64              ; write
+            0xD4000001,  // svc  #0                   ; stdout gets the package manager's answer
+            0x92800C60,  // movn x0, #99              ; AT_FDCWD (-100)
+            0xD2860801,  // movz x1, #0x3040          ; "/dev/__properties__"
+            0xD2800002,  // movz x2, #0               ; O_RDONLY
+            0xD2800708,  // movz x8, #56              ; openat
+            0xD4000001,  // svc  #0                   ; x0 = fd
+            0xD2862001,  // movz x1, #0x3100          ; read buffer
+            0xD2800802,  // movz x2, #64              ; read count
+            0xD28007E8,  // movz x8, #63              ; read
+            0xD4000001,  // svc  #0
+            0x91000002,  // add  x2, x0, #0           ; write length = bytes read
+            0xD2800020,  // movz x0, #1               ; fd 1
+            0xD2862001,  // movz x1, #0x3100          ; read buffer
+            0xD2800808,  // movz x8, #64              ; write
+            0xD4000001,  // svc  #0                   ; stdout gets the property snapshot
+            0x92800C60,  // movn x0, #99              ; AT_FDCWD (-100)
+            0xD2860C01,  // movz x1, #0x3060          ; "/dev/graphics/fb0"
+            0xD2800042,  // movz x2, #2               ; O_RDWR
+            0xD2800708,  // movz x8, #56              ; openat
+            0xD4000001,  // svc  #0                   ; x0 = fb fd
+            0xD2862801,  // movz x1, #0x3140          ; pixel buffer
+            length_word, // movz x2, #len             ; write count
+            0xD2800808,  // movz x8, #64              ; write
+            0xD4000001,  // svc  #0                   ; paints the launcher frame at offset zero
+            0xD2800000,  // movz x0, #0               ; exit 0
+            0xD2800BA8,  // movz x8, #93              ; exit
+            0xD4000001,  // svc  #0
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes[0x2040..0x2054].copy_from_slice(b"/dev/__properties__\0");
+        bytes[0x2060..0x2072].copy_from_slice(b"/dev/graphics/fb0\0");
+        bytes[0x2080..0x208C].copy_from_slice(b"/dev/binder\0");
+        bytes[0x20A0..0x20A4].copy_from_slice(&20u32.to_le_bytes());
+        bytes[0x20A4..0x20A8].copy_from_slice(&1u32.to_le_bytes()); // max = 1 record
+        bytes[0x20A8..0x20B0].copy_from_slice(&0x30C0u64.to_le_bytes()); // out = drain output
+        bytes[0x2140..0x2140 + pixels.len()].copy_from_slice(pixels);
+        bytes
+    }
+
     #[test]
     fn parse_keeps_service_order_options_and_action_commands() {
         let text = concat!(
@@ -2124,6 +2247,77 @@ mod tests {
             answer.as_bytes(),
             report.started()[3].stdout(),
             "the launcher reads the package manager's answer"
+        );
+    }
+
+    #[test]
+    fn run_trigger_chains_boot_completed_package_answer_and_launcher_display() {
+        let supervisor = Supervisor::parse(concat!(
+            "service servicemanager /system/bin/servicemanager\n",
+            "service surfaceflinger /system/bin/surfaceflinger\n",
+            "service system_server /system/bin/system_server\n",
+            "service package_client /system/bin/package_client\n",
+            "service package_manager /system/bin/package_manager\n",
+            "service launcher /system/bin/launcher\n",
+            "on boot\n",
+            "\tstart servicemanager\n",
+            "\tstart surfaceflinger\n",
+            "\tstart system_server\n",
+            "on property:sys.boot_completed=1\n",
+            "\tstart package_client\n",
+            "\tstart package_manager\n",
+            "\tstart launcher\n",
+        ))
+        .expect("the subset parses");
+        let boot_pixels = [0x00u8, 0x11, 0x22, 0x33];
+        let launcher_pixels = [0xABu8, 0xCD, 0xEF, 0x01];
+        let query = "com.android.launcher";
+        let answer = "com.android.launcher/.Launcher";
+        let mut programs = BTreeMap::new();
+        programs.insert("servicemanager".to_string(), binder_service_elf(10, "servicemanager", true));
+        programs.insert("surfaceflinger".to_string(), framebuffer_writer_elf(&boot_pixels));
+        programs.insert("system_server".to_string(), system_server_boot_elf(11, "package", "sys.boot_completed", "1"));
+        programs.insert("package_client".to_string(), binder_lookup_transact_elf(20, "package", 1, query));
+        programs.insert("package_manager".to_string(), binder_package_manager_elf(11, answer));
+        programs.insert("launcher".to_string(), launcher_display_elf(&launcher_pixels));
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let mut framebuffer = FrameBuffer::new(2, 1, PixelFormat::Rgb565).expect("a 2x1 RGB565 framebuffer is in bounds");
+        let report = supervisor
+            .run_trigger_with_framebuffer("boot", &programs, 10_000, &mut binder, &mut properties, &mut framebuffer)
+            .expect("the chain runs");
+        assert_eq!(6, report.started().len());
+        assert_eq!("servicemanager", report.started()[0].name());
+        assert_eq!("surfaceflinger", report.started()[1].name());
+        assert_eq!("system_server", report.started()[2].name());
+        assert_eq!("package_client", report.started()[3].name());
+        assert_eq!("package_manager", report.started()[4].name());
+        assert_eq!("launcher", report.started()[5].name());
+        assert_eq!(1, report.started()[0].exit(), "servicemanager registered handle 1");
+        assert_eq!(0, report.started()[1].exit());
+        assert_eq!(
+            0,
+            report.started()[2].exit(),
+            "system_server registered the package service and set boot_completed"
+        );
+        assert_eq!(1, report.started()[3].exit(), "the launcher's query is transaction 1");
+        assert_eq!(0, report.started()[4].exit(), "the package manager answered the query");
+        assert_eq!(0, report.started()[5].exit());
+        assert_eq!(Some(1), binder.lookup(30, "servicemanager").expect("the broker answers"));
+        assert_eq!(Some(2), binder.lookup(30, "package").expect("the broker answers"));
+        assert_eq!(Some("1"), properties.get("sys.boot_completed"));
+        assert_eq!(
+            launcher_pixels.as_slice(),
+            framebuffer.bytes(),
+            "the launcher frame replaced the boot frame"
+        );
+        let mut expected = Vec::new();
+        expected.extend_from_slice(answer.as_bytes());
+        expected.extend_from_slice(b"sys.boot_completed=1\n");
+        assert_eq!(
+            expected.as_slice(),
+            report.started()[5].stdout(),
+            "the launcher read the package answer and the boot-completed property"
         );
     }
 }
