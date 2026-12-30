@@ -332,6 +332,13 @@ akan menjadi kernel yang benar.
   `on boot` dan `run_trigger` menjalankan trigger polos lain, menggabungkan blok berulang sesuai urutan file; trigger,
   layanan, class, atau perintah aksi yang tidak dikenal serta opsi yang cacat gagal tertutup, dan supervisor tetap
   belum mem-boot OS; total test 292, binary 3.162.816 byte.
+  Supervisor kini me-resolve `import` top-level init.rc dari peta file yang diberikan pemanggil, hijau pada run
+  **52670984522** (commit `d268b6a`): import diurai depth-first di baris import sehingga layanan dan aksi hasil impor
+  menjaga urutan file, dan referensi aksi divalidasi lintas seluruh kumpulan file. Path import wajib absolut, literal,
+  ASCII ternormalisasi, dalam batas path 256 byte, total 16 file, dan kedalaman 8; ekspansi properti, wildcard, path
+  relatif, segmen `.`/`..`, file hilang, import berulang/siklik, dan import ber-indent gagal tertutup. `parse` tetap
+  menangani satu sumber dan menolak `import` tanpa peta file; supervisor tetap belum mem-boot OS; total test 295,
+  binary 3.162.816 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

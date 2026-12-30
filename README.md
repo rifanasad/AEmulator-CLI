@@ -389,6 +389,14 @@ the suite to 292 tests: services may declare `class` (default `default`), `disab
 launch them, and planning the same service twice is a no-op. `run` executes the `on boot` action and `run_trigger`
 runs any bare trigger, combining repeated blocks in file order; an unknown trigger, service, class, action command,
 or malformed option fails closed, and the supervisor still does not boot an OS.
+The supervisor now resolves top-level init.rc imports out of a caller-supplied file map, green in run
+[52670984522](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52670984522) at commit `d268b6a`, bringing
+the suite to 295 tests: imports are parsed depth-first at the import line, so imported services and actions keep
+their file order, and action references are validated across the merged file set. Import paths must be absolute,
+literal, normalized ASCII under the 256-byte path, 16-file total, and 8-level depth bounds; property expansion,
+wildcards, relative paths, `.`/`..` segments, missing files, repeated or cyclic imports, and indented imports fail
+closed. `parse` still handles one source and rejects `import` without a file map; the supervisor still does not
+boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
