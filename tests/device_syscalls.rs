@@ -2199,7 +2199,11 @@ fn memfd_create_gives_the_guest_an_anonymous_file_it_can_use() {
     assert_eq!(0, fixture.guest_read(fd, 4).0, "a read at the end is short");
 
     // A write past the bound is EFBIG, and closing the descriptor releases the lease.
-    assert_eq!(16 * 1024 * 1024 - 2, fixture.guest_lseek(fd, 16 * 1024 * 1024 - 2, 0), "SEEK_SET moves to the offset near the bound");
+    assert_eq!(
+        16 * 1024 * 1024 - 2,
+        fixture.guest_lseek(fd, 16 * 1024 * 1024 - 2, 0),
+        "SEEK_SET moves to the offset near the bound"
+    );
     assert_eq!((-EFBIG) as u64, fixture.guest_write(fd, b"abcd"));
     assert_eq!(0, fixture.guest_close(fd));
 }
