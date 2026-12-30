@@ -464,6 +464,13 @@ The launcher leg is now painted on the shared display, green in run
 the suite to 315 tests: after the system_server guest sets `sys.boot_completed=1`, the launcher guest reads its
 property snapshot back and paints its RGB565 frame into the shared framebuffer. The supervisor still does not boot
 an OS.
+The package-manager leg now answers the launcher through the guest binder broker, green in run
+[52698854951](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52698854951) at commit `8765db5`, bringing
+the suite to 316 tests: a system_server guest registers a `package` binder service, a client guest looks it up and
+transacts a `com.android.launcher` query, a package_manager guest drains the queued transaction and replies with
+`com.android.launcher/.Launcher`, and the launcher guest drains the reply and reads the answer. Because the
+supervisor runs services to completion sequentially, the transaction waits until the owner's later guest run drains
+it; the supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

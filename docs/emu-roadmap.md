@@ -397,6 +397,12 @@ akan menjadi kernel yang benar.
   setelah guest system_server men-set `sys.boot_completed=1`, guest launcher membaca kembali snapshot propertinya dan
   melukis frame RGB565 ke framebuffer bersama. Supervisor tetap belum mem-boot OS; total test 315, binary 3.166.912
   byte.
+  Package manager kini menjawab query launcher lewat broker binder guest, hijau pada run **52698854951** (commit
+  `8765db5`): guest system_server mendaftarkan service binder `package`, guest client lookup lalu transact query
+  `com.android.launcher`, guest package_manager drain transaksi yang terantre dan membalas
+  `com.android.launcher/.Launcher`, dan guest launcher drain balasan lalu membaca jawabannya. Karena supervisor
+  menjalankan layanan berurutan sampai selesai, transaksi menunggu sampai run guest pemiliknya di-drain; supervisor
+  tetap belum mem-boot OS; total test 316, binary 3.166.912 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
