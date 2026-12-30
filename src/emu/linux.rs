@@ -2198,11 +2198,12 @@ fn read_property_set_call(machine: &Machine, argument: u64) -> std::result::Resu
 
 /// The bounded guest property-service ioctl. `PROP_SET` validates the property with AOSP's `PropertySet` rules and
 /// rejects the operations this surface does not implement; an accepted set is queued on the device for the supervisor
-/// to apply to the caller's store after the service exits. The return is a bounded errno outcome: `0` on success,
-/// `-EINVAL` for an illegal name or value, `-EACCES` for a read-only property that is already set, `-EOPNOTSUPP` for
-/// a `ctl.*`, `sys.powerctl`, `persist.*`, or `next_boot.*` property, `-EFAULT` for an unreadable record, and
-/// `-ENOMEM` when the pending queue is full. The AOSP property service is an AF_UNIX socket with its own wire
-/// protocol; this node is a bounded ioctl adapter, not that transport.
+/// to apply to the caller's store after the service exits, while `ctl.start` is queued as a control message the
+/// supervisor turns into a service start instead of storing it. The return is a bounded errno outcome: `0` on
+/// success, `-EINVAL` for an illegal name or value, `-EACCES` for a read-only property that is already set,
+/// `-EOPNOTSUPP` for any other `ctl.*`, `sys.powerctl`, `persist.*`, or `next_boot.*` property, `-EFAULT` for an
+/// unreadable record, and `-ENOMEM` when the pending queue is full. The AOSP property service is an AF_UNIX socket
+/// with its own wire protocol; this node is a bounded ioctl adapter, not that transport.
 fn property_service_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
     if request != PROP_SET {
         return -ENOTTY;
@@ -2228,8 +2229,11 @@ fn property_service_ioctl(machine: &mut Machine, request: u64, argument: u64) ->
         return -EINVAL;
     }
     // The operations AOSP routes through control messages, reboot, or persistent storage are outside this bounded
-    // surface; refuse them explicitly instead of storing them as ordinary properties.
-    if name.starts_with("ctl.") || name == "sys.powerctl" || name.starts_with("persist.") || name.starts_with("next_boot.") {
+    // surface; refuse them explicitly instead of storing them as ordinary properties. `ctl.start` is the one control
+    // message forwarded to the supervisor, which starts the named service and never stores the property.
+    if name != "ctl.start"
+        && (name.starts_with("ctl.") || name == "sys.powerctl" || name.starts_with("persist.") || name.starts_with("next_boot."))
+    {
         return -EOPNOTSUPP;
     }
     // A `ro.*` write-once decision is made at request time against the guest's own store clone and the sets this

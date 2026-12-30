@@ -160,7 +160,6 @@ jobs:
           on property:sys.boot_completed=1
             start package_client
             start package_manager
-            start launcher
           EOF
           set +e
           target/release/aemu supervisor --trigger boot --max-steps 20000000 --fb 2x1 guest-e7-init.rc guest-e7-root \

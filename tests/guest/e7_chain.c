@@ -6,8 +6,9 @@
 //     sys.boot_completed=1 through /dev/aemu/property_service.
 //   4 package_client: looks up "package" on /dev/binder as pid 20 (expects handle 2), then transacts
 //     "com.android.launcher" with code 1 (expects transaction id 1).
-//   5 package_manager: drains the incoming transaction for pid 11, checks its fields and payload, and replies
-//     "com.android.launcher/.Launcher".
+//   5 package_manager: drains the incoming transaction for pid 11, checks its fields and payload, replies
+//     "com.android.launcher/.Launcher", then sets ctl.start=launcher through /dev/aemu/property_service so the
+//     supervisor starts the launcher from that control message.
 //   6 launcher: drains the reply for pid 20 to stdout, checks the property snapshot, stdout-copies it, then paints
 //     the launcher frame {0xAB,0xCD,0xEF,0x01} on /dev/graphics/fb0 and reads it back through a fresh lease.
 // The ioctl numbers and record layouts are the bounded guest adapter encodings documented in src/emu/device.rs
@@ -113,6 +114,8 @@ static const char query[] = "com.android.launcher";
 static const char answer[] = "com.android.launcher/.Launcher";
 static const char boot_property[] = "sys.boot_completed";
 static const char boot_value[] = "1";
+static const char start_property[] = "ctl.start";
+static const char launcher_name[] = "launcher";
 static const char property_snapshot[] = "sys.boot_completed=1\n";
 static const unsigned char boot_frame[4] = {0x00, 0x11, 0x22, 0x33};
 static const unsigned char launcher_frame[4] = {0xAB, 0xCD, 0xEF, 0x01};
@@ -244,6 +247,19 @@ static long role_package_manager(void) {
     if (binder_call(fd, BINDER_REPLY, call) != 0) {
         return 6;
     }
+    long properties = open_path(property_service_path, 2);
+    if (properties < 0) {
+        return 7;
+    }
+    clear_bytes(prop_call, sizeof(prop_call));
+    put_u64(prop_call, 0, (unsigned long)start_property);
+    put_u64(prop_call, 8, text_len(start_property));
+    put_u64(prop_call, 16, (unsigned long)launcher_name);
+    put_u64(prop_call, 24, text_len(launcher_name));
+    if (syscall3(29, properties, (long)PROP_SET, (long)prop_call) != 0) {
+        return 8;
+    }
+    (void)syscall3(57, properties, 0, 0);
     (void)syscall3(57, fd, 0, 0);
     return 0;
 }

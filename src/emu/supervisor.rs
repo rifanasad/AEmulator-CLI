@@ -179,6 +179,13 @@ enum Event {
     Property { name: String, value: String },
 }
 
+/// One queued execution step of the event whose actions are being applied.
+enum Step {
+    SetProp(String, String),
+    Start(usize),
+    Trigger(String),
+}
+
 /// Which block the following indented lines belong to.
 #[derive(Debug, Clone, Copy)]
 enum Section {
@@ -354,6 +361,20 @@ fn enqueue_event(queue: &mut VecDeque<Event>, event: Event) -> Result<()> {
         return bail(format!("init.rc trigger queue holds more than {MAX_TRIGGER_EVENTS} pending events"));
     }
     queue.push_back(event);
+    Ok(())
+}
+
+/// Applies one bounded `ctl.start` control message: its value names a declared service, which is scheduled at most
+/// once per run by appending a start step; an unknown service fails closed. A service already planned is a no-op.
+fn schedule_control_start(services: &[ServiceSpec], value: &str, scheduled: &mut [bool], steps: &mut VecDeque<Step>) -> Result<()> {
+    let index = services
+        .iter()
+        .position(|service| service.name == value)
+        .ok_or_else(|| Error::new(format!("ctl.start names unknown service `{value}`")))?;
+    if !scheduled[index] {
+        scheduled[index] = true;
+        steps.push_back(Step::Start(index));
+    }
     Ok(())
 }
 
@@ -713,10 +734,12 @@ impl Supervisor {
     /// properties already in the caller's store do not queue anything by themselves. Each service starts with a copy
     /// of the store as it stands at its `start`, and a guest reads properties through `/dev/__properties__` while a
     /// set through the bounded property-service node is validated at request time and applied to the caller's store
-    /// after the service exits. A `class_start` skips `disabled` services and an explicit `start` may launch
-    /// them; planning the same service twice across the whole run is a no-op. Each service gets its own address
-    /// space, host, and descriptor table; the caller's binder broker, property store, and framebuffer are carried
-    /// between them, so a framebuffer draw by one service is visible to the next and to the caller after the run.
+    /// after the service exits. A `ctl.start` set, whether from an init.rc `setprop` command or the guest property
+    /// node, is not stored: its value names a service to start and an unknown service fails closed. A `class_start`
+    /// skips `disabled` services and an explicit `start` may launch them; planning the same service twice across the
+    /// whole run is a no-op. Each service gets its own address space, host, and descriptor table; the caller's binder
+    /// broker, property store, and framebuffer are carried between them, so a framebuffer draw by one service is
+    /// visible to the next and to the caller after the run.
     pub fn run_trigger_with_framebuffer(
         &self,
         trigger: &str,
@@ -726,11 +749,6 @@ impl Supervisor {
         properties: &mut PropertyStore,
         framebuffer: &mut FrameBuffer,
     ) -> Result<Report> {
-        enum Step {
-            SetProp(String, String),
-            Start(usize),
-            Trigger(String),
-        }
         if !self.actions.iter().any(|action| action.has_event(trigger)) {
             return bail(format!("init.rc has no `on {trigger}` action"));
         }
@@ -748,7 +766,7 @@ impl Supervisor {
                 Event::Bare(name) => name.clone(),
                 Event::Property { name, value } => format!("property:{name}={value}"),
             };
-            let mut steps: Vec<Step> = Vec::new();
+            let mut steps: VecDeque<Step> = VecDeque::new();
             let store: &PropertyStore = properties;
             for action in self.actions.iter().filter(|action| action.matches_event(&event, store)) {
                 for command in &action.commands {
@@ -761,30 +779,35 @@ impl Supervisor {
                                 .ok_or_else(|| Error::new(format!("unknown service `{name}`")))?;
                             if !scheduled[index] {
                                 scheduled[index] = true;
-                                steps.push(Step::Start(index));
+                                steps.push_back(Step::Start(index));
                             }
                         }
                         Command::ClassStart(class_name) => {
                             for (index, service) in self.services.iter().enumerate() {
                                 if service.class_name() == class_name.as_str() && !service.disabled && !scheduled[index] {
                                     scheduled[index] = true;
-                                    steps.push(Step::Start(index));
+                                    steps.push_back(Step::Start(index));
                                 }
                             }
                         }
-                        Command::SetProp { name, value } => steps.push(Step::SetProp(name.clone(), value.clone())),
-                        Command::Trigger(name) => steps.push(Step::Trigger(name.clone())),
+                        Command::SetProp { name, value } => steps.push_back(Step::SetProp(name.clone(), value.clone())),
+                        Command::Trigger(name) => steps.push_back(Step::Trigger(name.clone())),
                     }
                 }
             }
-            for step in steps {
+            while let Some(step) = steps.pop_front() {
                 match step {
                     Step::SetProp(name, value) => {
-                        properties
-                            .set(&name, &value)
-                            .map_err(|error| Error::new(format!("action `{event_label}` setprop `{name}`: {error}")))?;
-                        if self.actions.iter().any(|action| action.watches_property(&name, &value)) {
-                            enqueue_event(&mut queue, Event::Property { name, value })?;
+                        if name == "ctl.start" {
+                            schedule_control_start(&self.services, &value, &mut scheduled, &mut steps)
+                                .map_err(|error| Error::new(format!("action `{event_label}` {error}")))?;
+                        } else {
+                            properties
+                                .set(&name, &value)
+                                .map_err(|error| Error::new(format!("action `{event_label}` setprop `{name}`: {error}")))?;
+                            if self.actions.iter().any(|action| action.watches_property(&name, &value)) {
+                                enqueue_event(&mut queue, Event::Property { name, value })?;
+                            }
                         }
                     }
                     Step::Trigger(name) => enqueue_event(&mut queue, Event::Bare(name))?,
@@ -808,11 +831,16 @@ impl Supervisor {
                         // here, before the next service clones the store, keeps a `ro.*` write-once decision at its
                         // request-time state and lets a guest set fire its `on property:` action in this same run.
                         for (name, value) in machine.devices.pending_property_sets.drain(..) {
-                            properties
-                                .set(&name, &value)
-                                .map_err(|error| Error::new(format!("service `{}` setprop `{name}`: {error}", service.name())))?;
-                            if self.actions.iter().any(|action| action.watches_property(&name, &value)) {
-                                enqueue_event(&mut queue, Event::Property { name, value })?;
+                            if name == "ctl.start" {
+                                schedule_control_start(&self.services, &value, &mut scheduled, &mut steps)
+                                    .map_err(|error| Error::new(format!("service `{}` {error}", service.name())))?;
+                            } else {
+                                properties
+                                    .set(&name, &value)
+                                    .map_err(|error| Error::new(format!("service `{}` setprop `{name}`: {error}", service.name())))?;
+                                if self.actions.iter().any(|action| action.watches_property(&name, &value)) {
+                                    enqueue_event(&mut queue, Event::Property { name, value })?;
+                                }
                             }
                         }
                         started.push(ServiceReport {
@@ -2224,6 +2252,90 @@ mod tests {
             "a persist.* set is EOPNOTSUPP on this bounded surface"
         );
         assert!(properties.is_empty());
+    }
+
+    #[test]
+    fn run_trigger_starts_a_service_on_a_guest_ctl_start_control_message() {
+        let supervisor = Supervisor::parse(concat!(
+            "service controller /system/bin/controller\n",
+            "service worker /system/bin/worker\n",
+            "on boot\n",
+            "\tstart controller\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("controller".to_string(), property_setter_elf("ctl.start", "worker"));
+        programs.insert("worker".to_string(), service_elf(b"work", 0));
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the chain runs");
+        assert_eq!(2, report.started().len());
+        assert_eq!("controller", report.started()[0].name());
+        assert_eq!(0, report.started()[0].exit());
+        assert_eq!("worker", report.started()[1].name());
+        assert_eq!(b"work", report.started()[1].stdout());
+        assert!(properties.is_empty(), "ctl.start is a control message, not a stored property");
+    }
+
+    #[test]
+    fn run_trigger_applies_init_rc_ctl_start_once_and_rejects_unknown_services() {
+        let supervisor = Supervisor::parse(concat!(
+            "service controller /system/bin/controller\n",
+            "service worker /system/bin/worker\n",
+            "on boot\n",
+            "\tstart controller\n",
+            "\tsetprop ctl.start worker\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("controller".to_string(), property_setter_elf("ctl.start", "worker"));
+        programs.insert("worker".to_string(), service_elf(b"work", 0));
+        let report = supervisor.run("boot", &programs, 10_000).expect("the chain runs");
+        assert_eq!(2, report.started().len(), "a repeated ctl.start does not start worker twice");
+        assert_eq!("controller", report.started()[0].name());
+        assert_eq!("worker", report.started()[1].name());
+        assert_eq!(b"work", report.started()[1].stdout());
+
+        let ghost = Supervisor::parse(concat!(
+            "service controller /system/bin/controller\n",
+            "on boot\n",
+            "\tstart controller\n",
+        ))
+        .expect("the subset parses");
+        let mut ghost_programs = BTreeMap::new();
+        ghost_programs.insert("controller".to_string(), property_setter_elf("ctl.start", "ghost"));
+        let error = ghost
+            .run("boot", &ghost_programs, 10_000)
+            .expect_err("an unknown ctl.start service fails closed")
+            .to_string();
+        assert!(error.contains("service `controller` ctl.start names unknown service `ghost`"), "{error}");
+
+        let init_ghost =
+            Supervisor::parse("service worker /system/bin/worker\non boot\n\tsetprop ctl.start ghost\n").expect("the subset parses");
+        let error = init_ghost
+            .run("boot", &BTreeMap::new(), 10_000)
+            .expect_err("an unknown init.rc ctl.start service fails closed")
+            .to_string();
+        assert!(error.contains("action `boot` ctl.start names unknown service `ghost`"), "{error}");
+    }
+
+    #[test]
+    fn run_trigger_refuses_control_names_other_than_ctl_start() {
+        for name in ["ctl.stop", "ctl.restart", "sys.powerctl"] {
+            let supervisor =
+                Supervisor::parse("service setter /system/bin/setter\non boot\n\tstart setter\n").expect("the subset parses");
+            let mut programs = BTreeMap::new();
+            programs.insert("setter".to_string(), property_setter_elf(name, "worker"));
+            let mut binder = BinderBroker::new();
+            let mut properties = PropertyStore::new();
+            let report = supervisor
+                .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+                .expect("the chain runs");
+            assert_eq!(-95, report.started()[0].exit(), "{name} is EOPNOTSUPP");
+            assert!(properties.is_empty(), "{name} is not stored");
+        }
     }
 
     #[test]
