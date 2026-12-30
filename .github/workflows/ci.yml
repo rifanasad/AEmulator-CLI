@@ -170,7 +170,8 @@ jobs:
           echo "E7 supervisor chain guest exited with status $status"
           printf '%s%s\n' 'com.android.launcher/.Launcher' 'sys.boot_completed=1' > guest-e7-chain.expected
           if [ "$status" -ne 0 ] || ! cmp -s guest-e7-chain.out guest-e7-chain.expected ||
-            ! grep -q 'service launcher exited 0' guest-e7-chain.run.log; then
+            ! grep -q 'service launcher exited 0' guest-e7-chain.run.log ||
+            ! grep -q 'aemu: framebuffer 2x1 rgb565 fnv1a64=fbd613ec258af0cd' guest-e7-chain.run.log; then
             exit 1
           fi
 

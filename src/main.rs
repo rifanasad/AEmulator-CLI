@@ -485,6 +485,16 @@ fn supervisor_command(arguments: &[String]) -> Result<i32> {
     stdout
         .flush()
         .map_err(|error| Error::new(format!("cannot flush guest output: {error}")))?;
+    let format = match framebuffer.format() {
+        PixelFormat::Rgb565 => "rgb565",
+        PixelFormat::Rgbx8888 => "rgbx8888",
+    };
+    eprintln!(
+        "aemu: framebuffer {}x{} {format} fnv1a64={:016x}",
+        framebuffer.width(),
+        framebuffer.height(),
+        framebuffer_fingerprint(&framebuffer)
+    );
     if report.started().is_empty() {
         return bail(format!("trigger `{}` started no services", options.trigger));
     }
@@ -498,6 +508,17 @@ fn supervisor_command(arguments: &[String]) -> Result<i32> {
         return bail(format!("supervisor services did not all exit zero: {}", failed.join(", ")));
     }
     Ok(0)
+}
+
+/// FNV-1a 64-bit fingerprint of the final framebuffer bytes, so one CLI run reports its display state on stderr
+/// compactly instead of dumping up to the 64 MiB framebuffer bound.
+fn framebuffer_fingerprint(framebuffer: &FrameBuffer) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in framebuffer.bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 fn parse_supervisor_arguments(arguments: &[String]) -> Result<SupervisorOptions> {
