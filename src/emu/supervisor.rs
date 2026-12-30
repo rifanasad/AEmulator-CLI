@@ -1057,6 +1057,7 @@ mod tests {
             0xD4000001,  // svc  #0          ; paints the launcher frame at offset zero
             0xD2800000,  // movz x0, #0      ; exit 0
             0xD2800BA8,  // movz x8, #93     ; exit
+            0xD4000001,  // svc  #0
         ];
         for (index, word) in program.iter().enumerate() {
             bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
