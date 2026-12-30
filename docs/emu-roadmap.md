@@ -302,6 +302,14 @@ akan menjadi kernel yang benar.
   adalah `EINVAL`. Event anak direktori untuk rename/unlink tidak dihasilkan karena permukaan guest ini belum punya
   syscall rename/unlink, dan tabel watch serta antrean event adalah state host yang tidak ikut snapshot sehingga
   restore melakukan re-bind; total test 280, binary 3.153.984 byte.
+  `memfd_create` (279) hijau pada run **52660883266** (commit `38f1699`): kata flag divalidasi persis seperti
+  `SYSCALL_DEFINE2(memfd_create)` kernel (bit tak dikenal dan `MFD_EXEC` bersama `MFD_NOEXEC_SEAL` adalah `EINVAL`,
+  file huge-page adalah `EOPNOTSUPP` karena permukaan ini tidak punya backing store untuk itu, dan nama tanpa
+  terminator dalam jendela 250 byte kernel adalah `EFAULT`); file adalah anonymous inode yang `fstat` laporkan sebagai
+  regular file 0600 dengan ukuran sama dengan byte yang ditulis. Read di ujung file singkat, write lewat ujung
+  zero-fill celah seperti shmem, `pread64` membaca pada offset tanpa memindah lease, `lseek` dapat dipindah ke mana pun
+  dari awal file, dan write lewat batas 16 MiB adalah `EFBIG`. Snapshot versi 9 membawa tabel memfd sehingga restore
+  mempertahankan nama, flag, dan byte-nya; total test 284, binary 3.162.752 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

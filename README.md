@@ -356,6 +356,15 @@ this interpreter can prove: `IN_OPEN` and `IN_CREATE` with the child name on `op
 header plus the padded name, an empty queue is `EAGAIN`, and a first record too small for the buffer is `EINVAL`.
 Directory-child events for rename and unlink are not generated because this guest surface has no rename or unlink
 syscall, and the watch table and queue are host state that a snapshot does not carry, so a restore re-binds them.
+`memfd_create` is green in run
+[52660883266](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52660883266) at commit `38f1699`, bringing the
+suite to 284 tests: the flag word is validated exactly as `SYSCALL_DEFINE2(memfd_create)` validates it (an unknown
+bit and `MFD_EXEC` with `MFD_NOEXEC_SEAL` are `EINVAL`, a huge-page file is `EOPNOTSUPP` because this surface has no
+backing store for it, and a name with no terminator inside the kernel's 250-byte window is `EFAULT`), and the file is
+an anonymous inode reported by `fstat` as a 0600 regular file whose size is the bytes written. Reads are short at the
+end, a write past the end zero-fills the gap the way shmem does, `pread64` reads at an offset without moving the
+lease, `lseek` moves anywhere from the start, and a write past the 16 MiB bound is `EFBIG`. Snapshot version 9 carries
+the memfd table, so a restore keeps the name, the flags, and the bytes.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
