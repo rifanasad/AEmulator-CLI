@@ -759,12 +759,12 @@ impl Supervisor {
                         machine.devices.binder = std::mem::take(binder);
                         machine.devices.properties = properties.clone();
                         // Move the caller's framebuffer into the guest and take it back before the exit check.
-                        machine.devices.framebuffer = std::mem::replace(framebuffer, FrameBuffer::default());
+                        machine.devices.framebuffer = std::mem::take(framebuffer);
                         let mut host = MemoryHost::new();
                         let mut state = LinuxState::new(initial_brk);
                         let outcome = linux::run(&mut machine, &mut host, &mut state, max_steps);
                         *binder = std::mem::take(&mut machine.devices.binder);
-                        *framebuffer = std::mem::replace(&mut machine.devices.framebuffer, FrameBuffer::default());
+                        *framebuffer = std::mem::take(&mut machine.devices.framebuffer);
                         let exit = outcome.map_err(|error| Error::new(format!("service `{}` failed: {error}", service.name())))?;
                         started.push(ServiceReport {
                             name: service.name().to_string(),
