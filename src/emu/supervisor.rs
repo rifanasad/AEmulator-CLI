@@ -876,8 +876,8 @@ mod tests {
         );
         let nested = Supervisor::parse("on boot\n\ttrigger late\non late\n\tstart a\nservice a /bin/a\n").expect("a trigger action parses");
         assert_eq!(vec![Command::Trigger("late".to_string())], nested.actions()[0].commands().to_vec());
-        let property = Supervisor::parse("on property:sys.boot_completed=1\n\tstart a\nservice a /bin/a\n")
-            .expect("a property trigger parses");
+        let property =
+            Supervisor::parse("on property:sys.boot_completed=1\n\tstart a\nservice a /bin/a\n").expect("a property trigger parses");
         assert_eq!("property:sys.boot_completed=1", property.actions()[0].trigger());
         assert_eq!(Some(("sys.boot_completed", "1")), property.actions()[0].property_trigger());
         assert_eq!(None, nested.actions()[0].property_trigger());
