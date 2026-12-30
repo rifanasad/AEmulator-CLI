@@ -168,11 +168,7 @@ impl Action {
     /// True when a `setprop` change with this exact name and value could make this property-only action match: the
     /// change must satisfy one of its property conditions so `CheckEvent` can be evaluated against the event.
     fn watches_property(&self, name: &str, value: &str) -> bool {
-        self.event.is_none()
-            && self
-                .properties
-                .iter()
-                .any(|trigger| trigger.name == name && trigger.value == value)
+        self.event.is_none() && self.properties.iter().any(|trigger| trigger.name == name && trigger.value == value)
     }
 }
 
@@ -962,7 +958,10 @@ mod tests {
         );
         let compound = Supervisor::parse("on boot && property:demo.ready=1 && property:demo.mode=fast\n\tstart a\nservice a /bin/a\n")
             .expect("a compound trigger parses");
-        assert_eq!("boot && property:demo.ready=1 && property:demo.mode=fast", compound.actions()[0].trigger());
+        assert_eq!(
+            "boot && property:demo.ready=1 && property:demo.mode=fast",
+            compound.actions()[0].trigger()
+        );
         assert_eq!(Some("boot"), compound.actions()[0].event_trigger());
         assert_eq!(
             vec![("demo.ready", "1"), ("demo.mode", "fast")],
@@ -1236,7 +1235,10 @@ mod tests {
         let mut programs = BTreeMap::new();
         programs.insert("late".to_string(), service_elf(b"LATE", 0));
         let empty = supervisor.run(&programs, 10_000).expect("boot runs without the condition");
-        assert!(empty.started().is_empty(), "a property set during boot does not revive the past boot event");
+        assert!(
+            empty.started().is_empty(),
+            "a property set during boot does not revive the past boot event"
+        );
         let mut seeded = PropertyStore::new();
         seeded.set("demo.flag", "1").expect("a legal seed property");
         let mut binder = BinderBroker::new();
@@ -1299,10 +1301,7 @@ mod tests {
             let names: Vec<&str> = report.started().iter().map(ServiceReport::name).collect();
             assert_eq!(vec!["combo"], names);
             assert_eq!(b"demo.a=1\ndemo.b=2\n", report.started()[0].stdout());
-            assert_eq!(
-                (Some("1"), Some("2")),
-                (properties.get("demo.a"), properties.get("demo.b"))
-            );
+            assert_eq!((Some("1"), Some("2")), (properties.get("demo.a"), properties.get("demo.b")));
         }
     }
 
@@ -1331,7 +1330,9 @@ mod tests {
         .expect("the subset parses");
         let mut programs = BTreeMap::new();
         programs.insert("combo".to_string(), property_reader_elf());
-        let report = supervisor.run(&programs, 10_000).expect("the queued change still matches its captured value");
+        let report = supervisor
+            .run(&programs, 10_000)
+            .expect("the queued change still matches its captured value");
         assert_eq!(1, report.started().len());
         assert_eq!(b"demo.a=2\ndemo.b=2\n", report.started()[0].stdout());
     }
