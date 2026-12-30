@@ -2276,7 +2276,10 @@ mod tests {
         let mut programs = BTreeMap::new();
         programs.insert("servicemanager".to_string(), binder_service_elf(10, "servicemanager", true));
         programs.insert("surfaceflinger".to_string(), framebuffer_writer_elf(&boot_pixels));
-        programs.insert("system_server".to_string(), system_server_boot_elf(11, "package", "sys.boot_completed", "1"));
+        programs.insert(
+            "system_server".to_string(),
+            system_server_boot_elf(11, "package", "sys.boot_completed", "1"),
+        );
         programs.insert("package_client".to_string(), binder_lookup_transact_elf(20, "package", 1, query));
         programs.insert("package_manager".to_string(), binder_package_manager_elf(11, answer));
         programs.insert("launcher".to_string(), launcher_display_elf(&launcher_pixels));
