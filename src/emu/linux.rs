@@ -1418,9 +1418,10 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
                 DeviceKind::EventFd | DeviceKind::Epoll | DeviceKind::Inotify => 0,
                 DeviceKind::Memfd => machine.devices.memfd(entry.region().unwrap_or(0) as u64).size(),
             };
-            let mode = if matches!(entry.kind(), DeviceKind::EventFd | DeviceKind::Epoll | DeviceKind::Inotify) {
-                0o100600u32
-            } else if entry.kind() == DeviceKind::Memfd {
+            let mode = if matches!(
+                entry.kind(),
+                DeviceKind::EventFd | DeviceKind::Epoll | DeviceKind::Inotify | DeviceKind::Memfd
+            ) {
                 0o100600u32
             } else {
                 0o020620u32
@@ -5237,7 +5238,7 @@ mod tests {
         machine.mem.read(0x4000, &mut stat).unwrap();
         assert_eq!(0o100600u32, u32::from_le_bytes(stat[16..20].try_into().unwrap()));
         assert_eq!(0, u64::from_le_bytes(stat[48..56].try_into().unwrap()));
-        assert_eq!((-ENOTTY) as i64, ioctl(&mut machine, &mut host, &state, fd, 0x5424, 0x4100));
+        assert_eq!((-ENOTTY), ioctl(&mut machine, &mut host, &state, fd, 0x5424, 0x4100));
     }
 
     #[test]
@@ -5302,11 +5303,11 @@ mod tests {
                 &mut machine,
                 &mut host,
                 fd as u64,
-                crate::emu::device::MAX_MEMFD_BYTES as u64 - 2,
+                crate::emu::device::MAX_MEMFD_BYTES - 2,
                 0
             )
         );
-        assert_eq!((-EFBIG) as i64, device_write(&mut machine, &mut host, &state, fd as u64, b"abcd"));
+        assert_eq!((-EFBIG), device_write(&mut machine, &mut host, &state, fd as u64, b"abcd"));
     }
 
     #[test]
