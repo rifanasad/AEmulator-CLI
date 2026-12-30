@@ -1200,7 +1200,9 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
             let base: i128 = match whence {
                 0 => 0,
                 1 => i64::try_from(entry.offset()).unwrap_or(0).into(),
-                2 => i64::try_from(machine.devices.memfd(entry.region().unwrap_or(0) as u64).size()).unwrap_or(0).into(),
+                2 => i64::try_from(machine.devices.memfd(entry.region().unwrap_or(0) as u64).size())
+                    .unwrap_or(0)
+                    .into(),
                 _ => return (-EINVAL) as u64,
             };
             let target = base + i128::from(requested);
@@ -5268,12 +5270,29 @@ mod tests {
         let mut pread = [0u8; 2];
         machine.mem.read(0x3000, &mut pread).unwrap();
         assert_eq!(b"cd", &pread[..]);
-        assert_eq!(10, lseek(&mut machine, &mut host, fd as u64, 0, 1), "pread leaves the position alone");
+        assert_eq!(
+            10,
+            lseek(&mut machine, &mut host, fd as u64, 0, 1),
+            "pread leaves the position alone"
+        );
         assert_eq!(10, lseek(&mut machine, &mut host, fd as u64, 0, 2), "SEEK_END lands on the size");
-        assert_eq!(0, device_read(&mut machine, &mut host, &state, fd as u64, &mut [0u8; 4]), "a read at the end is short");
+        assert_eq!(
+            0,
+            device_read(&mut machine, &mut host, &state, fd as u64, &mut [0u8; 4]),
+            "a read at the end is short"
+        );
 
         // A write past the bound is EFBIG, the errno a shmem file gives for it.
-        assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, crate::emu::device::MAX_MEMFD_BYTES as u64 - 2, 0));
+        assert_eq!(
+            0,
+            lseek(
+                &mut machine,
+                &mut host,
+                fd as u64,
+                crate::emu::device::MAX_MEMFD_BYTES as u64 - 2,
+                0
+            )
+        );
         assert_eq!((-EFBIG) as i64, device_write(&mut machine, &mut host, &state, fd as u64, b"abcd"));
     }
 
@@ -5296,9 +5315,17 @@ mod tests {
         let snapshot = crate::emu::snapshot::CoreSnapshot::new(&machine, &state).unwrap();
         let mut restored = Machine::new(crate::emu::memory::Memory::new(), 0, 0);
         let mut restored_state = LinuxState::new(0);
-        snapshot.restore(&mut restored, &mut restored_state).expect("a snapshot with a memfd restores");
+        snapshot
+            .restore(&mut restored, &mut restored_state)
+            .expect("a snapshot with a memfd restores");
         assert_eq!(1, restored.devices.memfds.len());
-        let region = restored.devices.memfds.keys().next().copied().expect("the restored instance keeps its region");
+        let region = restored
+            .devices
+            .memfds
+            .keys()
+            .next()
+            .copied()
+            .expect("the restored instance keeps its region");
         assert_eq!("witness", restored.devices.memfd(region).name());
         assert_eq!(crate::emu::device::MFD_ALLOW_SEALING, restored.devices.memfd(region).flags());
         assert_eq!(b"hello", restored.devices.memfd(region).data());
