@@ -112,40 +112,40 @@ impl Supervisor {
             if line.starts_with([' ', '\t']) {
                 option_lines += 1;
                 if option_lines > MAX_OPTION_LINES {
-                    bail(format!("init.rc has more than {MAX_OPTION_LINES} option lines"));
+                    return bail(format!("init.rc has more than {MAX_OPTION_LINES} option lines"));
                 }
                 continue;
             }
             let mut tokens = trimmed.split_whitespace();
             let directive = tokens.next().unwrap_or_default();
             if directive != "service" {
-                bail(format!("init.rc directive `{directive}` is outside the supported subset"));
+                return bail(format!("init.rc directive `{directive}` is outside the supported subset"));
             }
             if services.len() >= MAX_SERVICES {
-                bail(format!("init.rc has more than {MAX_SERVICES} services"));
+                return bail(format!("init.rc has more than {MAX_SERVICES} services"));
             }
             let name = tokens
                 .next()
                 .ok_or_else(|| crate::error::Error::new("a service line needs a name"))?;
             if name.len() > MAX_SERVICE_NAME {
-                bail(format!("service name `{name}` exceeds {MAX_SERVICE_NAME} bytes"));
+                return bail(format!("service name `{name}` exceeds {MAX_SERVICE_NAME} bytes"));
             }
             if services.iter().any(|service: &ServiceSpec| service.name == name) {
-                bail(format!("init.rc repeats the service name `{name}`"));
+                return bail(format!("init.rc repeats the service name `{name}`"));
             }
             let command = tokens
                 .next()
                 .ok_or_else(|| crate::error::Error::new("a service line needs a command"))?;
             if command.len() > MAX_SERVICE_TOKEN {
-                bail(format!("service command exceeds {MAX_SERVICE_TOKEN} bytes"));
+                return bail(format!("service command exceeds {MAX_SERVICE_TOKEN} bytes"));
             }
             let mut arguments = Vec::new();
             for argument in tokens {
                 if arguments.len() >= MAX_SERVICE_ARGUMENTS {
-                    bail(format!("service `{name}` has more than {MAX_SERVICE_ARGUMENTS} arguments"));
+                    return bail(format!("service `{name}` has more than {MAX_SERVICE_ARGUMENTS} arguments"));
                 }
                 if argument.len() > MAX_SERVICE_TOKEN {
-                    bail(format!("argument of service `{name}` exceeds {MAX_SERVICE_TOKEN} bytes"));
+                    return bail(format!("argument of service `{name}` exceeds {MAX_SERVICE_TOKEN} bytes"));
                 }
                 arguments.push(argument.to_string());
             }
