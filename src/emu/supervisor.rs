@@ -674,8 +674,9 @@ impl Supervisor {
     /// first. At most `MAX_TRIGGER_EVENTS` events are processed and at most that many may wait in the queue. A
     /// `setprop` updates the store immediately and queues a property event even when the value is unchanged; initial
     /// properties already in the caller's store do not queue anything by themselves. Each service starts with a copy
-    /// of the store as it stands at its `start`, and a guest reads properties through `/dev/__properties__` without
-    /// changing the caller's store. A `class_start` skips `disabled` services and an explicit `start` may launch
+    /// of the store as it stands at its `start`, and a guest reads properties through `/dev/__properties__` while a
+    /// set through the bounded property-service node is validated at request time and applied to the caller's store
+    /// after the service exits. A `class_start` skips `disabled` services and an explicit `start` may launch
     /// them; planning the same service twice across the whole run is a no-op. Each service gets its own address
     /// space, host, and descriptor table; the caller's binder broker, property store, and framebuffer are carried
     /// between them, so a framebuffer draw by one service is visible to the next and to the caller after the run.
@@ -766,6 +767,17 @@ impl Supervisor {
                         *binder = std::mem::take(&mut machine.devices.binder);
                         *framebuffer = std::mem::take(&mut machine.devices.framebuffer);
                         let exit = outcome.map_err(|error| Error::new(format!("service `{}` failed: {error}", service.name())))?;
+                        // Apply the property sets this guest requested through the property-service node. Draining
+                        // here, before the next service clones the store, keeps a `ro.*` write-once decision at its
+                        // request-time state and lets a guest set fire its `on property:` action in this same run.
+                        for (name, value) in machine.devices.pending_property_sets.drain(..) {
+                            properties
+                                .set(&name, &value)
+                                .map_err(|error| Error::new(format!("service `{}` setprop `{name}`: {error}", service.name())))?;
+                            if self.actions.iter().any(|action| action.watches_property(&name, &value)) {
+                                enqueue_event(&mut queue, Event::Property { name, value })?;
+                            }
+                        }
                         started.push(ServiceReport {
                             name: service.name().to_string(),
                             exit: exit.code,
@@ -968,6 +980,40 @@ mod tests {
             bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
         }
         bytes[0x2040..0x2052].copy_from_slice(b"/dev/graphics/fb0\0");
+        bytes
+    }
+
+    /// One hand-assembled guest: opens `/dev/aemu/property_service`, issues one `PROP_SET` ioctl with a
+    /// `{name_ptr, name_len, value_ptr, value_len}` record, and exits with the ioctl result. The call record sits at
+    /// virtual `0x3000`, the name at `0x3040`, the value at `0x3080`, and the device path at `0x3100`. `movn x0, #99`
+    /// is `AT_FDCWD` (-100); the MOVZ/MOVK pair builds `PROP_SET` = `0x4020_5001`.
+    fn property_setter_elf(name: &str, value: &str) -> Vec<u8> {
+        assert!(name.len() <= 0x40 && value.len() <= 0x80, "the name and value must fit their guest buffers");
+        let mut bytes = service_elf_skeleton();
+        let program: [u32; 12] = [
+            0x92800C60, // movn x0, #99               ; AT_FDCWD (-100)
+            0xD2862001, // movz x1, #0x3100           ; "/dev/aemu/property_service"
+            0xD2800042, // movz x2, #2                ; O_RDWR
+            0xD2800708, // movz x8, #56               ; openat
+            0xD4000001, // svc  #0                    ; x0 = fd
+            0xD2A80401, // movz x1, #0x4020, lsl #16  ; PROP_SET high half
+            0xF28A0021, // movk x1, #0x5001           ; PROP_SET low half
+            0xD2860002, // movz x2, #0x3000           ; PropertySetCall record
+            0xD28003A8, // movz x8, #29               ; ioctl
+            0xD4000001, // svc  #0                    ; x0 = result
+            0xD2800BA8, // movz x8, #93               ; exit
+            0xD4000001, // svc  #0
+        ];
+        for (index, word) in program.iter().enumerate() {
+            bytes[0x1000 + index * 4..0x1004 + index * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        bytes[0x2000..0x2008].copy_from_slice(&0x3040u64.to_le_bytes());
+        bytes[0x2008..0x2010].copy_from_slice(&(name.len() as u64).to_le_bytes());
+        bytes[0x2010..0x2018].copy_from_slice(&0x3080u64.to_le_bytes());
+        bytes[0x2018..0x2020].copy_from_slice(&(value.len() as u64).to_le_bytes());
+        bytes[0x2040..0x2040 + name.len()].copy_from_slice(name.as_bytes());
+        bytes[0x2080..0x2080 + value.len()].copy_from_slice(value.as_bytes());
+        bytes[0x2100..0x211B].copy_from_slice(b"/dev/aemu/property_service\0");
         bytes
     }
 
@@ -1686,5 +1732,82 @@ mod tests {
         assert_eq!(pixels.as_slice(), framebuffer.bytes());
         let boot_completed = b"ro.boot.ready=1\nsys.boot_completed=1\n";
         assert_eq!(&boot_completed[..], report.started()[3].stdout());
+    }
+
+    #[test]
+    fn run_trigger_applies_a_guest_property_set_and_fires_its_trigger() {
+        let supervisor = Supervisor::parse(concat!(
+            "service setter /system/bin/setter\n",
+            "service witness /system/bin/witness\n",
+            "on boot\n",
+            "\tstart setter\n",
+            "on property:demo.guest=1\n",
+            "\tstart witness\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("setter".to_string(), property_setter_elf("demo.guest", "1"));
+        programs.insert("witness".to_string(), service_elf(b"OK!!", 0));
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the chain runs");
+        assert_eq!(2, report.started().len());
+        assert_eq!("setter", report.started()[0].name());
+        assert_eq!("witness", report.started()[1].name());
+        assert_eq!(
+            Some("1"),
+            properties.get("demo.guest"),
+            "the guest set reached the caller's store"
+        );
+    }
+
+    #[test]
+    fn run_trigger_rejects_a_guest_set_of_an_existing_read_only_property() {
+        let supervisor = Supervisor::parse(concat!(
+            "service setter /system/bin/setter\n",
+            "on boot\n",
+            "\tsetprop ro.fixed yes\n",
+            "\tstart setter\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("setter".to_string(), property_setter_elf("ro.fixed", "no"));
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the chain runs");
+        assert_eq!(-13, report.started()[0].exit(), "overwriting a set ro.* property is EACCES");
+        assert_eq!(Some("yes"), properties.get("ro.fixed"), "the read-only value is unchanged");
+    }
+
+    #[test]
+    fn run_trigger_rejects_an_invalid_guest_property_name() {
+        let supervisor = Supervisor::parse("service setter /system/bin/setter\non boot\n\tstart setter\n").expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("setter".to_string(), property_setter_elf("bad!name", "1"));
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the chain runs");
+        assert_eq!(-22, report.started()[0].exit(), "an illegal property name is EINVAL");
+        assert!(properties.is_empty(), "nothing was stored");
+    }
+
+    #[test]
+    fn run_trigger_rejects_an_unsupported_guest_property() {
+        let supervisor = Supervisor::parse("service setter /system/bin/setter\non boot\n\tstart setter\n").expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("setter".to_string(), property_setter_elf("persist.demo", "1"));
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let report = supervisor
+            .run_trigger_with_properties("boot", &programs, 10_000, &mut binder, &mut properties)
+            .expect("the chain runs");
+        assert_eq!(-95, report.started()[0].exit(), "a persist.* set is EOPNOTSUPP on this bounded surface");
+        assert!(properties.is_empty());
     }
 }

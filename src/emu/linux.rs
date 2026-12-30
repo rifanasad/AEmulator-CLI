@@ -17,6 +17,7 @@ use crate::emu::device::{
     BINDER_CLOSE, BINDER_DRAIN_DEATHS, BINDER_DRAIN_INCOMING, BINDER_DRAIN_REPLIES, BINDER_LINK_TO_DEATH, BINDER_LOOKUP, BINDER_REGISTER,
     BINDER_REPLY, BINDER_TRANSACT,
 };
+use crate::emu::device::{MAX_PROPERTY_SETS, PROP_SET, PROPERTY_NAME_MAX, PROPERTY_VALUE_MAX, PropertyStore};
 use crate::emu::fd::FdAllocator;
 use crate::emu::machine::{Machine, Stop};
 use crate::emu::memory::{EXEC, READ, WRITE};
@@ -1214,7 +1215,9 @@ fn lseek<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, offset: u64, whe
             host.set_device_offset(fd, result);
             result
         }
-        DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Binder => (-ESPIPE) as u64,
+        DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Binder | DeviceKind::PropertyService => {
+            (-ESPIPE) as u64
+        }
         DeviceKind::Ashmem => {
             let length = match i64::try_from(machine.devices.ashmem_region(entry.region().unwrap_or(0)).size()) {
                 Ok(length) => length,
@@ -1411,7 +1414,7 @@ fn write_stat<H: Host>(machine: &mut Machine, host: &mut H, fd: u64, address: u6
         // Every virtual device is a character device; the console has no size, the framebuffer reports its byte length.
         Some(entry) => {
             let size = match entry.kind() {
-                DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Binder => 0,
+                DeviceKind::Console | DeviceKind::Properties | DeviceKind::Input | DeviceKind::Binder | DeviceKind::PropertyService => 0,
                 DeviceKind::Framebuffer => machine.devices.framebuffer.bytes().len() as u64,
                 DeviceKind::Ashmem => machine.devices.ashmem_region(entry.region().unwrap_or(0)).size(),
                 // The kernel builds an eventfd on an anonymous inode, so it reports a regular file with an empty size.
@@ -1479,6 +1482,7 @@ fn ioctl<H: Host>(machine: &mut Machine, host: &mut H, state: &LinuxState, fd: u
         DeviceKind::Input => input_ioctl(machine, request, argument),
         DeviceKind::Ashmem => ashmem_ioctl(machine, state, entry, request, argument),
         DeviceKind::Binder => binder_ioctl(machine, request, argument),
+        DeviceKind::PropertyService => property_service_ioctl(machine, request, argument),
         DeviceKind::Console | DeviceKind::Properties | DeviceKind::EventFd | DeviceKind::Epoll | DeviceKind::Inotify => -ENOTTY,
         DeviceKind::Memfd => -ENOTTY, // a shmem file has no ioctl the kernel answers here
     }
@@ -2168,6 +2172,84 @@ fn binder_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
         BINDER_DRAIN_DEATHS => binder_drain_deaths(machine, argument),
         _ => -ENOTTY,
     }
+}
+
+/// One property-set call argument: 32 bytes of name pointer, name length, value pointer, and value length. Every
+/// byte is read so a truncated struct faults with EFAULT, mirroring the binder call record.
+struct PropertySetCall {
+    name_ptr: u64,
+    name_len: u64,
+    value_ptr: u64,
+    value_len: u64,
+}
+
+fn read_property_set_call(machine: &Machine, argument: u64) -> std::result::Result<PropertySetCall, i64> {
+    let name_ptr = machine.mem.read_u64(argument).map_err(|_| -EFAULT)?;
+    let name_len = machine.mem.read_u64(argument + 8).map_err(|_| -EFAULT)?;
+    let value_ptr = machine.mem.read_u64(argument + 16).map_err(|_| -EFAULT)?;
+    let value_len = machine.mem.read_u64(argument + 24).map_err(|_| -EFAULT)?;
+    Ok(PropertySetCall {
+        name_ptr,
+        name_len,
+        value_ptr,
+        value_len,
+    })
+}
+
+/// The bounded guest property-service ioctl. `PROP_SET` validates the property with AOSP's `PropertySet` rules and
+/// rejects the operations this surface does not implement; an accepted set is queued on the device for the supervisor
+/// to apply to the caller's store after the service exits. The return is a bounded errno outcome: `0` on success,
+/// `-EINVAL` for an illegal name or value, `-EACCES` for a read-only property that is already set, `-EOPNOTSUPP` for
+/// a `ctl.*`, `sys.powerctl`, `persist.*`, or `next_boot.*` property, `-EFAULT` for an unreadable record, and
+/// `-ENOMEM` when the pending queue is full. The AOSP property service is an AF_UNIX socket with its own wire
+/// protocol; this node is a bounded ioctl adapter, not that transport.
+fn property_service_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
+    if request != PROP_SET {
+        return -ENOTTY;
+    }
+    let Ok(call) = read_property_set_call(machine, argument) else {
+        return -EFAULT;
+    };
+    let name = match read_binder_payload(machine, call.name_ptr, call.name_len, PROPERTY_NAME_MAX) {
+        Ok(name) => name,
+        Err(errno) => return errno,
+    };
+    let value = match read_binder_payload(machine, call.value_ptr, call.value_len, PROPERTY_VALUE_MAX) {
+        Ok(value) => value,
+        Err(errno) => return errno,
+    };
+    let Ok(name) = String::from_utf8(name) else {
+        return -EINVAL;
+    };
+    let Ok(value) = String::from_utf8(value) else {
+        return -EINVAL;
+    };
+    if PropertyStore::check(&name, &value).is_err() {
+        return -EINVAL;
+    }
+    // The operations AOSP routes through control messages, reboot, or persistent storage are outside this bounded
+    // surface; refuse them explicitly instead of storing them as ordinary properties.
+    if name.starts_with("ctl.") || name == "sys.powerctl" || name.starts_with("persist.") || name.starts_with("next_boot.") {
+        return -EOPNOTSUPP;
+    }
+    // A `ro.*` write-once decision is made at request time against the guest's own store clone and the sets this
+    // service has already queued, so the supervisor's later drain cannot fail late.
+    if name.starts_with("ro.") {
+        let queued = machine.devices.properties.get(&name).is_some()
+            || machine
+                .devices
+                .pending_property_sets
+                .iter()
+                .any(|(pending, _)| pending == &name);
+        if queued {
+            return -EACCES;
+        }
+    }
+    if machine.devices.pending_property_sets.len() >= MAX_PROPERTY_SETS {
+        return -ENOMEM;
+    }
+    machine.devices.pending_property_sets.push_back((name, value));
+    0
 }
 
 fn binder_drain_incoming(machine: &mut Machine, argument: u64) -> i64 {

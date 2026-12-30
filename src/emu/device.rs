@@ -8,6 +8,8 @@ pub const MAX_DEVICE_STREAM_BYTES: usize = 16 * 1024 * 1024;
 pub const PROPERTY_NAME_MAX: usize = 32;
 pub const PROPERTY_VALUE_MAX: usize = 92;
 pub const MAX_PROPERTIES: usize = 1024;
+/// The bounded number of guest-requested property sets a device may queue before the supervisor drains them.
+pub const MAX_PROPERTY_SETS: usize = 64;
 /// AArch64 Linux `struct input_event`: `struct timeval` plus `__u16 type`, `__u16 code`, and `__s32 value`.
 pub const INPUT_EVENT_SIZE: usize = 24;
 pub const MAX_INPUT_EVENTS: usize = 4096;
@@ -295,7 +297,9 @@ impl PropertyStore {
         Self::default()
     }
 
-    pub fn set(&mut self, name: &str, value: &str) -> Result<()> {
+    /// Validates a property name and value with the same bounded rules AOSP's `PropertySet` applies, without storing
+    /// anything. The host-side `setprop` path and a guest property set are both checked with it.
+    pub fn check(name: &str, value: &str) -> Result<()> {
         if name.is_empty() || name.len() > PROPERTY_NAME_MAX {
             return bail("property name is empty or longer than 32 bytes");
         }
@@ -310,6 +314,15 @@ impl PropertyStore {
         }
         if value.chars().any(char::is_control) {
             return bail("property value contains a control character");
+        }
+        Ok(())
+    }
+
+    pub fn set(&mut self, name: &str, value: &str) -> Result<()> {
+        Self::check(name, value)?;
+        // AOSP's PropertySet treats `ro.*` as write-once: once set, it can never be updated, even to the same value.
+        if name.starts_with("ro.") && self.properties.contains_key(name) {
+            return bail("read-only property was already set");
         }
         if !self.properties.contains_key(name) && self.properties.len() >= MAX_PROPERTIES {
             return bail("property store has reached its 1024-entry limit");
@@ -502,7 +515,8 @@ impl InputDevice {
 pub const CONSOLE_PATH: &str = "/dev/console";
 pub const FRAMEBUFFER_PATH: &str = "/dev/graphics/fb0";
 /// The exact virtual file through which the host-seeded property snapshot is visible. Android's real property area is
-/// not exposed here; this is a bounded read-only compatibility surface.
+/// not exposed here; this is a bounded read-only compatibility surface. A guest that needs to *set* a property uses
+/// the ioctl-only [`PROPERTY_SERVICE_PATH`] node instead.
 pub const PROPERTIES_PATH: &str = "/dev/__properties__";
 /// The exact virtual evdev node for host-seeded touch/key events.
 pub const INPUT_PATH: &str = "/dev/input/event0";
@@ -521,6 +535,14 @@ const EFBIG: i64 = 27;
 /// counter through the descriptor, exactly like the kernel anonymous inode named `[eventfd]`.
 /// The exact virtual binder node for bounded userspace binder IPC.
 pub const BINDER_PATH: &str = "/dev/binder";
+/// The bounded guest property-service node. AOSP's property service is an AF_UNIX socket at
+/// `/dev/socket/property_service`; this supervisor has no socket syscalls, so a guest property set arrives through
+/// this ioctl-only character device instead. The path is deliberately not an AOSP path.
+pub const PROPERTY_SERVICE_PATH: &str = "/dev/aemu/property_service";
+/// `PROP_SET` = `_IOW('P', 1, 32)` on the AArch64 LP64 ABI: the guest passes a pointer to a 32-byte
+/// `{name_ptr, name_len, value_ptr, value_len}` record, and the node validates the property and queues it. The
+/// ioctl return is a bounded errno outcome, not an AOSP socket wire result code.
+pub const PROP_SET: u64 = 0x4020_5001;
 
 /// `BINDER_REGISTER` = `_IOWR('B', 1, 48)` on the AArch64 LP64 ABI.
 pub const BINDER_REGISTER: u64 = 0xC030_4201;
@@ -583,6 +605,7 @@ pub enum DeviceKind {
     Input,
     Ashmem,
     Binder,
+    PropertyService,
     EventFd,
     Epoll,
     Inotify,
@@ -599,6 +622,7 @@ impl DeviceKind {
             INPUT_PATH => Some(Self::Input),
             ASHMEM_PATH => Some(Self::Ashmem),
             BINDER_PATH => Some(Self::Binder),
+            PROPERTY_SERVICE_PATH => Some(Self::PropertyService),
             _ => None,
         }
     }
@@ -1546,6 +1570,9 @@ pub struct Devices {
     pub epolls: std::collections::BTreeMap<u64, EpollState>,
     /// Anonymous memfd files keyed by the descriptor region id, each holding its bounded bytes.
     pub memfds: std::collections::BTreeMap<u64, MemfdState>,
+    /// Bounded queue of guest-requested property sets that a guest ioctl has validated but the supervisor has not
+    /// yet applied to the caller's store. The supervisor drains it synchronously after each service exits.
+    pub pending_property_sets: std::collections::VecDeque<(String, String)>,
 }
 
 impl Devices {
@@ -1561,6 +1588,7 @@ impl Devices {
             binder: crate::binder::BinderBroker::new(),
             epolls: std::collections::BTreeMap::new(),
             memfds: std::collections::BTreeMap::new(),
+            pending_property_sets: std::collections::VecDeque::new(),
         }
     }
 
@@ -1675,6 +1703,7 @@ impl Devices {
                 }
             }
             DeviceKind::Binder => EPOLLERR, // the ioctl-only node has no stream data path at all
+            DeviceKind::PropertyService => EPOLLERR, // the ioctl-only property node has no stream data path
             // The host answers an inotify descriptor from its own queue, so this arm is never reached.
             DeviceKind::Inotify => 0,
             DeviceKind::EventFd | DeviceKind::Epoll => 0, // answered by the host or never ready
@@ -1719,6 +1748,7 @@ impl Devices {
             DeviceKind::Properties | DeviceKind::Input => bail("the device is read-only"),
             DeviceKind::Ashmem => bail("ashmem does not support a write data path"),
             DeviceKind::Binder => bail("binder device is ioctl-only in the bounded E7 surface"),
+            DeviceKind::PropertyService => bail("the property-service node is ioctl-only in the bounded E7 surface"),
             DeviceKind::EventFd => bail("an eventfd descriptor is served by its host counter, not the device bus"),
             DeviceKind::Epoll => bail("an epoll instance has no read or write data path"),
             DeviceKind::Inotify => bail("an inotify instance is served by its host queue, not the device bus"),
@@ -1748,6 +1778,7 @@ impl Devices {
     pub fn read(&mut self, entry: &DeviceEntry, output: &mut [u8]) -> Result<Transfer> {
         match entry.kind {
             DeviceKind::Binder => bail("binder device is ioctl-only in the bounded E7 surface"),
+            DeviceKind::PropertyService => bail("the property-service node is ioctl-only in the bounded E7 surface"),
             DeviceKind::EventFd => bail("an eventfd descriptor is served by its host counter, not the device bus"),
             DeviceKind::Epoll => bail("an epoll instance has no read or write data path"),
             DeviceKind::Inotify => bail("an inotify instance is served by its host queue, not the device bus"),
