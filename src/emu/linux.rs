@@ -5224,7 +5224,10 @@ mod tests {
         assert_eq!((-EFAULT) as u64, call(&mut machine, &mut host, &mut state, 0x3000, 0));
         // The longest name the kernel accepts is MFD_NAME_MAX_LEN bytes plus its terminator.
         write_name(&mut machine, &"x".repeat(crate::emu::device::MFD_NAME_MAX_LEN));
-        assert!(call(&mut machine, &mut host, &mut state, 0x3000, 0) > 2, "the longest name is accepted");
+        assert!(
+            call(&mut machine, &mut host, &mut state, 0x3000, 0) > 2,
+            "the longest name is accepted"
+        );
 
         // The accepted request creates an anonymous inode the guest can stat, and no ioctl belongs to it.
         write_name(&mut machine, "witness");
@@ -5250,7 +5253,11 @@ mod tests {
 
         // A write at the start is readable back, and the descriptor moves like a file position.
         assert_eq!(4, device_write(&mut machine, &mut host, &state, fd as u64, b"abcd"));
-        assert_eq!(0, lseek(&mut machine, &mut host, fd as u64, 0, 0), "the write moved the position to the end");
+        assert_eq!(
+            0,
+            lseek(&mut machine, &mut host, fd as u64, 0, 0),
+            "the write moved the position to the end"
+        );
         let mut contents = [0u8; 4];
         assert_eq!(4, device_read(&mut machine, &mut host, &state, fd as u64, &mut contents));
         assert_eq!(b"abcd", &contents[..]);
