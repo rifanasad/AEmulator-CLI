@@ -203,7 +203,10 @@ fn validate_import_path(path: &str) -> Result<()> {
 
 /// A trigger name is a short bare ASCII word shared by `on <trigger>` lines and `trigger <name>` commands.
 fn validate_trigger_name(name: &str) -> Result<()> {
-    if name.len() > MAX_SERVICE_TOKEN || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    if name.len() > MAX_SERVICE_TOKEN
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
     {
         return bail(format!("trigger `{name}` is outside the supported bare-trigger subset"));
     }
@@ -604,8 +607,7 @@ impl Supervisor {
                         let mut state = LinuxState::new(initial_brk);
                         let outcome = linux::run(&mut machine, &mut host, &mut state, max_steps);
                         *binder = std::mem::take(&mut machine.devices.binder);
-                        let exit =
-                            outcome.map_err(|error| Error::new(format!("service `{}` failed: {error}", service.name())))?;
+                        let exit = outcome.map_err(|error| Error::new(format!("service `{}` failed: {error}", service.name())))?;
                         started.push(ServiceReport {
                             name: service.name().to_string(),
                             exit: exit.code,
@@ -783,12 +785,8 @@ mod tests {
             ],
             sets.actions()[0].commands().to_vec()
         );
-        let nested =
-            Supervisor::parse("on boot\n\ttrigger late\non late\n\tstart a\nservice a /bin/a\n").expect("a trigger action parses");
-        assert_eq!(
-            vec![Command::Trigger("late".to_string())],
-            nested.actions()[0].commands().to_vec()
-        );
+        let nested = Supervisor::parse("on boot\n\ttrigger late\non late\n\tstart a\nservice a /bin/a\n").expect("a trigger action parses");
+        assert_eq!(vec![Command::Trigger("late".to_string())], nested.actions()[0].commands().to_vec());
         let empty = Supervisor::parse("on boot\n").expect("a bare trigger parses");
         assert!(empty.services().is_empty());
         assert_eq!(1, empty.actions().len());
