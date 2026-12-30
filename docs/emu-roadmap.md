@@ -417,6 +417,14 @@ akan menjadi kernel yang benar.
   ringkasan exit/langkah ke stderr, dan gagal tertutup pada path tidak aman, program hilang, run kosong, atau exit
   non-nol. `import` top-level tetap di luar bentuk CLI ini dan supervisor belum mem-boot OS; total test 321 (15
   binary test), binary 3.232.448 byte.
+  Rantai E7 bounded kini dijalankan guest C freestanding hasil kompilasi clang CI, hijau pada run **52701191573**
+  (commit `63b012d`): CI mengompilasi satu sumber `tests/guest/e7_chain.c` menjadi enam binary AArch64 statis
+  (`-DE7_ROLE=1..6`), menatanya di bawah direktori root init.rc, lalu menjalankan `aemu supervisor --trigger boot
+  --fb 2x1`; servicemanager (315 instruksi), surfaceflinger (30), system_server (645), package_client (417),
+  package_manager (1110), dan launcher (1110) semuanya exit 0, dan stdout persis `com.android.launcher/.Launcher`
+  diikuti snapshot properti `sys.boot_completed=1`. Guest memakai adapter ioctl binder/properti bounded yang sama
+  dengan fixture hand-assembled, bukan protokol wire binder AOSP atau userland init/bionic nyata, dan supervisor
+  tetap belum mem-boot OS; total test 321 (15 binary test), binary 3.232.448 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
@@ -453,6 +461,9 @@ akan menjadi kernel yang benar.
   dengan subset init.rc: servicemanager -> service native -> SurfaceFlinger (fb0 software) -> zygote/
   system_server -> launcher. Kriteria "Android sungguhan": `getprop sys.boot_completed=1` dari framework guest,
   package manager menjawab, dan launcher terlihat di display — semuanya dieksekusi CPU kita, tanpa QEMU.
+  Kemajuan bounded (belum memenuhi kriteria E7): rantai layanan yang sama dijalankan guest C freestanding hasil
+  kompilasi CI melalui CLI `aemu supervisor`, tetapi guest memakai adapter ioctl binder/properti bounded, bukan
+  bionic/ART/libbinder AOSP, dan belum ada boot OS nyata; klaim "Android berjalan" tetap terlarang.
 
 ## Pembagian kerja saat ini
 

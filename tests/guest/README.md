@@ -19,3 +19,20 @@ mod guest;
 // muat guest::FIBONACCI sebagai u32 little-endian di FIBONACCI_CODE_ADDR,
 // jalankan sampai SVC / batas langkah, lalu bandingkan buffer dengan FIBONACCI_EXPECTED.
 ```
+
+## CI-built C guests
+
+File C di direktori ini dikompilasi dan dijalankan oleh `.github/workflows/ci.yml` dengan
+`clang --target=aarch64-linux-musl`, bukan dirakit tangan:
+
+- `e3_hello.c`, `e3_musl_hello.c`: guest hello freestanding dan musl statis (E3).
+- `e4_threads.c`: pthread mutex/join statis musl (E4).
+- `e5_dynamic_hello.c`: guest PIE yang di-link dinamis oleh ld-musl guest (E5).
+- `e6_devices.c`: guest freestanding yang menguji ABI device (fb0, evdev, console, properti).
+- `e7_chain.c`: satu sumber, enam role via `-DE7_ROLE=1..6` (servicemanager, surfaceflinger, system_server,
+  package_client, package_manager, launcher) yang dijalankan `aemu supervisor` dengan init.rc dan root dir.
+
+Recipe build (freestanding) mengikuti `e6_devices.c`/`e7_chain.c`: `-O1 -ffreestanding -fno-builtin
+-fno-stack-protector -nostdlib -static -Wl,-e,_start -Wl,--build-id=none`; guest musl/pthread/dynamic memakai
+flag yang terlihat di step CI masing-masing. Guest E7 memakai adapter ioctl binder/properti bounded, bukan
+protokol AOSP.

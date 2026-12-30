@@ -113,6 +113,8 @@ tests/
   guest/e3_musl_hello.c   static AArch64 musl guest
   guest/e4_threads.c      static musl pthread mutex/join guest
   guest/e5_dynamic_hello.c  PIE guest linked by musl ldso in the emulator
+  guest/e6_devices.c      freestanding device ABI guest
+  guest/e7_chain.c        six-role freestanding E7 supervisor chain guest
 docs/                     architecture decision and milestone evidence
 .github/workflows/ci.yml  formatting, clippy, tests, release build
 ```
@@ -491,6 +493,15 @@ each declared service's absolute normalized command path under the root director
 shared binder, property, and framebuffer state, forwards each started service's stdout, prints exit/step summaries
 on stderr, and fails closed on unsafe paths, missing programs, empty runs, or non-zero exits. Top-level imports stay
 outside this CLI form and the supervisor still does not boot an OS.
+A clang-built freestanding guest C chain now runs the same E7 sequence through `aemu supervisor`, green in run
+[52701191573](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52701191573) at commit `63b012d`, with the
+suite at 321 tests across 15 test binaries and the release binary at 3.232.448 bytes. CI compiles one source file,
+`tests/guest/e7_chain.c`, into six AArch64 static binaries selected by `-DE7_ROLE=1..6`, lays them out under an
+init.rc root directory, and runs `aemu supervisor --trigger boot --fb 2x1`; servicemanager (315 instructions),
+surfaceflinger (30), system_server (645), package_client (417), package_manager (1110), and launcher (1110) all exit
+zero, and stdout is exactly `com.android.launcher/.Launcher` followed by the `sys.boot_completed=1` property
+snapshot. The guest programs use the same bounded binder/property ioctl adapter as the hand-assembled fixtures, not
+the AOSP binder wire protocol or a real init/bionic userland, and the supervisor still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
