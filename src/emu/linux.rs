@@ -2203,12 +2203,12 @@ fn read_property_call(machine: &Machine, argument: u64) -> std::result::Result<P
 /// then copies the NUL-terminated value from the guest's own store clone into its buffer and returns the value
 /// length. Returns are bounded errno outcomes: `PROP_SET` returns `0` on success, `-EINVAL` for an illegal name or
 /// value, `-EACCES` for a read-only property that is already set, `-EOPNOTSUPP` for any other `ctl.*`,
-/// `sys.powerctl`, `persist.*`, or `next_boot.*` property, `-EFAULT` for an unreadable record, and `-ENOMEM` when
-/// the pending queue is full; `PROP_GET` returns the value length on success, `-EINVAL` for an illegal name,
-/// `-ENOENT` for a property the store does not hold, `-ENOSPC` when the value plus NUL does not fit `value_len`,
-/// and `-EFAULT` for an unreadable record or unwritable buffer. Any other request is `-ENOTTY`. The AOSP property
-/// service is an AF_UNIX socket with its own wire protocol; this node is a bounded ioctl adapter, not that
-/// transport.
+/// `sys.powerctl`, `selinux.restorecon_recursive`, `persist.*`, or `next_boot.*` property, `-EFAULT` for an
+/// unreadable record, and `-ENOMEM` when the pending queue is full; `PROP_GET` returns the value length on success,
+/// `-EINVAL` for an illegal name, `-ENOENT` for a property the store does not hold, `-ENOSPC` when the value plus
+/// NUL does not fit `value_len`, and `-EFAULT` for an unreadable record or unwritable buffer. Any other request is
+/// `-ENOTTY`. The AOSP property service is an AF_UNIX socket with its own wire protocol; this node is a bounded
+/// ioctl adapter, not that transport.
 fn property_service_ioctl(machine: &mut Machine, request: u64, argument: u64) -> i64 {
     if request == PROP_GET {
         return property_service_get(machine, argument);
@@ -2236,12 +2236,16 @@ fn property_service_ioctl(machine: &mut Machine, request: u64, argument: u64) ->
     if PropertyStore::check(&name, &value).is_err() {
         return -EINVAL;
     }
-    // The operations AOSP routes through control messages, reboot, or persistent storage are outside this bounded
-    // surface; refuse them explicitly instead of storing them as ordinary properties. `ctl.start` is the one control
-    // message forwarded to the supervisor, which starts the named service and never stores the property.
-    if name != "ctl.start"
-        && (name.starts_with("ctl.") || name == "sys.powerctl" || name.starts_with("persist.") || name.starts_with("next_boot."))
-    {
+    // The operations AOSP routes through control messages, reboot, restorecon, or persistent storage are outside this
+    // bounded surface; refuse them explicitly instead of storing them as ordinary properties. `ctl.start` is the one
+    // control message forwarded to the supervisor, which starts the named service and never stores the property.
+    let special = name != "ctl.start"
+        && (name.starts_with("ctl.")
+            || name == "sys.powerctl"
+            || name == "selinux.restorecon_recursive"
+            || name.starts_with("persist.")
+            || name.starts_with("next_boot."));
+    if special {
         return -EOPNOTSUPP;
     }
     // A `ro.*` write-once decision is made at request time against the guest's own store clone and the sets this

@@ -5,8 +5,8 @@
 //! `trigger`, and `property:<name>=<value>` conditions in textual order, where a value of `*` matches any stored
 //! value, runs each service as its own guest program with its own host, and reports each one's exit and stdout. It
 //! never claims a boot; a missing program, an unsupported directive or command, an import outside the literal-path
-//! subset, an invalid property, a malformed wildcard property trigger, a trigger outside the bound, or a failing
-//! service fails closed instead of continuing.
+//! subset, an invalid or special init.rc `setprop` name, a malformed wildcard property trigger, a trigger outside
+//! the bound, or a failing service fails closed instead of continuing.
 
 use crate::binder::BinderBroker;
 use crate::emu::device::{FrameBuffer, PropertyStore};
@@ -346,6 +346,32 @@ fn validate_trigger_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Refuses an init.rc `setprop` name whose AOSP meaning this bounded supervisor does not model. Android init's
+/// `do_setprop` rejects every `ctl.*` name and `selinux.restorecon_recursive`; power control, persistent properties,
+/// and next-boot properties also have semantics this surface cannot carry, so all of them fail closed at parse time
+/// instead of being stored as ordinary values.
+fn validate_setprop_name(name: &str) -> Result<()> {
+    if name.starts_with("ctl.") {
+        return bail(format!(
+            "init.rc setprop `{name}` cannot set ctl. properties from init; call start, class_start, or enable directly"
+        ));
+    }
+    if name == "selinux.restorecon_recursive" {
+        return bail(
+            "init.rc setprop `selinux.restorecon_recursive` cannot restore labels; restorecon is outside the supported subset",
+        );
+    }
+    if name == "sys.powerctl" {
+        return bail("init.rc setprop `sys.powerctl` is outside the supported subset; power control is not modeled");
+    }
+    if name.starts_with("persist.") || name.starts_with("next_boot.") {
+        return bail(format!(
+            "init.rc setprop `{name}` is outside the supported subset; persistent and next-boot properties are not modeled"
+        ));
+    }
+    Ok(())
+}
+
 /// Parses the trigger tokens of an `on` line: `<trigger> [&& <trigger>]*` where a trigger is a bare event name or
 /// a `property:<name>=<value>` condition. An exact value is checked with the property store's own name and value
 /// rules; a value that is exactly `*` is the wildcard matching any stored value, and `*` anywhere else is refused.
@@ -514,6 +540,7 @@ impl<'a> ParseSession<'a> {
                                 PropertyStore::new()
                                     .set(name, value)
                                     .map_err(|error| Error::new(format!("setprop `{name}`: {error}")))?;
+                                validate_setprop_name(name)?;
                                 Command::SetProp {
                                     name: name.to_string(),
                                     value: value.to_string(),
@@ -679,10 +706,12 @@ impl Supervisor {
     /// lines need a file map, so this entry point rejects them. A `class` option takes one or more class names,
     /// replaces any earlier class list for that service, and is deduplicated into sorted order; a service with no
     /// class option belongs to `default`. Property names and exact values are validated with the same bounded rules
-    /// as the guest property store, empty values and wildcards in any other position are refused, repeated event
-    /// triggers or property names fail closed, and an event `trigger` command must name an event trigger that has
-    /// an `on` action somewhere in the merged file set. Unknown directives, unknown action commands, repeated
-    /// service names, over-long tables, and references to unknown services or classes all fail closed.
+    /// as the guest property store, empty values and wildcards in any other position are refused, a `setprop` of a
+    /// special name whose AOSP meaning this store cannot model (`ctl.*`, `selinux.restorecon_recursive`,
+    /// `sys.powerctl`, `persist.*`, or `next_boot.*`) fails closed, repeated event triggers or property names fail
+    /// closed, and an event `trigger` command must name an event trigger that has an `on` action somewhere in the
+    /// merged file set. Unknown directives, unknown action commands, repeated service names, over-long tables, and
+    /// references to unknown services or classes all fail closed.
     pub fn parse(text: &str) -> Result<Self> {
         let mut session = ParseSession {
             services: Vec::new(),
@@ -800,14 +829,14 @@ impl Supervisor {
     /// properties already in the caller's store do not queue anything by themselves. Each service starts with a copy
     /// of the store as it stands at its `start`, and a guest reads the snapshot through `/dev/__properties__` or one
     /// named value through `PROP_GET` on the bounded property-service node, while a set through that node is validated
-    /// at request time and applied to the caller's store after the service exits. A `ctl.start` set, whether from an
-    /// init.rc `setprop` command or the guest property node, is not stored: its value names a service to start and an
-    /// unknown service fails closed. A `class_start` skips `disabled` services, while an `enable` command clears that
-    /// flag for the rest of the run so a later `class_start` can plan the service; an explicit `start` may launch a
-    /// disabled service at any time. Planning the same service twice across the whole run is a no-op. Each service
-    /// gets its own address space, host, and descriptor table; the caller's binder broker, property store, and
-    /// framebuffer are carried between them, so a framebuffer draw by one service is visible to the next and to the
-    /// caller after the run.
+    /// at request time and applied to the caller's store after the service exits. A `ctl.start` set from the guest
+    /// property node is not stored: its value names a service to start and an unknown service fails closed; an init.rc
+    /// `setprop ctl.*` command is rejected at parse time, as init's own `setprop` rejects it. A `class_start` skips
+    /// `disabled` services, while an `enable` command clears that flag for the rest of the run so a later
+    /// `class_start` can plan the service; an explicit `start` may launch a disabled service at any time. Planning the
+    /// same service twice across the whole run is a no-op. Each service gets its own address space, host, and
+    /// descriptor table; the caller's binder broker, property store, and framebuffer are carried between them, so a
+    /// framebuffer draw by one service is visible to the next and to the caller after the run.
     pub fn run_trigger_with_framebuffer(
         &self,
         trigger: &str,
@@ -1645,6 +1674,27 @@ mod tests {
             .expect("a repeated class option replaces earlier names");
         assert_eq!(vec!["graphics".to_string()], replaced.services()[0].class_names());
         assert!(!replaced.services()[0].has_class("core"));
+    }
+
+    #[test]
+    fn parse_refuses_special_setprop_names_at_parse_time() {
+        let cases = [
+            ("ctl.start", "cannot set ctl. properties"),
+            ("ctl.stop", "cannot set ctl. properties"),
+            ("ctl.restart", "cannot set ctl. properties"),
+            ("ctl.any", "cannot set ctl. properties"),
+            ("selinux.restorecon_recursive", "restorecon is outside the supported subset"),
+            ("sys.powerctl", "power control is not modeled"),
+            ("persist.demo", "persistent and next-boot properties are not modeled"),
+            ("next_boot.demo", "persistent and next-boot properties are not modeled"),
+        ];
+        for (name, expected) in cases {
+            let text = format!("service a /bin/a\non boot\n\tsetprop {name} 1\n");
+            let error = Supervisor::parse(&text)
+                .expect_err("a special setprop name fails closed")
+                .to_string();
+            assert!(error.contains(expected), "setprop {name}: {error}");
+        }
     }
 
     #[test]
@@ -2623,20 +2673,20 @@ mod tests {
     }
 
     #[test]
-    fn run_trigger_applies_init_rc_ctl_start_once_and_rejects_unknown_services() {
+    fn run_trigger_applies_guest_ctl_start_once_and_rejects_unknown_services() {
         let supervisor = Supervisor::parse(concat!(
             "service controller /system/bin/controller\n",
             "service worker /system/bin/worker\n",
             "on boot\n",
             "\tstart controller\n",
-            "\tsetprop ctl.start worker\n",
+            "\tstart worker\n",
         ))
         .expect("the subset parses");
         let mut programs = BTreeMap::new();
         programs.insert("controller".to_string(), property_setter_elf("ctl.start", "worker"));
         programs.insert("worker".to_string(), service_elf(b"work", 0));
         let report = supervisor.run(&programs, 10_000).expect("the chain runs");
-        assert_eq!(2, report.started().len(), "a repeated ctl.start does not start worker twice");
+        assert_eq!(2, report.started().len(), "an already planned worker is not started twice");
         assert_eq!("controller", report.started()[0].name());
         assert_eq!("worker", report.started()[1].name());
         assert_eq!(b"work", report.started()[1].stdout());
@@ -2657,19 +2707,17 @@ mod tests {
             error.contains("service `controller` ctl.start names unknown service `ghost`"),
             "{error}"
         );
-
-        let init_ghost =
-            Supervisor::parse("service worker /system/bin/worker\non boot\n\tsetprop ctl.start ghost\n").expect("the subset parses");
-        let error = init_ghost
-            .run(&BTreeMap::new(), 10_000)
-            .expect_err("an unknown init.rc ctl.start service fails closed")
-            .to_string();
-        assert!(error.contains("action `boot` ctl.start names unknown service `ghost`"), "{error}");
     }
 
     #[test]
-    fn run_trigger_refuses_control_names_other_than_ctl_start() {
-        for name in ["ctl.stop", "ctl.restart", "sys.powerctl"] {
+    fn run_trigger_refuses_unsupported_special_guest_properties() {
+        for name in [
+            "ctl.stop",
+            "ctl.restart",
+            "sys.powerctl",
+            "selinux.restorecon_recursive",
+            "next_boot.demo",
+        ] {
             let supervisor = Supervisor::parse("service setter /system/bin/setter\non boot\n\tstart setter\n").expect("the subset parses");
             let mut programs = BTreeMap::new();
             programs.insert("setter".to_string(), property_setter_elf(name, "worker"));
