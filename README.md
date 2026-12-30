@@ -438,6 +438,14 @@ the same `mem::take` hand-off the binder broker uses, so a service that draws to
 the next service and to the caller after the run; `run_trigger_with_properties` keeps its signature and delegates
 with an internal framebuffer. A hand-assembled surfaceflinger writes an RGB565 pattern and a launcher reads it back
 in one boot-ordered chain, proving the display leg of the E7 service order; the supervisor still does not boot an OS.
+The supervisor now orchestrates the full E7 boot chain in one proven run, green in run
+[52687095139](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52687095139) at commit `2c3c22d`, bringing
+the suite to 309 tests: a single `on boot` action starts servicemanager (which registers its binder name), then
+surfaceflinger draws an RGB565 frame, and a two-stage `property:` gate starts system_server and finally the launcher
+only after `sys.boot_completed` is set; the launcher reads the property store back and sees `sys.boot_completed=1`,
+while the binder registration outlives the run and surfaceflinger's frame is in the shared framebuffer. This is the
+E7 service order proven end to end over the shared binder, property, and framebuffer state; the supervisor still does
+not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

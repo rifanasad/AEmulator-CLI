@@ -375,6 +375,13 @@ akan menjadi kernel yang benar.
   mendelegasi dengan framebuffer internal. Fixture surfaceflinger hand-assembled menulis pola RGB565 dan launcher
   membacanya kembali dalam satu rantai ber-urutan boot, membuktikan leg display dari urutan layanan E7; supervisor
   tetap belum mem-boot OS; total test 308, binary 3.162.816 byte.
+  Supervisor kini merangkai seluruh rantai boot E7 dalam satu run terbukti, hijau pada run **52687095139** (commit
+  `2c3c22d`): satu aksi `on boot` menjalankan servicemanager (mendaftarkan nama binder), lalu surfaceflinger menggambar
+  frame RGB565, dan gerbang `property:` dua tahap menjalankan system_server lalu launcher hanya setelah
+  `sys.boot_completed` diset; launcher membaca balik property store dan melihat `sys.boot_completed=1`, registrasi
+  binder bertahan setelah run, dan frame surfaceflinger ada di framebuffer bersama. Ini urutan layanan E7 terbukti
+  end-to-end di atas state binder/properti/framebuffer bersama; supervisor tetap belum mem-boot OS; total test 309,
+  binary 3.162.816 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
