@@ -1714,6 +1714,7 @@ impl Devices {
             DeviceKind::EventFd => bail("an eventfd descriptor is served by its host counter, not the device bus"),
             DeviceKind::Epoll => bail("an epoll instance has no read or write data path"),
             DeviceKind::Inotify => bail("an inotify instance is served by its host queue, not the device bus"),
+            DeviceKind::Memfd => bail("the memfd byte path is served by the syscall layer, which reports the kernel errno"),
             DeviceKind::Console => {
                 self.console.write(bytes)?;
                 Ok(Transfer {

@@ -5231,7 +5231,7 @@ mod tests {
         machine.mem.read(0x4000, &mut stat).unwrap();
         assert_eq!(0o100600u32, u32::from_le_bytes(stat[16..20].try_into().unwrap()));
         assert_eq!(0, u64::from_le_bytes(stat[48..56].try_into().unwrap()));
-        assert_eq!((-ENOTTY) as u64, ioctl(&mut machine, &mut host, &state, fd, 0x5424, 0x4100));
+        assert_eq!((-ENOTTY) as i64, ioctl(&mut machine, &mut host, &state, fd, 0x5424, 0x4100));
     }
 
     #[test]
