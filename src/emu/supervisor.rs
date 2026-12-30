@@ -730,8 +730,7 @@ mod tests {
             vec![Command::Start("servicemanager".to_string())],
             supervisor.actions()[1].commands().to_vec()
         );
-        let sets = Supervisor::parse("service a /bin/a\non boot\n\tsetprop ro.demo yes\n\tstart a\n")
-            .expect("a setprop action parses");
+        let sets = Supervisor::parse("service a /bin/a\non boot\n\tsetprop ro.demo yes\n\tstart a\n").expect("a setprop action parses");
         assert_eq!(
             vec![
                 Command::SetProp {
