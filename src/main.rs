@@ -453,8 +453,7 @@ fn supervisor_command(arguments: &[String]) -> Result<i32> {
     let root = &options.root;
     let supervisor = Supervisor::parse_loaded("/init.rc", &text, |target| {
         let path = rooted_literal_path(root, target, "init.rc import")?;
-        std::fs::read_to_string(&path)
-            .map_err(|error| Error::new(format!("cannot read `{}`: {error}", path.display())))
+        std::fs::read_to_string(&path).map_err(|error| Error::new(format!("cannot read `{}`: {error}", path.display())))
     })?;
     let programs = load_supervisor_programs(&supervisor, &options.root)?;
     let mut binder = BinderBroker::new();
@@ -604,7 +603,9 @@ fn rooted_literal_path(root: &Path, guest_path: &str, what: &str) -> Result<Path
         .split('/')
         .any(|segment| segment.is_empty() || segment == "." || segment == "..")
     {
-        return bail(format!("{what} `{guest_path}` must be normalized without empty, `.` or `..` segments"));
+        return bail(format!(
+            "{what} `{guest_path}` must be normalized without empty, `.` or `..` segments"
+        ));
     }
     let mut path = root.to_path_buf();
     for segment in relative.split('/') {

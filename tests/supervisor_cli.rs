@@ -142,11 +142,7 @@ fn supervisor_resolves_imported_init_rc_under_the_root() {
     );
     let import_path = root.join("system/etc/init/extra.rc");
     std::fs::create_dir_all(import_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &import_path,
-        "service greeter /system/bin/greeter\n\non boot\n\tstart greeter\n",
-    )
-    .unwrap();
+    std::fs::write(&import_path, "service greeter /system/bin/greeter\n\non boot\n\tstart greeter\n").unwrap();
     let output = run_supervisor(&init, &root, &[]);
     assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(b"import ok\n", output.stdout.as_slice());
@@ -157,7 +153,12 @@ fn supervisor_fails_closed_on_missing_unsafe_or_cyclic_imports() {
     let cases: [(&str, &str, &[(&str, &str)], &str); 3] = [
         ("import-missing", "import /system/etc/init/missing.rc\n", &[], "missing.rc"),
         ("import-escape", "import /system/../escape.rc\n", &[], "normalized without empty"),
-        ("import-cycle", "import /a.rc\n", &[("a.rc", "import /init.rc\n")], "repeats or cycles"),
+        (
+            "import-cycle",
+            "import /a.rc\n",
+            &[("a.rc", "import /init.rc\n")],
+            "repeats or cycles",
+        ),
     ];
     for (name, init_rc, extra_files, needle) in cases {
         let (init, root) = write_case(name, init_rc, &[]);
