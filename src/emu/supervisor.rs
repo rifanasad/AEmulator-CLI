@@ -2292,7 +2292,7 @@ mod tests {
         let mut programs = BTreeMap::new();
         programs.insert("controller".to_string(), property_setter_elf("ctl.start", "worker"));
         programs.insert("worker".to_string(), service_elf(b"work", 0));
-        let report = supervisor.run("boot", &programs, 10_000).expect("the chain runs");
+        let report = supervisor.run(&programs, 10_000).expect("the chain runs");
         assert_eq!(2, report.started().len(), "a repeated ctl.start does not start worker twice");
         assert_eq!("controller", report.started()[0].name());
         assert_eq!("worker", report.started()[1].name());
@@ -2307,7 +2307,7 @@ mod tests {
         let mut ghost_programs = BTreeMap::new();
         ghost_programs.insert("controller".to_string(), property_setter_elf("ctl.start", "ghost"));
         let error = ghost
-            .run("boot", &ghost_programs, 10_000)
+            .run(&ghost_programs, 10_000)
             .expect_err("an unknown ctl.start service fails closed")
             .to_string();
         assert!(
@@ -2318,7 +2318,7 @@ mod tests {
         let init_ghost =
             Supervisor::parse("service worker /system/bin/worker\non boot\n\tsetprop ctl.start ghost\n").expect("the subset parses");
         let error = init_ghost
-            .run("boot", &BTreeMap::new(), 10_000)
+            .run(&BTreeMap::new(), 10_000)
             .expect_err("an unknown init.rc ctl.start service fails closed")
             .to_string();
         assert!(error.contains("action `boot` ctl.start names unknown service `ghost`"), "{error}");
