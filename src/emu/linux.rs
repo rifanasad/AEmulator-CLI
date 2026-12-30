@@ -5298,8 +5298,9 @@ mod tests {
 
         // A write past the bound is EFBIG, the errno a shmem file gives for it.
         assert_eq!(
-            0,
-            lseek(&mut machine, &mut host, fd as u64, crate::emu::device::MAX_MEMFD_BYTES - 2, 0)
+            crate::emu::device::MAX_MEMFD_BYTES - 2,
+            lseek(&mut machine, &mut host, fd as u64, crate::emu::device::MAX_MEMFD_BYTES - 2, 0),
+            "SEEK_SET moves to the offset near the bound"
         );
         assert_eq!((-EFBIG), device_write(&mut machine, &mut host, &state, fd as u64, b"abcd"));
     }
