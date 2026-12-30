@@ -3757,7 +3757,11 @@ mod tests {
         machine.mem.initialize(0x3080, &[0xAA; 8]).unwrap();
         setup(&mut machine, b"sys.boot_completed", 0x3080, 8);
         assert_eq!(1, property_service_ioctl(&mut machine, PROP_GET, 0x3000));
-        assert_eq!(vec![b'1', 0, 0xAA], value_bytes(&machine, 3), "the value plus NUL only touches its own bytes");
+        assert_eq!(
+            vec![b'1', 0, 0xAA],
+            value_bytes(&machine, 3),
+            "the value plus NUL only touches its own bytes"
+        );
 
         machine.mem.initialize(0x3080, &[0xAA; 8]).unwrap();
         setup(&mut machine, b"ro.demo", 0x3080, 5);
@@ -3766,8 +3770,16 @@ mod tests {
 
         machine.mem.initialize(0x3080, &[0xAA; 8]).unwrap();
         setup(&mut machine, b"ro.demo", 0x3080, 4);
-        assert_eq!(-ENOSPC, property_service_ioctl(&mut machine, PROP_GET, 0x3000), "no room for the NUL");
-        assert_eq!(vec![0xAA; 8], value_bytes(&machine, 8), "a short buffer is rejected before any byte is written");
+        assert_eq!(
+            -ENOSPC,
+            property_service_ioctl(&mut machine, PROP_GET, 0x3000),
+            "no room for the NUL"
+        );
+        assert_eq!(
+            vec![0xAA; 8],
+            value_bytes(&machine, 8),
+            "a short buffer is rejected before any byte is written"
+        );
 
         setup(&mut machine, b"demo.missing", 0xDEAD_0000, 0);
         assert_eq!(
