@@ -1641,4 +1641,50 @@ mod tests {
             "the launcher read the framebuffer back"
         );
     }
+
+    #[test]
+    fn run_trigger_orchestrates_the_e7_boot_chain() {
+        let supervisor = Supervisor::parse(concat!(
+            "service servicemanager /system/bin/servicemanager\n",
+            "service surfaceflinger /system/bin/surfaceflinger\n",
+            "service system_server /system/bin/system_server\n",
+            "service launcher /system/bin/launcher\n",
+            "on boot\n",
+            "\tstart servicemanager\n",
+            "\tstart surfaceflinger\n",
+            "\tsetprop ro.boot.ready 1\n",
+            "on property:ro.boot.ready=1\n",
+            "\tstart system_server\n",
+            "\tsetprop sys.boot_completed 1\n",
+            "on property:sys.boot_completed=1\n",
+            "\tstart launcher\n",
+        ))
+        .expect("the subset parses");
+        let pixels = [0x12u8, 0x34, 0x56, 0x78];
+        let mut programs = BTreeMap::new();
+        programs.insert("servicemanager".to_string(), binder_service_elf(10, "servicemanager", true));
+        programs.insert("surfaceflinger".to_string(), framebuffer_writer_elf(&pixels));
+        programs.insert("system_server".to_string(), service_elf(b"OK!!", 0));
+        programs.insert("launcher".to_string(), property_reader_elf());
+        let mut binder = BinderBroker::new();
+        let mut properties = PropertyStore::new();
+        let mut framebuffer = FrameBuffer::new(2, 1, PixelFormat::Rgb565).expect("a 2x1 RGB565 framebuffer is in bounds");
+        let report = supervisor
+            .run_trigger_with_framebuffer("boot", &programs, 10_000, &mut binder, &mut properties, &mut framebuffer)
+            .expect("the chain runs");
+        assert_eq!(4, report.started().len());
+        assert_eq!("servicemanager", report.started()[0].name());
+        assert_eq!("surfaceflinger", report.started()[1].name());
+        assert_eq!("system_server", report.started()[2].name());
+        assert_eq!("launcher", report.started()[3].name());
+        // servicemanager registers its binder name, so its exit code is the returned handle, not zero.
+        assert_eq!(1, report.started()[0].exit());
+        assert_eq!(0, report.started()[1].exit());
+        assert_eq!(0, report.started()[2].exit());
+        assert_eq!(0, report.started()[3].exit());
+        assert_eq!(Some(1), binder.lookup(30, "servicemanager").unwrap());
+        assert_eq!(pixels.as_slice(), framebuffer.bytes());
+        let boot_completed = b"ro.boot.ready=1\nsys.boot_completed=1\n";
+        assert_eq!(&boot_completed[..], report.started()[3].stdout());
+    }
 }
