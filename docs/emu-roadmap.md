@@ -339,6 +339,13 @@ akan menjadi kernel yang benar.
   relatif, segmen `.`/`..`, file hilang, import berulang/siklik, dan import ber-indent gagal tertutup. `parse` tetap
   menangani satu sumber dan menolak `import` tanpa peta file; supervisor tetap belum mem-boot OS; total test 295,
   binary 3.162.816 byte.
+  Supervisor kini menjalankan perintah `setprop` init.rc, hijau pada run **52671612046** (commit `af050e4`): aksi
+  menerima `setprop <name> <value>` yang divalidasi dengan aturan bounded yang sama seperti property store guest, dan
+  blok aksi yang cocok dieksekusi dalam urutan teks. Tiap layanan menerima salinan store saat `start`-nya sehingga
+  membaca properti itu lewat `/dev/__properties__`; `setprop` sesudah `start` tidak terlihat oleh layanan yang sudah
+  berjalan, dan guest tidak dapat mengubah store pemanggil. `run_trigger_with_properties` memakai store milik
+  pemanggil, sedangkan `run`, `run_with_binder`, dan `run_trigger` memakai store baru per panggilan; perintah aksi
+  yang salah tempat di blok service gagal tertutup; total test 296, binary 3.162.816 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

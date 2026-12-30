@@ -397,6 +397,14 @@ literal, normalized ASCII under the 256-byte path, 16-file total, and 8-level de
 wildcards, relative paths, `.`/`..` segments, missing files, repeated or cyclic imports, and indented imports fail
 closed. `parse` still handles one source and rejects `import` without a file map; the supervisor still does not
 boot an OS.
+The supervisor now applies init.rc `setprop` commands, green in run
+[52671612046](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52671612046) at commit `af050e4`, bringing
+the suite to 296 tests: actions accept `setprop <name> <value>` validated with the same bounded rules as the guest
+property store, and matching action blocks execute in textual order. Each service receives a copy of the store as
+it stands at its `start`, so it reads those properties through `/dev/__properties__`; a `setprop` after a `start`
+is not visible to the service already run, and a guest cannot mutate the caller's store.
+`run_trigger_with_properties` exposes a caller-owned store, while `run`, `run_with_binder`, and `run_trigger` use
+a fresh store per call; action commands misplaced in a service block fail closed.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in
