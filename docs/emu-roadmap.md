@@ -433,6 +433,14 @@ akan menjadi kernel yang benar.
   hasil kompilasi clang tetap exit 0 dengan stdout jawaban dan snapshot properti yang sama. Path impor selalu path
   literal di bawah root, bukan path absolut host, dan supervisor tetap belum mem-boot OS; total test 324 (15 binary
   test), binary 3.233.568 byte.
+  CLI `aemu supervisor` kini memperlakukan `ctl.start` sebagai control message bounded, hijau pada run
+  **52703540934** (commit `c2ba85e`): set `ctl.start` dari guest lewat `/dev/aemu/property_service` maupun perintah
+  `setprop` init.rc tidak disimpan sebagai properti, melainkan menjadwalkan service bernama nilainya paling banyak
+  sekali per run; service tak dikenal gagal tertutup, sedangkan `ctl.*` lain, `sys.powerctl`, `persist.*`, dan
+  `next_boot.*` tetap `EOPNOTSUPP`. Di rantai E7 CI, package_manager (1440 instruksi) menyerahkan ke launcher dengan
+  mengeset `ctl.start=launcher` setelah membalas, dan aksi `on property:` hanya memulai package_client dan
+  package_manager; keenam layanan guest clang tetap exit 0 dengan stdout yang sama, dan supervisor belum mem-boot
+  OS; total test 327 (15 binary test), binary 3.234.624 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit

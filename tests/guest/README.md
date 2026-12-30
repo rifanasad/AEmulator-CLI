@@ -32,6 +32,8 @@ File C di direktori ini dikompilasi dan dijalankan oleh `.github/workflows/ci.ym
 - `e7_chain.c`: satu sumber, enam role via `-DE7_ROLE=1..6` (servicemanager, surfaceflinger, system_server,
   package_client, package_manager, launcher) yang dijalankan `aemu supervisor` dengan init.rc dan root dir;
   CI menaruh keenam layanan di `/system/etc/init/e7.rc` bawah root dan init.rc hanya berisi import path itu.
+  Role package_manager membalas query lalu men-set `ctl.start=launcher` lewat node property-service; supervisor
+  yang memulai launcher dari control message itu, bukan dari aksi `on property:` di init.rc.
 
 Recipe build (freestanding) mengikuti `e6_devices.c`/`e7_chain.c`: `-O1 -ffreestanding -fno-builtin
 -fno-stack-protector -nostdlib -static -Wl,-e,_start -Wl,--build-id=none`; guest musl/pthread/dynamic memakai

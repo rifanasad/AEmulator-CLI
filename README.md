@@ -75,9 +75,11 @@ resolves each declared service's absolute normalized command path under the root
 with shared binder, property, and framebuffer state, forwards each started service's stdout, and fails closed on
 unsafe paths, missing programs, empty runs, or non-zero exits. Top-level `import` lines are resolved from files
 under the same root, depth-first at the import line, with the same absolute literal normalized path, file-count,
-depth, and cycle bounds as the core parser, and fail closed on missing or unsafe imports. This is not a Linux
-distribution or an Android system yet; devices, Android's bionic ABI and most syscalls are still ahead on the
-roadmap.
+depth, and cycle bounds as the core parser, and fail closed on missing or unsafe imports. A `ctl.start` property set
+from the guest property node or an init.rc `setprop` command is not stored: the supervisor treats it as a bounded
+control message, starts the named service at most once per run, and fails closed on an unknown name; other `ctl.*`
+names are still refused by the guest node. This is not a Linux distribution or an Android system yet; devices,
+Android's bionic ABI and most syscalls are still ahead on the roadmap.
 
 ## Repository layout
 
@@ -511,6 +513,15 @@ tests across 15 test binaries and the release binary at 3.233.568 bytes. The CI 
 an imported `/system/etc/init/e7.rc` under the guest root and gives the CLI an init.rc containing only
 `import /system/etc/init/e7.rc`; the same six clang-built guest services exit zero and print the same answer and
 property snapshot. Imported paths are literal paths under the root, never host-absolute paths, and the supervisor
+still does not boot an OS.
+The supervisor now treats `ctl.start` as a bounded control message, green in run
+[52703540934](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52703540934) at commit `c2ba85e`, with 327
+tests across 15 test binaries and the release binary at 3.234.624 bytes. A `ctl.start` set from the guest property
+node or an init.rc `setprop` command is not stored; it schedules the named service at most once and an unknown
+service fails closed, while other `ctl.*` names, `sys.powerctl`, `persist.*`, and `next_boot.*` stay `EOPNOTSUPP` on
+the guest node. In the CI E7 chain package_manager (1440 instructions) now hands off to the launcher by setting
+`ctl.start=launcher` after replying, and the `on property:` action starts only package_client and package_manager;
+all six clang-built guest services still exit zero with the same answer and property snapshot, and the supervisor
 still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
