@@ -73,9 +73,11 @@ whitespace-separated `pause`, `resume`, `step`, and `stop` commands from stdin a
 `step` through the bounded console state machine. `aemu supervisor` parses the bounded init.rc subset from a file,
 resolves each declared service's absolute normalized command path under the root directory, runs the chosen trigger
 with shared binder, property, and framebuffer state, forwards each started service's stdout, and fails closed on
-unsafe paths, missing programs, empty runs, or non-zero exits; top-level imports stay outside this CLI form. This is
-not a Linux distribution or an Android system yet; devices, Android's bionic ABI and most syscalls are still ahead
-on the roadmap.
+unsafe paths, missing programs, empty runs, or non-zero exits. Top-level `import` lines are resolved from files
+under the same root, depth-first at the import line, with the same absolute literal normalized path, file-count,
+depth, and cycle bounds as the core parser, and fail closed on missing or unsafe imports. This is not a Linux
+distribution or an Android system yet; devices, Android's bionic ABI and most syscalls are still ahead on the
+roadmap.
 
 ## Repository layout
 
@@ -502,6 +504,14 @@ surfaceflinger (30), system_server (645), package_client (417), package_manager 
 zero, and stdout is exactly `com.android.launcher/.Launcher` followed by the `sys.boot_completed=1` property
 snapshot. The guest programs use the same bounded binder/property ioctl adapter as the hand-assembled fixtures, not
 the AOSP binder wire protocol or a real init/bionic userland, and the supervisor still does not boot an OS.
+The `aemu supervisor` CLI now resolves top-level `import` lines under the root directory with the core parser's
+path, file-count, depth, and cycle bounds; green in run
+[52702576731](https://github.com/rifanasad/AEmulator-CLI/actions/runs/52702576731) at commit `b5caded`, with 324
+tests across 15 test binaries and the release binary at 3.233.568 bytes. The CI E7 step now writes the services to
+an imported `/system/etc/init/e7.rc` under the guest root and gives the CLI an init.rc containing only
+`import /system/etc/init/e7.rc`; the same six clang-built guest services exit zero and print the same answer and
+property snapshot. Imported paths are literal paths under the root, never host-absolute paths, and the supervisor
+still does not boot an OS.
 E4 was verified in run
 [49588221664](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49588221664) at commit `27ccb13`, E0–E3 in run
 [49553327189](https://github.com/rifanasad/AEmulator-CLI/actions/runs/49553327189) at commit `e1ab004`, and E0–E2 in

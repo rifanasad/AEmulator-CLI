@@ -30,7 +30,8 @@ File C di direktori ini dikompilasi dan dijalankan oleh `.github/workflows/ci.ym
 - `e5_dynamic_hello.c`: guest PIE yang di-link dinamis oleh ld-musl guest (E5).
 - `e6_devices.c`: guest freestanding yang menguji ABI device (fb0, evdev, console, properti).
 - `e7_chain.c`: satu sumber, enam role via `-DE7_ROLE=1..6` (servicemanager, surfaceflinger, system_server,
-  package_client, package_manager, launcher) yang dijalankan `aemu supervisor` dengan init.rc dan root dir.
+  package_client, package_manager, launcher) yang dijalankan `aemu supervisor` dengan init.rc dan root dir;
+  CI menaruh keenam layanan di `/system/etc/init/e7.rc` bawah root dan init.rc hanya berisi import path itu.
 
 Recipe build (freestanding) mengikuti `e6_devices.c`/`e7_chain.c`: `-O1 -ffreestanding -fno-builtin
 -fno-stack-protector -nostdlib -static -Wl,-e,_start -Wl,--build-id=none`; guest musl/pthread/dynamic memakai

@@ -425,6 +425,14 @@ akan menjadi kernel yang benar.
   diikuti snapshot properti `sys.boot_completed=1`. Guest memakai adapter ioctl binder/properti bounded yang sama
   dengan fixture hand-assembled, bukan protokol wire binder AOSP atau userland init/bionic nyata, dan supervisor
   tetap belum mem-boot OS; total test 321 (15 binary test), binary 3.232.448 byte.
+  CLI `aemu supervisor` kini me-resolve `import` top-level dengan membaca file impor di bawah direktori root,
+  depth-first di baris import, memakai batas path absolut literal ternormalisasi, jumlah file, kedalaman, dan siklus
+  yang sama dengan parser inti, dan gagal tertutup pada impor hilang, berulang, siklik, atau tidak aman; hijau pada
+  run **52702576731** (commit `b5caded`). Step CI E7 kini menulis keenam layanan ke `/system/etc/init/e7.rc` di
+  bawah root guest dan memberi CLI init.rc yang hanya berisi `import /system/etc/init/e7.rc`; keenam layanan guest
+  hasil kompilasi clang tetap exit 0 dengan stdout jawaban dan snapshot properti yang sama. Path impor selalu path
+  literal di bawah root, bukan path absolut host, dan supervisor tetap belum mem-boot OS; total test 324 (15 binary
+  test), binary 3.233.568 byte.
 
 - **E0 — kerangka bisa dibangun.** `cargo test` hijau di CI untuk struktur baru: `emu::memory` (mapping, izin,
   fault), `emu::cpu::aarch64` (register file, PC, SP, NZCV), `emu::elf` (parse header/program header 64-bit
