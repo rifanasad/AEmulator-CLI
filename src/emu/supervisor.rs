@@ -1,11 +1,11 @@
 //! The bounded E7 supervisor that replaces the guest init with a service table and an action subset.
 //!
 //! It parses the `service`, `on <trigger> [&& <trigger>]*`, and top-level `import` subset of `init.rc`, plans the
-//! services selected by an action (`start` and `class_start`) in file order with `setprop`, deferred `trigger`, and
-//! exact `property:<name>=<value>` conditions in textual order, runs each service as its own guest program with its
-//! own host, and reports each one's exit and stdout. It never claims a boot; a missing program, an unsupported
-//! directive or command, an import outside the literal-path subset, an invalid property, a wildcard property trigger,
-//! a trigger outside the bound, or a failing service fails closed instead of continuing.
+//! services selected by an action (`start`, `class_start`, and `enable`) in file order with `setprop`, deferred
+//! `trigger`, and exact `property:<name>=<value>` conditions in textual order, runs each service as its own guest
+//! program with its own host, and reports each one's exit and stdout. It never claims a boot; a missing program, an
+//! unsupported directive or command, an import outside the literal-path subset, an invalid property, a wildcard
+//! property trigger, a trigger outside the bound, or a failing service fails closed instead of continuing.
 
 use crate::binder::BinderBroker;
 use crate::emu::device::{FrameBuffer, PropertyStore};
@@ -83,6 +83,9 @@ pub enum Command {
     Start(String),
     /// `class_start <class>`: plan every non-disabled service of that class in declaration order.
     ClassStart(String),
+    /// `enable <service>`: clear the service's `disabled` flag for the rest of the run so a later `class_start`
+    /// may plan it.
+    Enable(String),
     /// `setprop <name> <value>`: apply one bounded property to the supervisor's property store.
     SetProp { name: String, value: String },
     /// `trigger <trigger>`: queue another bare trigger to run after the current event finishes.
@@ -415,7 +418,7 @@ impl<'a> ParseSession<'a> {
                                 return bail("the oneshot option takes no argument");
                             }
                             service.oneshot = true;
-                        } else if matches!(keyword, "start" | "class_start" | "setprop" | "trigger") {
+                        } else if matches!(keyword, "start" | "class_start" | "enable" | "setprop" | "trigger") {
                             return bail(format!("init.rc action command `{keyword}` cannot appear in a service block"));
                         } else if keyword == "import" {
                             return bail("init.rc import is only supported as a top-level line");
@@ -432,7 +435,7 @@ impl<'a> ParseSession<'a> {
                             return bail(format!("init.rc action has more than {MAX_ACTION_COMMANDS} commands"));
                         }
                         let command = match keyword {
-                            "start" | "class_start" => {
+                            "start" | "class_start" | "enable" => {
                                 let target = tokens.next().ok_or_else(|| Error::new("an action command needs a target"))?;
                                 if tokens.next().is_some() {
                                     return bail(format!("action command `{keyword}` takes exactly one target"));
@@ -440,10 +443,10 @@ impl<'a> ParseSession<'a> {
                                 if target.len() > MAX_SERVICE_NAME {
                                     return bail(format!("action target `{target}` exceeds {MAX_SERVICE_NAME} bytes"));
                                 }
-                                if keyword == "start" {
-                                    Command::Start(target.to_string())
-                                } else {
-                                    Command::ClassStart(target.to_string())
+                                match keyword {
+                                    "start" => Command::Start(target.to_string()),
+                                    "class_start" => Command::ClassStart(target.to_string()),
+                                    _ => Command::Enable(target.to_string()),
                                 }
                             }
                             "setprop" => {
@@ -586,6 +589,11 @@ impl<'a> ParseSession<'a> {
                             return bail(format!("action `{}` starts unknown class `{class_name}`", action.trigger));
                         }
                     }
+                    Command::Enable(name) => {
+                        if !self.services.iter().any(|service| service.name == name.as_str()) {
+                            return bail(format!("action `{}` enables unknown service `{name}`", action.trigger));
+                        }
+                    }
                     Command::SetProp { .. } => {}
                     Command::Trigger(name) => {
                         if !self.actions.iter().any(|action| action.has_event(name)) {
@@ -610,7 +618,7 @@ impl<'a> ParseSession<'a> {
 impl Supervisor {
     /// Parses the init.rc subset: `service` lines with their indented options (`class`, `disabled`, `oneshot`, and
     /// inert option lines that are counted), `on <trigger> [&& <trigger>]*` lines (at most one event trigger and
-    /// exact `property:<name>=<value>` conditions) with indented `start`/`class_start`/`setprop`/`trigger`
+    /// exact `property:<name>=<value>` conditions) with indented `start`/`class_start`/`enable`/`setprop`/`trigger`
     /// commands, comments, and blank lines. Top-level `import` lines need a file map, so this entry point rejects
     /// them. Property names and values are validated with the same bounded rules as the guest property store,
     /// property trigger wildcards and empty values are refused, repeated event triggers or property names fail
@@ -736,10 +744,12 @@ impl Supervisor {
     /// named value through `PROP_GET` on the bounded property-service node, while a set through that node is validated
     /// at request time and applied to the caller's store after the service exits. A `ctl.start` set, whether from an
     /// init.rc `setprop` command or the guest property node, is not stored: its value names a service to start and an
-    /// unknown service fails closed. A `class_start` skips `disabled` services and an explicit `start` may launch
-    /// them; planning the same service twice across the whole run is a no-op. Each service gets its own address
-    /// space, host, and descriptor table; the caller's binder broker, property store, and framebuffer are carried
-    /// between them, so a framebuffer draw by one service is visible to the next and to the caller after the run.
+    /// unknown service fails closed. A `class_start` skips `disabled` services, while an `enable` command clears that
+    /// flag for the rest of the run so a later `class_start` can plan the service; an explicit `start` may launch a
+    /// disabled service at any time. Planning the same service twice across the whole run is a no-op. Each service
+    /// gets its own address space, host, and descriptor table; the caller's binder broker, property store, and
+    /// framebuffer are carried between them, so a framebuffer draw by one service is visible to the next and to the
+    /// caller after the run.
     pub fn run_trigger_with_framebuffer(
         &self,
         trigger: &str,
@@ -756,6 +766,7 @@ impl Supervisor {
         queue.push_back(Event::Bare(trigger.to_string()));
         let mut processed_events = 0usize;
         let mut scheduled = vec![false; self.services.len()];
+        let mut disabled: Vec<bool> = self.services.iter().map(|service| service.disabled).collect();
         let mut started = Vec::new();
         while let Some(event) = queue.pop_front() {
             processed_events += 1;
@@ -784,11 +795,19 @@ impl Supervisor {
                         }
                         Command::ClassStart(class_name) => {
                             for (index, service) in self.services.iter().enumerate() {
-                                if service.class_name() == class_name.as_str() && !service.disabled && !scheduled[index] {
+                                if service.class_name() == class_name.as_str() && !disabled[index] && !scheduled[index] {
                                     scheduled[index] = true;
                                     steps.push_back(Step::Start(index));
                                 }
                             }
+                        }
+                        Command::Enable(name) => {
+                            let index = self
+                                .services
+                                .iter()
+                                .position(|service| service.name == name.as_str())
+                                .ok_or_else(|| Error::new(format!("unknown service `{name}`")))?;
+                            disabled[index] = false;
                         }
                         Command::SetProp { name, value } => steps.push_back(Step::SetProp(name.clone(), value.clone())),
                         Command::Trigger(name) => steps.push_back(Step::Trigger(name.clone())),
@@ -1475,6 +1494,12 @@ mod tests {
             vec![Command::Start("servicemanager".to_string())],
             supervisor.actions()[1].commands().to_vec()
         );
+        let enabled = Supervisor::parse("service a /bin/a\n\tdisabled\non boot\n\tenable a\n\tclass_start default\n")
+            .expect("an enable action parses");
+        assert_eq!(
+            vec![Command::Enable("a".to_string()), Command::ClassStart("default".to_string())],
+            enabled.actions()[0].commands().to_vec()
+        );
         let sets = Supervisor::parse("service a /bin/a\non boot\n\tsetprop ro.demo yes\n\tstart a\n").expect("a setprop action parses");
         assert_eq!(
             vec![
@@ -1556,6 +1581,11 @@ mod tests {
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tstart a b\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tstart missing\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tclass_start missing\n").is_err());
+        assert!(Supervisor::parse("service a /bin/a\non boot\n\tenable missing\n").is_err());
+        assert!(Supervisor::parse("service a /bin/a\non boot\n\tenable\n").is_err());
+        assert!(Supervisor::parse("service a /bin/a\non boot\n\tenable a b\n").is_err());
+        assert!(Supervisor::parse("service a /bin/a\n\tenable a\n").is_err());
+        assert!(Supervisor::parse(&format!("service a /bin/a\non boot\n\tenable {}\n", "n".repeat(MAX_SERVICE_NAME + 1))).is_err());
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tsetprop onlyname\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tsetprop name value extra\n").is_err());
         assert!(Supervisor::parse("service a /bin/a\non boot\n\tsetprop bad!name value\n").is_err());
@@ -2061,6 +2091,39 @@ mod tests {
         assert_eq!(b"OK!\n", report.started()[0].stdout());
         assert!(report.started().iter().all(|service| service.steps() > 0));
         assert!(!report.all_succeeded(), "a non-zero exit is not a completed chain");
+    }
+
+    #[test]
+    fn run_trigger_enables_a_disabled_service_for_a_later_class_start() {
+        let supervisor = Supervisor::parse(concat!(
+            "service hidden /bin/hidden\n\tclass core\n\tdisabled\n",
+            "service worker /bin/worker\n\tclass core\n",
+            "on boot\n\tclass_start core\n\tenable hidden\n\tclass_start core\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("hidden".to_string(), service_elf(b"HDN\n", 0));
+        programs.insert("worker".to_string(), service_elf(b"WRK\n", 0));
+        let report = supervisor.run(&programs, 10_000).expect("the chain runs");
+        let names: Vec<&str> = report.started().iter().map(ServiceReport::name).collect();
+        assert_eq!(vec!["worker", "hidden"], names, "only the class_start after enable plans hidden");
+        assert!(report.all_succeeded());
+    }
+
+    #[test]
+    fn run_trigger_enable_persists_across_a_deferred_trigger() {
+        let supervisor = Supervisor::parse(concat!(
+            "service hidden /bin/hidden\n\tclass core\n\tdisabled\n",
+            "on boot\n\tenable hidden\n\ttrigger late\n",
+            "on late\n\tclass_start core\n",
+        ))
+        .expect("the subset parses");
+        let mut programs = BTreeMap::new();
+        programs.insert("hidden".to_string(), service_elf(b"HDN\n", 0));
+        let report = supervisor.run(&programs, 10_000).expect("the chain runs");
+        assert_eq!(1, report.started().len());
+        assert_eq!("hidden", report.started()[0].name());
+        assert!(report.all_succeeded());
     }
 
     #[test]
